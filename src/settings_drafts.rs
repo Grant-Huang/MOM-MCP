@@ -1,5 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -40,10 +45,8 @@ struct Lookup {
     draft_id: String,
 }
 
-#[derive(Default)]
 pub(crate) struct Drafts {
-    drafts: BTreeMap<String, Draft>,
-    keys: BTreeMap<String, String>,
+    db: Connection,
 }
 
 pub(crate) fn schema(name: &str) -> Value {
@@ -69,66 +72,62 @@ pub(crate) fn error(code: &str) -> Value {
 }
 
 impl Drafts {
-    pub(crate) fn invoke(&mut self, name: &str, args: Map<String, Value>, active: &Value) -> Value {
+    pub(crate) fn open(path: Option<&Path>) -> anyhow::Result<Self> {
+        let db = match path {
+            Some(path) => Connection::open(path)?,
+            None => Connection::open_in_memory()?,
+        };
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mes_settings_drafts (
+                site_id TEXT NOT NULL,
+                draft_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (site_id, draft_id),
+                UNIQUE (site_id, idempotency_key)
+            );",
+        )?;
+        Ok(Self { db })
+    }
+
+    pub(crate) fn invoke(
+        &mut self,
+        name: &str,
+        args: Map<String, Value>,
+        site: &str,
+        active: &Value,
+    ) -> anyhow::Result<Value> {
         if name == CREATE {
-            let Ok(draft) = serde_json::from_value::<Draft>(Value::Object(args)) else {
-                return error("INVALID_ARGUMENT");
-            };
-            if !identifier(&draft.draft_id)
-                || draft.idempotency_key.trim().is_empty()
-                || draft.idempotency_key.len() > 128
-                || draft.work_centers.is_empty()
-                || draft.work_centers.len() > 50
-                || draft.shifts.len() > 50
-                || draft
-                    .work_centers
-                    .iter()
-                    .any(|center| !identifier(&center.work_center))
-                || draft.shifts.iter().any(|shift| {
-                    !identifier(&shift.shift_id)
-                        || !identifier(&shift.work_center)
-                        || shift.start_local.len() > 16
-                        || shift.end_local.len() > 16
-                })
-            {
-                return error("INVALID_ARGUMENT");
-            }
-            if let Some(id) = self.keys.get(&draft.idempotency_key) {
-                let saved = &self.drafts[id];
-                return if saved == &draft {
-                    created(saved)
-                } else {
-                    error("IDEMPOTENCY_CONFLICT")
-                };
-            }
-            if draft.base_version != active["active_version"] {
-                return error("VERSION_CONFLICT");
-            }
-            if self.drafts.contains_key(&draft.draft_id) {
-                return error("DRAFT_ALREADY_EXISTS");
-            }
-            let reply = created(&draft);
-            self.keys
-                .insert(draft.idempotency_key.clone(), draft.draft_id.clone());
-            self.drafts.insert(draft.draft_id.clone(), draft);
-            return reply;
+            return self.create(args, site, active);
         }
 
         let Ok(lookup) = serde_json::from_value::<Lookup>(Value::Object(args)) else {
-            return error("INVALID_ARGUMENT");
+            return Ok(error("INVALID_ARGUMENT"));
         };
         if !identifier(&lookup.draft_id) {
-            return error("INVALID_ARGUMENT");
+            return Ok(error("INVALID_ARGUMENT"));
         }
-        let Some(draft) = self.drafts.get(&lookup.draft_id) else {
-            return error("DRAFT_NOT_FOUND");
+        let Some(payload) = self
+            .db
+            .query_row(
+                "SELECT payload FROM mes_settings_drafts WHERE site_id = ?1 AND draft_id = ?2",
+                params![site, lookup.draft_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(error("DRAFT_NOT_FOUND"));
         };
+        let draft: Draft = serde_json::from_str(&payload)?;
         let issues = draft.issues();
         if name == VALIDATE {
-            return json!({"ok":true,"draft_id":draft.draft_id,"valid":issues.is_empty(),"issues":issues});
+            return Ok(
+                json!({"ok":true,"draft_id":draft.draft_id,"valid":issues.is_empty(),"issues":issues}),
+            );
         }
         if !issues.is_empty() {
-            return json!({"ok":false,"code":"DRAFT_INVALID","issues":issues});
+            return Ok(json!({"ok":false,"code":"DRAFT_INVALID","issues":issues}));
         }
         let proposed = json!({"work_centers":draft.work_centers,"shifts":draft.shifts,"timezone":active["timezone"]});
         let digest = Sha256::digest(
@@ -142,13 +141,84 @@ impl Drafts {
             .into_iter()
             .filter(|field| active[field] != proposed[field])
             .collect();
-        json!({"ok":true,"draft_id":draft.draft_id,"base_version":draft.base_version,
+        Ok(
+            json!({"ok":true,"draft_id":draft.draft_id,"base_version":draft.base_version,
             "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
-            "activation_scope":"future_runs","existing_runs_affected":false})
+            "activation_scope":"future_runs","existing_runs_affected":false}),
+        )
+    }
+
+    fn create(
+        &mut self,
+        args: Map<String, Value>,
+        site: &str,
+        active: &Value,
+    ) -> anyhow::Result<Value> {
+        let Ok(draft) = serde_json::from_value::<Draft>(Value::Object(args)) else {
+            return Ok(error("INVALID_ARGUMENT"));
+        };
+        if !draft.has_valid_input() {
+            return Ok(error("INVALID_ARGUMENT"));
+        }
+
+        // Acquire the write lock before checking either key to serialize competing processes.
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = tx.query_row(
+            "SELECT payload FROM mes_settings_drafts WHERE site_id = ?1 AND idempotency_key = ?2",
+            params![site, draft.idempotency_key],
+            |row| row.get::<_, String>(0),
+        ).optional()?;
+        if let Some(payload) = saved {
+            let saved: Draft = serde_json::from_str(&payload)?;
+            return Ok(if saved == draft {
+                created(&saved)
+            } else {
+                error("IDEMPOTENCY_CONFLICT")
+            });
+        }
+        if draft.base_version != active["active_version"] {
+            return Ok(error("VERSION_CONFLICT"));
+        }
+        let inserted = tx.execute(
+            "INSERT INTO mes_settings_drafts (site_id, draft_id, idempotency_key, payload)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (site_id, draft_id) DO NOTHING",
+            params![
+                site,
+                draft.draft_id,
+                draft.idempotency_key,
+                serde_json::to_string(&draft)?
+            ],
+        )?;
+        if inserted == 0 {
+            return Ok(error("DRAFT_ALREADY_EXISTS"));
+        }
+        tx.commit()?;
+        Ok(created(&draft))
     }
 }
 
 impl Draft {
+    fn has_valid_input(&self) -> bool {
+        identifier(&self.draft_id)
+            && !self.idempotency_key.trim().is_empty()
+            && self.idempotency_key.len() <= 128
+            && !self.work_centers.is_empty()
+            && self.work_centers.len() <= 50
+            && self.shifts.len() <= 50
+            && self
+                .work_centers
+                .iter()
+                .all(|center| identifier(&center.work_center))
+            && self.shifts.iter().all(|shift| {
+                identifier(&shift.shift_id)
+                    && identifier(&shift.work_center)
+                    && shift.start_local.len() <= 16
+                    && shift.end_local.len() <= 16
+            })
+    }
+
     fn issues(&self) -> Vec<Value> {
         let mut issues = Vec::new();
         let mut centers = BTreeMap::new();

@@ -1521,3 +1521,11 @@ spec = "acceptance/P16.md"
 features = ["F04", "F08", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P16-03 Preview a night shift without activating it" }
+
+[[case]]
+id = "P16-04"
+phase = "P16"
+spec = "acceptance/P16.md"
+features = ["F04", "F08", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p16_04_settings_drafts_survive_restart_and_isolate_sites" }
