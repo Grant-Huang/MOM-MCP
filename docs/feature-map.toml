@@ -1729,3 +1729,11 @@ spec = "acceptance/P22.md"
 features = ["F02", "F04", "F09", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P22-UI Read the night shift on both sides of local midnight" }
+
+[[case]]
+id = "P22-02"
+phase = "P22"
+spec = "acceptance/P22.md"
+features = ["F02", "F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P22-02 Rejoin a multi-day run from a fresh browser session" }

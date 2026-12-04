@@ -14,6 +14,7 @@ function controls() {
   $("scenario").disabled = busy || !scenarios.size;
   $("open").disabled = busy || !scenarios.size;
   $("seed").disabled = busy;
+  $("resume").disabled = $("resume-run-id").disabled = busy;
   $("run").disabled = busy || !runs.size;
   $("read-run").disabled = $("events").disabled = busy || !run;
   $("advance").disabled = $("repair").disabled = busy || !run || run.closed;
@@ -26,6 +27,18 @@ function clearSearch() {
   $("tool").replaceChildren();
   $("contract").textContent = "";
   $("arguments").value = "{}";
+}
+
+function selectRun(run) {
+  const id = run.run_id;
+  if (!runs.has(id)) {
+    const scenario = `${run.scenario_id}@${run.version}`;
+    const title = scenarios.get(scenario)?.title ?? scenario;
+    $("run").add(new Option(`${title} · ${id.slice(0, 8)}`, id));
+  }
+  runs.set(id, run);
+  $("run").value = id;
+  clearSearch();
 }
 
 async function request(name, args = {}) {
@@ -63,7 +76,7 @@ $("load").onclick = () => action(async () => {
 });
 
 $("open").onclick = () => action(async () => {
-  const { scenario_id, version, title } = scenarios.get($("scenario").value);
+  const { scenario_id, version } = scenarios.get($("scenario").value);
   const args = { scenario_id, version };
   if (controlEnabled) {
     const seed = $("seed").valueAsNumber;
@@ -71,20 +84,32 @@ $("open").onclick = () => action(async () => {
     args.seed = seed;
   }
   const result = await request("open_scenario", args);
-  if (result.ok) {
-    runs.set(result.run_id, result);
-    $("run").add(new Option(`${title} · ${result.run_id.slice(0, 8)}`, result.run_id));
-    $("run").value = result.run_id;
-    clearSearch();
-  }
+  if (result.ok) selectRun(result);
   return result;
 });
+
+$("resume-run").onsubmit = (event) => {
+  event.preventDefault();
+  action(async () => {
+    const run_id = $("resume-run-id").value.trim();
+    const result = await request("get_run", { run_id });
+    if (result.ok) selectRun(result);
+    return result;
+  });
+};
 
 $("run").onchange = () => {
   clearSearch();
   controls();
 };
-$("read-run").onclick = () => action(() => request("get_run", { run_id: $("run").value }));
+$("read-run").onclick = () => action(async () => {
+  const result = await request("get_run", { run_id: $("run").value });
+  if (result.ok) {
+    runs.set(result.run_id, result);
+    if (result.closed) clearSearch();
+  }
+  return result;
+});
 $("close").onclick = () => action(async () => {
   const result = await request("close_run", { run_id: $("run").value });
   if (result.ok) {

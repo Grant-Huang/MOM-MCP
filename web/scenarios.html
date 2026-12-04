@@ -30,6 +30,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <label for="scenario">已发布场景</label><select id="scenario" disabled></select>
 <label id="seed-control" hidden>随机种子 <input id="seed" type="number" min="0" max="9007199254740991" step="1" value="1"></label>
 <button id="open" disabled>打开场景</button>
+<form id="resume-run">
+<label for="resume-run-id">运行编号</label><input id="resume-run-id" required maxlength="256" spellcheck="false" autocapitalize="off">
+<button id="resume">接续运行</button>
+</form>
 <label for="run">当前运行</label><select id="run" disabled></select>
 <button id="read-run" disabled>查看运行</button>
 <button id="close" disabled>关闭运行</button>
