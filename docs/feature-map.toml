@@ -1665,3 +1665,19 @@ spec = "acceptance/P19.md"
 features = ["F04", "F08", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P19-03 Preview and activate a default route work center" }
+
+[[case]]
+id = "P20-01"
+phase = "P20"
+spec = "acceptance/P20.md"
+features = ["F04", "F08", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p20_01_template_import_uses_the_settings_draft_lifecycle" }
+
+[[case]]
+id = "P20-UI"
+phase = "P20"
+spec = "acceptance/P20.md"
+features = ["F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P20-UI Import preview and apply a site settings template" }

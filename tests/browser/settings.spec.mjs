@@ -107,9 +107,9 @@ test("P17-02 Keep the activation fields aligned with the latest preview", async 
       const read = response.json.bind(response);
       response.json = async () => {
         const value = await read();
-        if (value.draft_id === "FIRST") {
+        if (value.draft_id === "FIRST" || value.draft_id === "PENDING") {
           // Signal after the page has processed this response's promise callbacks.
-          setTimeout(() => { document.documentElement.dataset.firstPreviewRead = "true"; }, 0);
+          setTimeout(() => { document.documentElement.dataset.previewRead = value.draft_id; }, 0);
         }
         return value;
       };
@@ -118,11 +118,14 @@ test("P17-02 Keep the activation fields aligned with the latest preview", async 
   });
   let releaseFirst;
   const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
-  const fingerprint = { FIRST: "a".repeat(64), SECOND: "b".repeat(64) };
+  let releasePending;
+  const pendingResponse = new Promise(resolve => { releasePending = resolve; });
+  const fingerprint = { FIRST: "a".repeat(64), SECOND: "b".repeat(64), PENDING: "c".repeat(64) };
   await page.route("**/api/settings", async route => {
     const { name, arguments: args } = route.request().postDataJSON();
     if (name !== "preview_mes_settings_draft") return route.fallback();
     if (args.draft_id === "FIRST") await firstResponse;
+    if (args.draft_id === "PENDING") await pendingResponse;
     return route.fulfill({
       json: { ok: true, draft_id: args.draft_id, candidate_fingerprint: fingerprint[args.draft_id] },
     });
@@ -140,12 +143,26 @@ test("P17-02 Keep the activation fields aligned with the latest preview", async 
     await preview.click();
     await expect(page.getByRole("status")).toContainText('"draft_id": "SECOND"');
     releaseFirst();
-    await expect(page.locator("html")).toHaveAttribute("data-first-preview-read", "true");
+    await expect(page.locator("html")).toHaveAttribute("data-preview-read", "FIRST");
     await expect(page.getByRole("status")).toContainText('"draft_id": "SECOND"');
     await expect(page.getByLabel("待启用草稿")).toHaveValue("SECOND");
     await expect(page.getByLabel("预览摘要")).toHaveValue(fingerprint.SECOND);
+
+    await draft.fill('{"draft_id":"PENDING"}');
+    const pending = page.waitForRequest(request => request.url().endsWith("/api/settings") &&
+      request.postDataJSON().arguments.draft_id === "PENDING");
+    await preview.click();
+    await pending;
+    await draft.fill("{");
+    await page.getByRole("button", { name: "导入模板为草稿" }).click();
+    releasePending();
+    await expect(page.locator("html")).toHaveAttribute("data-preview-read", "PENDING");
+    await expect(page.getByRole("status")).toHaveText("草稿参数必须是有效的 JSON");
+    await expect(page.getByLabel("待启用草稿")).toHaveValue("");
+    await expect(page.getByLabel("预览摘要")).toHaveValue("");
   } finally {
     releaseFirst();
+    releasePending();
   }
 });
 
@@ -304,4 +321,52 @@ test("P19-03 Preview and activate a default route work center", async ({ page })
   await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
   await read.click();
   await expect(active.locator("#default-route-work-center")).toHaveText(center);
+});
+
+test("P20-UI Import preview and apply a site settings template", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  const read = page.getByRole("button", { name: "读取工作中心与班次" });
+  const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
+  const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
+  await read.click();
+  await expect(active.locator("#item-number-prefix")).toBeVisible();
+  const before = JSON.parse(await status.textContent());
+  const request = {
+    draft_id: `TEMPLATE-${before.active_version}`,
+    base_version: before.active_version,
+    idempotency_key: `template-import-${before.active_version}`,
+    template: {
+      format_version: 1,
+      settings: {
+        work_centers: before.work_centers,
+        shifts: before.shifts,
+        item_number_prefix: "STOCK",
+        default_receipt_inspection: true,
+      },
+    },
+  };
+  await page.getByLabel("草稿参数").fill(JSON.stringify(request));
+  await page.getByRole("button", { name: "导入模板为草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${request.draft_id}"`);
+  await page.getByRole("button", { name: "预览影响" }).click();
+  await expect(proposed.locator("#item-number-prefix")).toHaveText("STOCK-000001");
+  await expect(proposed.locator("#default-receipt-inspection")).toHaveText("需要检验");
+  request.draft_id += "-REVISED";
+  request.idempotency_key += "-revised";
+  request.template.settings.item_number_prefix = "RECV";
+  await page.getByLabel("草稿参数").fill(JSON.stringify(request));
+  await page.getByRole("button", { name: "导入模板为草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${request.draft_id}"`);
+  await expect(page.getByLabel("待启用草稿")).toHaveValue("");
+  await expect(page.getByLabel("预览摘要")).toHaveValue("");
+  await page.getByRole("button", { name: "预览影响" }).click();
+  await expect(proposed.locator("#item-number-prefix")).toHaveText("RECV-000001");
+  await page.getByLabel("变更原因").fill("应用收货配置模板");
+  await page.getByLabel("幂等键").fill(`template-apply-${before.active_version}`);
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
+  await read.click();
+  await expect(active.locator("#item-number-prefix")).toHaveText("RECV-000001");
+  await expect(active.locator("#default-receipt-inspection")).toHaveText("需要检验");
 });

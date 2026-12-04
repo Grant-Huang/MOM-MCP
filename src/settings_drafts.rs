@@ -17,6 +17,8 @@ use crate::{
 };
 
 pub(crate) const CREATE: &str = "create_mes_settings_draft";
+pub(crate) const IMPORT: &str = "import_mes_settings_template";
+const TEMPLATE_FORMAT_VERSION: u64 = 1;
 pub(crate) const VALIDATE: &str = "validate_mes_settings_draft";
 pub(crate) const PREVIEW: &str = "preview_mes_settings_draft";
 const MAX_UNIT_LENGTH: usize = 16;
@@ -88,16 +90,55 @@ struct Lookup {
     draft_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateImport {
+    draft_id: String,
+    base_version: u64,
+    idempotency_key: String,
+    template: Template,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template {
+    format_version: u64,
+    settings: Map<String, Value>,
+}
+
 pub(crate) struct Drafts {
     pub(crate) db: Connection,
 }
 
 pub(crate) fn schema(name: &str) -> Value {
     let text = json!({"type":"string","minLength":1,"maxLength":128});
-    if name != CREATE {
-        return json!({"type":"object","additionalProperties":false,"required":["draft_id"],
-            "properties":{"draft_id":text}});
+    match name {
+        CREATE => draft_schema(),
+        IMPORT => {
+            let mut settings = draft_schema();
+            let mut metadata = Map::new();
+            let fields = ["draft_id", "base_version", "idempotency_key"];
+            let properties = settings["properties"].as_object_mut().unwrap();
+            for field in fields {
+                metadata.insert(field.to_owned(), properties.remove(field).unwrap());
+            }
+            settings["required"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|field| !fields.contains(&field.as_str().unwrap()));
+            metadata.insert("template".to_owned(), json!({
+                "type":"object","additionalProperties":false,"required":["format_version","settings"],
+                "properties":{"format_version":{"type":"integer","const":TEMPLATE_FORMAT_VERSION},"settings":settings}
+            }));
+            json!({"type":"object","additionalProperties":false,"required":["draft_id","base_version","idempotency_key","template"],"properties":metadata})
+        }
+        _ => json!({"type":"object","additionalProperties":false,"required":["draft_id"],
+            "properties":{"draft_id":text}}),
     }
+}
+
+fn draft_schema() -> Value {
+    let text = json!({"type":"string","minLength":1,"maxLength":128});
     json!({"type":"object","additionalProperties":false,
     "required":["draft_id","base_version","idempotency_key","work_centers","shifts"],
     "properties":{"draft_id":text,"base_version":{"type":"integer","minimum":1},"idempotency_key":text,
@@ -163,6 +204,26 @@ impl Drafts {
     ) -> anyhow::Result<Value> {
         if name == CREATE {
             return self.create(args, site.id(), initial);
+        }
+
+        if name == IMPORT {
+            let Ok(import) = serde_json::from_value::<TemplateImport>(Value::Object(args)) else {
+                return Ok(error("INVALID_ARGUMENT"));
+            };
+            if import.template.format_version != TEMPLATE_FORMAT_VERSION {
+                return Ok(error("UNSUPPORTED_TEMPLATE_VERSION"));
+            }
+            let mut draft = import.template.settings;
+            for (field, value) in [
+                ("draft_id", json!(import.draft_id)),
+                ("base_version", json!(import.base_version)),
+                ("idempotency_key", json!(import.idempotency_key)),
+            ] {
+                if draft.insert(field.to_owned(), value).is_some() {
+                    return Ok(error("INVALID_ARGUMENT"));
+                }
+            }
+            return self.create(draft, site.id(), initial);
         }
 
         let Ok(lookup) = serde_json::from_value::<Lookup>(Value::Object(args)) else {

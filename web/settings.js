@@ -78,11 +78,21 @@ function showStructure({ organization, plant }, title, settings) {
   structure.hidden = false;
 }
 on("read", () => invoke("get_mes_settings", {}));
-on("create", () => invoke("create_mes_settings_draft", JSON.parse(draft.value)));
-on("validate", () => invoke("validate_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id }));
-on("preview", () => {
+function clearPreview() {
+  latestRequest += 1;
+  structure.hidden = true;
   activationDraft.value = "";
   activationFingerprint.value = "";
+}
+function saveDraft(tool) {
+  clearPreview();
+  return invoke(tool, JSON.parse(draft.value));
+}
+on("create", () => saveDraft("create_mes_settings_draft"));
+on("import-template", () => saveDraft("import_mes_settings_template"));
+on("validate", () => invoke("validate_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id }));
+on("preview", () => {
+  clearPreview();
   return invoke("preview_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id });
 });
 function changeDetails() {
