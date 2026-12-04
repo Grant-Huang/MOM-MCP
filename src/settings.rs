@@ -122,12 +122,12 @@ impl Settings {
                     &mut store.db,
                     &name,
                     args,
-                    site.id(),
+                    site,
                     &initial,
                     actor.as_deref().unwrap(),
                 ),
                 AUDIT => settings_versions::list(&store.db, site.id(), args),
-                _ => store.invoke(&name, args, site.id(), &initial),
+                _ => store.invoke(&name, args, site, &initial),
             }
         })
         .await;
@@ -161,7 +161,7 @@ impl ServerHandler for Settings {
         tool.annotations = Some(ToolAnnotations::new().read_only(true));
         let mut tools = vec![tool];
         for (name, description, read_only) in [
-            (CREATE, "登记站点设置草稿", false),
+            (CREATE, "登记工作中心、班次与车间归属的设置草稿", false),
             (VALIDATE, "校验工作中心与班次草稿", true),
             (PREVIEW, "预览候选设置及生效范围", true),
             (ACTIVATE, "启用已预览的站点设置", false),

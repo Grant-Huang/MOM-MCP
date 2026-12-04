@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::settings_versions;
+use crate::{
+    settings::Site,
+    settings_structure::{self, Assignments},
+    settings_versions,
+};
 
 pub(crate) const CREATE: &str = "create_mes_settings_draft";
 pub(crate) const VALIDATE: &str = "validate_mes_settings_draft";
@@ -39,6 +43,8 @@ pub(crate) struct Draft {
     idempotency_key: String,
     work_centers: Vec<Center>,
     shifts: Vec<Shift>,
+    #[serde(default, skip_serializing_if = "Assignments::is_empty")]
+    workshop_assignments: Assignments,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +69,9 @@ pub(crate) fn schema(name: &str) -> Value {
         "work_centers":{"type":"array","minItems":1,"maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["work_center","active"],
             "properties":{"work_center":text,"active":{"type":"boolean"}}}},
+        "workshop_assignments":{"type":"object","maxProperties":50,
+            "propertyNames":{"pattern":"^[A-Za-z0-9_-]{1,128}$"},
+            "additionalProperties":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},{"type":"null"}]}},
         "shifts":{"type":"array","maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["shift_id","work_center","start_local","end_local"],
             "properties":{"shift_id":text,"work_center":text,"start_local":text,"end_local":text}}}
@@ -109,11 +118,11 @@ impl Drafts {
         &mut self,
         name: &str,
         args: Map<String, Value>,
-        site: &str,
+        site: Site,
         initial: &Value,
     ) -> anyhow::Result<Value> {
         if name == CREATE {
-            return self.create(args, site, initial);
+            return self.create(args, site.id(), initial);
         }
 
         let Ok(lookup) = serde_json::from_value::<Lookup>(Value::Object(args)) else {
@@ -122,17 +131,21 @@ impl Drafts {
         if !identifier(&lookup.draft_id) {
             return Ok(error("INVALID_ARGUMENT"));
         }
-        let Some(draft) = Draft::load(&self.db, site, &lookup.draft_id)? else {
+        let Some(draft) = Draft::load(&self.db, site.id(), &lookup.draft_id)? else {
             return Ok(error("DRAFT_NOT_FOUND"));
         };
         if name == VALIDATE {
-            let issues = draft.issues();
+            let issues = draft.issues(site);
             return Ok(
                 json!({"ok":true,"draft_id":draft.draft_id,"valid":issues.is_empty(),"issues":issues}),
             );
         }
-        let active = settings_versions::active(&self.db, site, initial)?;
-        Ok(draft.preview(&active))
+        let active = settings_versions::active(&self.db, site.id(), initial)?;
+        let mut preview = draft.preview(site, &active)?;
+        if preview["ok"] == true {
+            preview["site_structure"] = settings_structure::structure(site, &preview["proposed"])?;
+        }
+        Ok(preview)
     }
 
     fn create(
@@ -201,16 +214,34 @@ impl Draft {
             .transpose()?)
     }
 
-    pub(crate) fn preview(&self, active: &Value) -> Value {
+    pub(crate) fn preview(&self, site: Site, active: &Value) -> anyhow::Result<Value> {
         if self.base_version != active["active_version"] {
-            return json!({"ok":false,"code":"VERSION_CONFLICT","base_version":self.base_version,
-                "active_version":active["active_version"]});
+            return Ok(
+                json!({"ok":false,"code":"VERSION_CONFLICT","base_version":self.base_version,
+                "active_version":active["active_version"]}),
+            );
         }
-        let issues = self.issues();
+        let issues = self.issues(site);
         if !issues.is_empty() {
-            return json!({"ok":false,"code":"DRAFT_INVALID","issues":issues});
+            return Ok(json!({"ok":false,"code":"DRAFT_INVALID","issues":issues}));
         }
-        let proposed = json!({"work_centers":self.work_centers,"shifts":self.shifts,"timezone":active["timezone"]});
+        let mut proposed = json!({"work_centers":self.work_centers,"shifts":self.shifts,"timezone":active["timezone"]});
+        let mut assignments = settings_structure::assignments(active)?;
+        assignments.retain(|center, _| {
+            self.work_centers
+                .iter()
+                .any(|entry| entry.work_center == *center)
+        });
+        for (center, workshop) in &self.workshop_assignments {
+            if workshop.as_deref() == settings_structure::default_workshop(site, center) {
+                assignments.remove(center);
+            } else {
+                assignments.insert(center.clone(), workshop.clone());
+            }
+        }
+        if !assignments.is_empty() {
+            proposed["workshop_assignments"] = json!(assignments);
+        }
         let digest = Sha256::digest(
             json!({
                 "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
@@ -218,13 +249,15 @@ impl Draft {
             .to_string(),
         );
         let fingerprint: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let changed: Vec<_> = ["work_centers", "shifts"]
+        let changed: Vec<_> = ["work_centers", "shifts", "workshop_assignments"]
             .into_iter()
             .filter(|field| active[field] != proposed[field])
             .collect();
-        json!({"ok":true,"draft_id":self.draft_id,"base_version":self.base_version,
+        Ok(
+            json!({"ok":true,"draft_id":self.draft_id,"base_version":self.base_version,
             "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
-            "activation_scope":"future_runs","existing_runs_affected":false})
+            "activation_scope":"future_runs","existing_runs_affected":false}),
+        )
     }
 
     fn has_valid_input(&self) -> bool {
@@ -233,6 +266,10 @@ impl Draft {
             && !self.work_centers.is_empty()
             && self.work_centers.len() <= 50
             && self.shifts.len() <= 50
+            && self.workshop_assignments.len() <= 50
+            && self.workshop_assignments.iter().all(|(center, workshop)| {
+                identifier(center) && workshop.as_deref().is_none_or(identifier)
+            })
             && self
                 .work_centers
                 .iter()
@@ -245,7 +282,7 @@ impl Draft {
             })
     }
 
-    fn issues(&self) -> Vec<Value> {
+    fn issues(&self, site: Site) -> Vec<Value> {
         let mut issues = Vec::new();
         let mut centers = BTreeMap::new();
         for center in &self.work_centers {
@@ -255,6 +292,15 @@ impl Draft {
             {
                 issues
                     .push(json!({"code":"DUPLICATE_WORK_CENTER","work_center":center.work_center}));
+            }
+        }
+        for (center, workshop) in &self.workshop_assignments {
+            if !centers.contains_key(center.as_str()) {
+                issues.push(json!({"code":"WORK_CENTER_NOT_FOUND","work_center":center}));
+            } else if let Some(workshop) = workshop
+                && !settings_structure::contains_workshop(site, workshop)
+            {
+                issues.push(json!({"code":"WORKSHOP_NOT_FOUND","work_center":center,"workshop_id":workshop}));
             }
         }
         let mut shift_ids = BTreeSet::new();

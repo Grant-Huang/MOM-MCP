@@ -2,7 +2,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::settings_drafts::{Draft, error, identifier};
+use crate::{
+    settings::Site,
+    settings_drafts::{Draft, error, identifier},
+};
 
 pub(crate) const ACTIVATE: &str = "activate_mes_settings_draft";
 pub(crate) const RESTORE: &str = "restore_mes_settings_version";
@@ -87,10 +90,11 @@ pub(crate) fn change(
     db: &mut Connection,
     name: &str,
     args: Map<String, Value>,
-    site: &str,
+    scope: Site,
     initial: &Value,
     actor: &str,
 ) -> anyhow::Result<Value> {
+    let site = scope.id();
     let args = Value::Object(args);
     let change = if name == ACTIVATE {
         let Ok(change) = Activation::deserialize(&args) else {
@@ -152,7 +156,7 @@ pub(crate) fn change(
             let Some(draft) = Draft::load(&tx, site, &change.draft_id)? else {
                 return Ok(error("DRAFT_NOT_FOUND"));
             };
-            let preview = draft.preview(&current);
+            let preview = draft.preview(scope, &current)?;
             if preview["ok"] != true {
                 return Ok(preview);
             }
