@@ -114,6 +114,71 @@ async fn reads_and_classifies_odoo_and_openmes_http_responses() {
 }
 
 #[tokio::test]
+async fn odoo_does_not_follow_redirects() {
+    use axum::{extract::State, routing::any};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    async fn order(
+        State((other_origin, calls)): State<(String, Arc<AtomicUsize>)>,
+        Json(request): Json<Value>,
+    ) -> Redirect {
+        calls.fetch_add(1, Ordering::Relaxed);
+        match request["domain"][0][2].as_i64() {
+            Some(42) => Redirect::temporary("/redirect-target"),
+            Some(43) => Redirect::temporary(&other_origin),
+            _ => panic!("unexpected Odoo fixture request"),
+        }
+    }
+
+    let redirect_calls = Arc::new(AtomicUsize::new(0));
+    let redirected = {
+        let calls = redirect_calls.clone();
+        move || async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            StatusCode::OK
+        }
+    };
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_origin = format!(
+        "http://{}/redirect-target",
+        target_listener.local_addr().unwrap()
+    );
+    let target_router = Router::new().route("/redirect-target", any(redirected.clone()));
+    let target =
+        tokio::spawn(async move { axum::serve(target_listener, target_router).await.unwrap() });
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route("/json/2/mrp.production/search_read", post(order))
+        .route("/redirect-target", any(redirected))
+        .with_state((other_origin, calls.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let reader = HttpOrderReader::new(source(
+        &origin,
+        HttpSourceKind::Odoo {
+            database: "sample-db",
+        },
+    ))
+    .unwrap();
+    for (id, expected_calls) in [("42", 1), ("43", 2)] {
+        assert_eq!(
+            reader.read_order(id).await,
+            Err(ReadError::SourceUnavailable)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+        assert_eq!(redirect_calls.load(Ordering::Relaxed), 0);
+    }
+    server.abort();
+    target.abort();
+}
+
+#[tokio::test]
 async fn rereads_the_current_openmes_status_for_the_same_order() {
     use axum::extract::State;
     use std::sync::{
