@@ -1545,3 +1545,19 @@ spec = "acceptance/P16.md"
 features = ["F04", "F08", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P16-06 Activate a night shift and restore its previous settings" }
+
+[[case]]
+id = "P16-07"
+phase = "P16"
+spec = "acceptance/P16.md"
+features = ["F02", "F04", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p16_07_production_runs_use_pinned_site_shifts" }
+
+[[case]]
+id = "P16-08"
+phase = "P16"
+spec = "acceptance/P16.md"
+features = ["F02", "F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P16-08 Dispatch with the site settings pinned to each run" }

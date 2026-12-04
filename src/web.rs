@@ -18,6 +18,7 @@ struct Bridge {
     executable: PathBuf,
     control_tools: bool,
     settings: Option<crate::settings::Settings>,
+    production: Option<crate::production_settings::Source>,
 }
 
 type Reply = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -35,6 +36,17 @@ impl Bridge {
         command.arg("stdio").arg("--db").arg(&self.db);
         if scenarios {
             command.arg("--scenario-tools");
+            if let Some(source) = &self.production {
+                command
+                    .args([
+                        "--production-site",
+                        source.site.id(),
+                        "--production-settings-db",
+                    ])
+                    .arg(&source.db)
+                    .arg("--production-start")
+                    .arg(source.start.to_rfc3339());
+            }
         }
         if scenarios && self.control_tools {
             command.arg("--control-tools");
@@ -171,11 +183,13 @@ pub async fn serve(
     port: u16,
     control_tools: bool,
     settings_service: Option<crate::settings::Settings>,
+    production: Option<crate::production_settings::Source>,
 ) -> anyhow::Result<()> {
     let state = Bridge {
         db,
         control_tools,
         settings: settings_service,
+        production,
         executable: std::env::current_exe()?,
     };
     let app = Router::new()

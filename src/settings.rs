@@ -29,14 +29,14 @@ pub enum Site {
 }
 
 impl Site {
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::SiteA => "SITE-A",
             Self::SiteB => "SITE-B",
         }
     }
 
-    fn initial(self) -> Value {
+    pub(crate) fn initial(self) -> Value {
         let (timezone, center, start, end) = match self {
             Self::SiteA => ("America/Vancouver", "MACH-01", "08:00", "16:00"),
             Self::SiteB => ("Asia/Shanghai", "CELL-A", "22:00", "06:00"),

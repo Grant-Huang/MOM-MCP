@@ -17,18 +17,18 @@ pub(crate) const PREVIEW: &str = "preview_mes_settings_draft";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Center {
-    work_center: String,
-    active: bool,
+pub(crate) struct Center {
+    pub(crate) work_center: String,
+    pub(crate) active: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shift {
+pub(crate) struct Shift {
     shift_id: String,
-    work_center: String,
-    start_local: String,
-    end_local: String,
+    pub(crate) work_center: String,
+    pub(crate) start_local: String,
+    pub(crate) end_local: String,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -304,7 +304,7 @@ pub(crate) fn identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn minute(time: &str) -> Option<u16> {
+pub(crate) fn minute(time: &str) -> Option<u16> {
     let (h, m) = time.split_once(':')?;
     if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|byte| byte.is_ascii_digit())
     {

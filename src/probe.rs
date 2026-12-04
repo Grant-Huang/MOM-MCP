@@ -25,9 +25,10 @@ impl Probe {
         response_delay_ms: u64,
         scenario_tools: bool,
         control_tools: bool,
+        production: Option<crate::production_settings::Source>,
     ) -> anyhow::Result<Self> {
         let scenarios = scenario_tools
-            .then(|| crate::scenario::Scenarios::new(db.clone()))
+            .then(|| crate::scenario::Scenarios::new(db.clone(), production))
             .transpose()?;
         let probe = Self {
             scenarios,
