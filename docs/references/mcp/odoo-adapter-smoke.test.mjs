@@ -28,9 +28,9 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
   const binary = process.env.MOM_ODOO_ADAPTER_SMOKE ?? "target/debug/examples/external_order_smoke";
-  const args = ["odoo", `http://127.0.0.1:${server.address().port}`, "42", "43", "draft"];
-  function smoke(overrides) {
-    return execute(binary, args, {
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  function smoke(overrides, visible = "42", hidden = "43") {
+    return execute(binary, ["odoo", origin, visible, hidden, "draft"], {
       env: {
         ...process.env,
         MOM_SAMPLE_TOKEN: "primary-fixture",
@@ -56,6 +56,22 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
     return true;
   });
   assert.deepEqual(requests, []);
+
+  for (const invalid of ["0", "+43", "043", "9223372036854775808"]) {
+    await assert.rejects(smoke({}, "42", invalid), (error) => {
+      assert.deepEqual(requests, []);
+      assert.equal(error.code, 1);
+      assert.equal(error.stderr.trim(), "Invalid out-of-scope sample ID");
+      return true;
+    });
+  }
+
+  await assert.rejects(smoke({}, "042", "43"), (error) => {
+    assert.deepEqual(requests, []);
+    assert.equal(error.code, 1);
+    assert.equal(error.stderr.trim(), "Invalid visible sample ID");
+    return true;
+  });
 
   const result = await smoke({});
   assert.match(result.stdout, /scope isolation independently confirmed/);

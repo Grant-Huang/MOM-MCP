@@ -103,6 +103,17 @@ impl<'a> HttpOrderReader<'a> {
         })
     }
 
+    /// Checks the bound source's work order ID format without issuing a request.
+    pub fn validate_order_id(&self, source_id: &str) -> Result<(), ReadError> {
+        match self.source.kind {
+            HttpSourceKind::Odoo { .. } => odoo_order_id(source_id).map(|_| ()),
+            HttpSourceKind::OpenMes => numeric_order_id(source_id).map(|_| ()),
+            HttpSourceKind::Carbon if !source_id.trim().is_empty() => Ok(()),
+            HttpSourceKind::CarbonRest { .. } if valid_carbon_id(source_id) => Ok(()),
+            _ => Err(ReadError::InvalidBinding),
+        }
+    }
+
     pub async fn read_order<'request>(
         &'request self,
         source_id: &'request str,
@@ -110,19 +121,20 @@ impl<'a> HttpOrderReader<'a> {
         use ReadError::*;
         let (source, payload) = match self.source.kind {
             HttpSourceKind::Carbon => {
-                if source_id.trim().is_empty() {
-                    return Err(InvalidBinding);
-                }
+                self.validate_order_id(source_id)?;
                 (Source::Carbon, self.read_carbon(source_id).await?)
             }
             HttpSourceKind::CarbonRest {
                 company,
                 project_key,
-            } => (
-                Source::Carbon,
-                self.read_carbon_rest(source_id, company, project_key)
-                    .await?,
-            ),
+            } => {
+                self.validate_order_id(source_id)?;
+                (
+                    Source::Carbon,
+                    self.read_carbon_rest(source_id, company, project_key)
+                        .await?,
+                )
+            }
             HttpSourceKind::Odoo { .. } | HttpSourceKind::OpenMes => {
                 self.read_http(source_id).await?
             }
@@ -163,9 +175,6 @@ impl<'a> HttpOrderReader<'a> {
         project_key: &str,
     ) -> Result<Value, ReadError> {
         use ReadError::*;
-        if !valid_carbon_id(source_id) {
-            return Err(InvalidBinding);
-        }
         let response = self
             .client
             .get(
@@ -221,29 +230,27 @@ impl<'a> HttpOrderReader<'a> {
 
     async fn read_http(&self, source_id: &str) -> Result<(Source, Value), ReadError> {
         use ReadError::*;
-        let numeric_id = source_id
-            .parse::<u64>()
-            .ok()
-            .filter(|id| *id > 0 && id.to_string() == source_id)
-            .ok_or(InvalidBinding)?;
         let (source, request) = match self.source.kind {
             HttpSourceKind::Odoo { database } => (
                 Source::Odoo,
                 self.odoo_query(
                     database,
                     "/json/2/mrp.production/search_read",
-                    i64::try_from(numeric_id).map_err(|_| InvalidBinding)?,
+                    odoo_order_id(source_id)?,
                     &["id", "name", "state", "write_date"],
                 )?,
             ),
-            HttpSourceKind::OpenMes => (
-                Source::OpenMes,
-                self.client.get(
-                    self.origin
-                        .join(&format!("/api/v1/work-orders/{numeric_id}"))
-                        .map_err(|_| InvalidBinding)?,
-                ),
-            ),
+            HttpSourceKind::OpenMes => {
+                let numeric_id = numeric_order_id(source_id)?;
+                (
+                    Source::OpenMes,
+                    self.client.get(
+                        self.origin
+                            .join(&format!("/api/v1/work-orders/{numeric_id}"))
+                            .map_err(|_| InvalidBinding)?,
+                    ),
+                )
+            }
             HttpSourceKind::Carbon | HttpSourceKind::CarbonRest { .. } => {
                 return Err(InvalidBinding);
             }
@@ -263,6 +270,18 @@ impl<'a> HttpOrderReader<'a> {
         }
         Ok((source, read_json(response).await?))
     }
+}
+
+fn numeric_order_id(source_id: &str) -> Result<u64, ReadError> {
+    source_id
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0 && id.to_string() == source_id)
+        .ok_or(ReadError::InvalidBinding)
+}
+
+fn odoo_order_id(source_id: &str) -> Result<i64, ReadError> {
+    i64::try_from(numeric_order_id(source_id)?).map_err(|_| ReadError::InvalidBinding)
 }
 
 fn valid_carbon_id(value: &str) -> bool {

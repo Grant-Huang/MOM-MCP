@@ -54,6 +54,12 @@ async fn check() -> Result<(), &'static str> {
         .map_err(|_| "Invalid sample connection")
     };
     let source = reader(token.as_str())?;
+    source
+        .validate_order_id(visible)
+        .map_err(|_| "Invalid visible sample ID")?;
+    source
+        .validate_order_id(hidden)
+        .map_err(|_| "Invalid out-of-scope sample ID")?;
     let witness = witness_token
         .as_deref()
         .map(reader)
