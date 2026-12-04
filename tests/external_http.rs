@@ -9,8 +9,10 @@ use axum::{
 use mom_mcp::external_http::{HttpOrderReader, HttpSource, HttpSourceKind, ReadError};
 use serde_json::{Value, json};
 
+const ODOO_RESPONSE_LIMIT: usize = 256 * 1024;
+const ODOO_ORDER_BODY: &str = r#"[{"id":42,"name":"MO-42","state":"confirmed"}]"#;
+
 async fn odoo(headers: HeaderMap, Json(request): Json<Value>) -> impl IntoResponse {
-    const ODOO_RESPONSE_LIMIT: usize = 256 * 1024;
     assert_eq!(headers["authorization"], "Bearer local-fixture");
     assert_eq!(headers["x-odoo-database"], "sample-db");
     let id = request["domain"][0][2].as_i64().unwrap();
@@ -199,18 +201,21 @@ async fn odoo_does_not_follow_redirects() {
     target.abort();
 }
 
-#[tokio::test]
-async fn odoo_deadline_covers_a_stalled_response_body() {
-    use std::time::Duration;
+async fn stalled_odoo_body(
+    declared_length: usize,
+) -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::task::JoinHandle<()>,
+) {
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         sync::oneshot,
-        time::{Instant, timeout},
     };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let (body_sent, mut body_received) = oneshot::channel();
+    let (body_sent, body_received) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (connection, _) = listener.accept().await.unwrap();
         let mut connection = BufReader::new(connection);
@@ -234,11 +239,9 @@ async fn odoo_deadline_covers_a_stalled_response_body() {
         let mut request_body = vec![0; request_length.unwrap()];
         connection.read_exact(&mut request_body).await.unwrap();
 
-        // Leave the last byte outstanding even though the JSON already looks complete.
-        let body = r#"[{"id":42,"name":"MO-42","state":"confirmed"}]"#;
+        // Leave the connection open after a complete-looking JSON prefix.
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len() + 1,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared_length}\r\n\r\n{ODOO_ORDER_BODY}",
         );
         connection
             .get_mut()
@@ -249,6 +252,15 @@ async fn odoo_deadline_covers_a_stalled_response_body() {
         std::future::pending::<()>().await;
     });
 
+    (origin, body_received, server)
+}
+
+#[tokio::test]
+async fn odoo_deadline_covers_a_stalled_response_body() {
+    use std::time::Duration;
+    use tokio::time::{Instant, timeout};
+
+    let (origin, mut body_received, server) = stalled_odoo_body(ODOO_ORDER_BODY.len() + 1).await;
     let reader = HttpOrderReader::new(source(
         &origin,
         HttpSourceKind::Odoo {
@@ -267,6 +279,29 @@ async fn odoo_deadline_covers_a_stalled_response_body() {
         Err(ReadError::SourceUnavailable)
     );
     assert!(start.elapsed() >= Duration::from_secs(8));
+}
+
+#[tokio::test]
+async fn odoo_rejects_declared_oversize_without_waiting_for_the_body() {
+    use std::time::Duration;
+
+    let (origin, mut body_received, server) = stalled_odoo_body(ODOO_RESPONSE_LIMIT + 1).await;
+    let reader = HttpOrderReader::new(source(
+        &origin,
+        HttpSourceKind::Odoo {
+            database: "sample-db",
+        },
+    ))
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(4), reader.read_order("42")).await;
+    server.abort();
+    body_received
+        .try_recv()
+        .expect("the source must send the oversize header and partial body");
+    assert_eq!(
+        result.expect("the declared length is enough to reject the response"),
+        Err(ReadError::InvalidResponse)
+    );
 }
 
 #[tokio::test]

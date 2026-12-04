@@ -293,6 +293,12 @@ fn valid_carbon_id(value: &str) -> bool {
 
 async fn read_json(mut response: Response) -> Result<Value, ReadError> {
     use ReadError::*;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(InvalidResponse);
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| SourceUnavailable)? {
         if chunk.len() > MAX_RESPONSE_BYTES - body.len() {

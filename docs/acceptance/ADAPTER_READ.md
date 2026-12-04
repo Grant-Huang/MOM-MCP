@@ -65,6 +65,8 @@ Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥�
 
 在回环测试 `reads_and_classifies_odoo_and_openmes_http_responses` 中，Odoo JSON-2 的工单响应恰好达到 256 KiB 时可正常投影。格式正确但多 1 字节的响应返回响应无效。随后读取正常工单仍然成功。
 
+运行 `cargo test --locked --test external_http odoo_rejects_declared_oversize_without_waiting_for_the_body -- --exact` 验证已知长度超过 256 KiB 的响应。即使服务只发送看似完整的 JSON 前缀并保持连接，Adapter 也会在读取正文前返回响应无效。未超限的正文仍按读取时限和实际字节数检查。
+
 运行 `cargo test --locked --test external_http odoo_deadline_covers_a_stalled_response_body -- --exact` 复跑正文超时。Odoo JSON-2 返回 HTTP 200 和看似完整的工单 JSON，但连接保持打开，最后一个声明的字节始终未送达。Adapter 的 8 秒时限覆盖正文读取，并返回来源不可用。
 
 在 AgentNexus 系列 `bc8ae8b0bb030d51f2965f2d1b8c114bc3d5a14f` 上，宿主复跑会把 Adapter 回归复制到 Rust 2021 测试目标。MOM-MCP `8b7e8e0` 的超时夹具因使用 Rust 2024 语法无法编译。改用两个版本均支持的语法后，以 MOM-MCP `d6ec309188cd03c963fb5d43a63cb28688cfec0b` 为本地 Git 依赖复跑，Adapter 回归 36 项、宿主正式路由夹具 9 项通过，1 项需真实 Odoo 实例与两公司身份的关联测试按配置忽略。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh)
