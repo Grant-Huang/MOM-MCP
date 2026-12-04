@@ -1681,3 +1681,19 @@ spec = "acceptance/P20.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P20-UI Import preview and apply a site settings template" }
+
+[[case]]
+id = "P21-01"
+phase = "P21"
+spec = "acceptance/P21.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p21_01_cnc_work_survives_a_shift_handoff" }
+
+[[case]]
+id = "P21-UI"
+phase = "P21"
+spec = "acceptance/P21.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P21-UI Continue CNC work across a shift gap" }
