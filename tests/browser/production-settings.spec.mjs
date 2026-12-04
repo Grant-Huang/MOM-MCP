@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-test("P16-08 Dispatch with the site settings pinned to each run", async ({ page }) => {
+async function withProductionBrowser(start, options, verify) {
   const directory = await mkdtemp(join(tmpdir(), "mom-production-settings-"));
   const db = join(directory, "settings.sqlite3");
   const target = process.env.CARGO_TARGET_DIR || process.env.CARGO_BUILD_TARGET_DIR || "target";
@@ -15,7 +15,7 @@ test("P16-08 Dispatch with the site settings pinned to each run", async ({ page 
     "web", "--port", "0", "--db", join(directory, "runs.sqlite3"),
     "--settings-site", "SITE-A", "--settings-db", db, "--settings-drafts",
     "--settings-activation-actor", "acceptance", "--production-site", "SITE-A",
-    "--production-settings-db", db, "--production-start", "2026-03-08T07:59:00Z",
+    "--production-settings-db", db, "--production-start", start, ...options,
   ], { stdio: ["ignore", "pipe", "pipe"] });
   const lines = createInterface({ input: server.stdout });
   let errors = "";
@@ -41,6 +41,20 @@ test("P16-08 Dispatch with the site settings pinned to each run", async ({ page 
         reject(new Error(`Web exited (${code}): ${errors}`));
       });
     });
+    await verify(origin);
+  } finally {
+    lines.close();
+    if (server.pid && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, "exit");
+      server.kill();
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("P16-08 Dispatch with the site settings pinned to each run", async ({ page }) => {
+  await withProductionBrowser("2026-03-08T07:59:00Z", [], async origin => {
     const call = async (path, name, args) => {
       const response = await page.request.post(origin + path, { data: { name, arguments: args } });
       expect(response.ok()).toBeTruthy();
@@ -88,13 +102,78 @@ test("P16-08 Dispatch with the site settings pinned to each run", async ({ page 
     });
     expect(await dispatch(oldRun)).toMatchObject({ ok: false, code: "WORK_CENTER_OFF_SHIFT" });
     expect(await dispatch(newRun)).toMatchObject({ ok: true, cursor: 3 });
-  } finally {
-    lines.close();
-    if (server.pid && server.exitCode === null && server.signalCode === null) {
-      const exited = once(server, "exit");
-      server.kill();
-      await exited;
+  });
+});
+
+test("P21-UI Continue CNC work across a shift gap", async ({ page, browser }) => {
+  await withProductionBrowser("2026-01-15T23:58:00Z", ["--control-tools"], async origin => {
+    const call = async (client, path, name, args) => {
+      const response = await client.post(origin + path, { data: { name, arguments: args } });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    const settings = (name, args) => call(page.request, "/api/settings", name, args);
+    expect(await settings("create_mes_settings_draft", {
+      draft_id: "HANDOFF", base_version: 1, idempotency_key: "draft",
+      work_centers: ["MACH-01", "MACH-02"].map(work_center => ({ work_center, active: true })),
+      shifts: ["MACH-01", "MACH-02"].flatMap(work_center => [
+        { shift_id: `DAY-${work_center}`, work_center, start_local: "08:00", end_local: "16:00" },
+        { shift_id: `EVENING-${work_center}`, work_center, start_local: "16:05", end_local: "23:00" },
+      ]),
+    })).toMatchObject({ ok: true });
+    const preview = await settings("preview_mes_settings_draft", { draft_id: "HANDOFF" });
+    expect(await settings("activate_mes_settings_draft", {
+      draft_id: "HANDOFF", candidate_fingerprint: preview.candidate_fingerprint,
+      idempotency_key: "activate", reason: "交接班次",
+    })).toMatchObject({ ok: true, active_version: 2 });
+
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    const status = page.getByRole("status");
+    await page.getByRole("button", { name: "加载场景" }).click();
+    await expect(status).toContainText('"scenarios"');
+    await page.getByLabel("已发布场景").selectOption("cnc@13");
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 2');
+    const run_id = await page.getByLabel("当前运行").inputValue();
+    const scenarios = (client, name, args = {}) => call(client, "/api/scenarios", name, { run_id, ...args });
+    const business = (client, name, args = {}) => scenarios(client, "call_tool", { name, arguments: args });
+    const shiftWrite = (client, name, args) => business(client, name, { operation: "machining", ...args });
+    const day = page.request;
+    expect(await business(day, "release_work_orders", {
+      work_orders: ["WO-1", "WO-2"], expected_cursor: 0, idempotency_key: "release",
+    })).toMatchObject({ ok: true, cursor: 2 });
+    expect(await shiftWrite(day, "dispatch_operation", {
+      work_order: "WO-1", work_center: "MACH-01", expected_cursor: 2, idempotency_key: "dispatch",
+    })).toMatchObject({ ok: true, cursor: 3 });
+    expect(await business(day, "issue_material", { work_order: "WO-1", batch: "LOT-1", idempotency_key: "issue" }))
+      .toMatchObject({ ok: true, cursor: 4 });
+    expect(await shiftWrite(day, "start_operation", { work_order: "WO-1", expected_cursor: 4, idempotency_key: "start" }))
+      .toMatchObject({ ok: true, cursor: 5 });
+    expect(await shiftWrite(day, "pause_operation", {
+      work_order: "WO-1", reason: "换班交接", expected_cursor: 5, idempotency_key: "pause",
+    })).toMatchObject({ ok: true, cursor: 6 });
+    expect(await scenarios(day, "advance_run", { max_minutes: 2, max_events: 100 })).toMatchObject({ clock: 2 });
+    const backlog = { work_order: "WO-2", work_center: "MACH-02", expected_cursor: 6, idempotency_key: "backlog" };
+    expect(await shiftWrite(day, "dispatch_operation", backlog)).toMatchObject({ code: "WORK_CENTER_OFF_SHIFT" });
+
+    const incoming = await browser.newContext();
+    try {
+      const evening = incoming.request;
+      expect(await scenarios(evening, "get_run")).toMatchObject({ run_id, clock: 2, cursor: 6, settings_version: 2 });
+      expect(await shiftWrite(evening, "get_operation", { work_order: "WO-1" }))
+        .toMatchObject({ operation: { status: "paused", work_center: "MACH-01" } });
+      expect(await business(evening, "list_dispatch_queue"))
+        .toMatchObject({ operations: [{ work_order: "WO-2", status: "ready" }] });
+      expect(await scenarios(evening, "advance_run", { max_minutes: 5, max_events: 100 })).toMatchObject({ clock: 7 });
+      expect(await shiftWrite(evening, "dispatch_operation", backlog)).toMatchObject({ ok: true, cursor: 7 });
+      expect(await shiftWrite(evening, "resume_operation", {
+        work_order: "WO-1", expected_cursor: 7, idempotency_key: "resume",
+      })).toMatchObject({ ok: true, cursor: 8 });
+    } finally {
+      await incoming.close();
     }
-    await rm(directory, { recursive: true, force: true });
-  }
+    await page.getByRole("button", { name: "查看运行" }).click();
+    await expect(status).toContainText('"cursor": 8');
+  });
 });

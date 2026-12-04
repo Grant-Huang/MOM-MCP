@@ -11433,3 +11433,207 @@ async fn p20_01_template_import_uses_the_settings_draft_lifecycle() {
         "VERSION_CONFLICT"
     );
 }
+
+#[tokio::test]
+async fn p21_01_cnc_work_survives_a_shift_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut command = Command::new(acceptance_binary());
+    command
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+            .await
+            .unwrap();
+    let draft = json!({
+        "draft_id":"HANDOFF","base_version":1,"idempotency_key":"handoff-draft",
+        "work_centers":[{"work_center":"MACH-01","active":true},{"work_center":"MACH-02","active":true}],
+        "shifts":[
+            {"shift_id":"DAY","work_center":"MACH-01","start_local":"08:00","end_local":"16:00"},
+            {"shift_id":"EVENING","work_center":"MACH-01","start_local":"16:05","end_local":"23:00"},
+            {"shift_id":"DAY-BACKUP","work_center":"MACH-02","start_local":"08:00","end_local":"16:00"},
+            {"shift_id":"EVENING-BACKUP","work_center":"MACH-02","start_local":"16:05","end_local":"23:00"}
+        ]
+    });
+    assert_eq!(
+        call(&settings, "create_mes_settings_draft", draft).await["ok"],
+        true
+    );
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"HANDOFF"}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &settings,
+            "activate_mes_settings_draft",
+            json!({
+                "draft_id":"HANDOFF","idempotency_key":"activate",
+                "candidate_fingerprint":preview["candidate_fingerprint"],"reason":"验证跨班交接"
+            })
+        )
+        .await["active_version"],
+        2
+    );
+    let connect = || {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--control-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", "SITE-A", "--production-settings-db"])
+            .arg(&settings_db)
+            .args(["--production-start", "2026-01-15T23:58:00Z"]);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let day = connect().await.unwrap();
+    let opened = call(
+        &day,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":13,"seed":0}),
+    )
+    .await;
+    assert_eq!(opened["settings_version"], 2, "{opened}");
+    let run = &opened["run_id"];
+    let dispatch = |order, center, cursor, key| {
+        json!({
+            "work_order":order,"operation":"machining","work_center":center,
+            "expected_cursor":cursor,"idempotency_key":key
+        })
+    };
+    let order_op = json!({"work_order":"WO-1","operation":"machining"});
+    let operation_write = |cursor, key| {
+        json!({
+            "work_order":"WO-1","operation":"machining","expected_cursor":cursor,"idempotency_key":key
+        })
+    };
+    assert_eq!(
+        business(
+            &day,
+            run,
+            "release_work_orders",
+            json!({
+                "work_orders":["WO-1","WO-2"],"expected_cursor":0,"idempotency_key":"release"
+            })
+        )
+        .await["cursor"],
+        2
+    );
+    assert_eq!(
+        business(
+            &day,
+            run,
+            "dispatch_operation",
+            dispatch("WO-1", "MACH-01", 2, "first")
+        )
+        .await["cursor"],
+        3
+    );
+    assert_eq!(
+        mes(
+            &day,
+            run,
+            "issue_material",
+            "WO-1",
+            "issue",
+            json!({"batch":"LOT-1"})
+        )
+        .await["cursor"],
+        4
+    );
+    assert_eq!(
+        business(&day, run, "start_operation", operation_write(4, "start")).await["cursor"],
+        5
+    );
+    let mut pause = operation_write(5, "pause");
+    pause["reason"] = json!("换班交接");
+    let paused = business(&day, run, "pause_operation", pause.clone()).await;
+    assert_eq!(paused["cursor"], 6, "{paused}");
+    let advance = async |client: &RunningService<RoleClient, ()>, max_minutes| {
+        call(
+            client,
+            "advance_run",
+            json!({
+                "run_id":run,"max_minutes":max_minutes,"max_events":100
+            }),
+        )
+        .await
+    };
+    assert_eq!(advance(&day, 2).await["clock"], 2);
+    let blocked = business(
+        &day,
+        run,
+        "dispatch_operation",
+        dispatch("WO-2", "MACH-02", 6, "backlog"),
+    )
+    .await;
+    assert_eq!(blocked["code"], "WORK_CENTER_OFF_SHIFT", "{blocked}");
+    assert_eq!(blocked["local_time"], "2026-01-15T16:00:00-08:00");
+    let before = call(&day, "get_run", json!({"run_id":run})).await;
+    assert_eq!(before["cursor"], 6);
+    day.cancel().await.unwrap();
+
+    let evening = connect().await.unwrap();
+    assert_eq!(
+        call(&evening, "get_run", json!({"run_id":run})).await,
+        before
+    );
+    let invoke = async |name, args| business(&evening, run, name, args).await;
+    assert_eq!(
+        invoke("get_operation", order_op.clone()).await["operation"]["status"],
+        "paused"
+    );
+    assert_eq!(
+        invoke("get_resource_capability", json!({"work_center":"MACH-01"})).await["resource"]["occupied_by"],
+        "WO-1"
+    );
+    let queue = invoke("list_dispatch_queue", json!({})).await;
+    assert_eq!(queue["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(queue["operations"][0]["work_order"], "WO-2");
+    assert_eq!(invoke("pause_operation", pause).await, paused);
+    assert_eq!(advance(&evening, 5).await["clock"], 7);
+    assert_eq!(
+        invoke("resume_operation", operation_write(5, "resume")).await["code"],
+        "VERSION_CONFLICT"
+    );
+    assert_eq!(
+        invoke("resume_operation", operation_write(6, "resume")).await["cursor"],
+        7
+    );
+    let resumed = invoke("get_operation", order_op.clone()).await;
+    assert_eq!(resumed["operation"]["status"], "running");
+    let dispatched = invoke(
+        "dispatch_operation",
+        dispatch("WO-2", "MACH-02", 7, "backlog"),
+    )
+    .await;
+    assert_eq!(dispatched["cursor"], 8, "{dispatched}");
+    let report = mes(
+        &evening,
+        run,
+        "report_operation",
+        "WO-1",
+        "finish",
+        json!({"operation":"machining","quantity":10}),
+    )
+    .await;
+    assert_eq!(report["remaining"], 0, "{report}");
+    assert_eq!(report["cursor"], 9);
+    let resource = invoke("get_resource_capability", json!({"work_center":"MACH-01"})).await;
+    assert_eq!(resource["resource"].get("occupied_by"), Some(&Value::Null));
+    assert_eq!(
+        call(&evening, "inspect_run", json!({"run_id":run})).await["replay_verified"],
+        true
+    );
+}
