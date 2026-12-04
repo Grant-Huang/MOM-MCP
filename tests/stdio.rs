@@ -11637,3 +11637,202 @@ async fn p21_01_cnc_work_survives_a_shift_handoff() {
         true
     );
 }
+
+#[tokio::test]
+async fn p21_02_shift_handoff_projects_open_work_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args(["settings-stdio", "--site", "SITE-A", "--db"])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(
+        call(&settings, "get_mes_settings", json!({})).await["active_version"],
+        1
+    );
+    let mut command = Command::new(acceptance_binary());
+    command
+        .args(["stdio", "--scenario-tools", "--control-tools", "--db"])
+        .arg(&runs_db)
+        .args(["--production-site", "SITE-A", "--production-settings-db"])
+        .arg(&settings_db)
+        .args(["--production-start", "2026-01-15T23:58:00Z"]);
+    let client = ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let tool = "list_shift_handoff";
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-operation-lifecycle.json")).unwrap();
+    definition["version"] = json!(99);
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(tool));
+    let invalid = register_definition(&runs_db, definition);
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("unknown variant `list_shift_handoff`")
+    );
+    let open_run = async |scenario, version| {
+        call(
+            &client,
+            "open_scenario",
+            json!({"scenario_id":scenario,"version":version}),
+        )
+        .await["run_id"]
+            .clone()
+    };
+    let run = open_run("cnc", 13).await;
+    let search =
+        async |run: &Value| call(&client, "search_tools", json!({"run_id":run,"query":tool})).await;
+    for unsupported in [open_run("cnc", 1).await, open_run("assembly", 13).await] {
+        assert_eq!(search(&unsupported).await["tools"], json!([]));
+        assert_eq!(
+            business(
+                &client,
+                &unsupported,
+                tool,
+                json!({"work_center":"MACH-01"})
+            )
+            .await["code"],
+            "TOOL_UNAVAILABLE"
+        );
+    }
+    let (unbound, _child) = connect_mode(&runs_db, "0", true).await;
+    let unbound_run = call(
+        &unbound,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":13}),
+    )
+    .await;
+    assert_eq!(
+        business(
+            &unbound,
+            &unbound_run["run_id"],
+            tool,
+            json!({"work_center":"MACH-01"})
+        )
+        .await["code"],
+        "TOOL_UNAVAILABLE"
+    );
+    let discovered = search(&run).await;
+    assert_eq!(discovered["tools"][0]["name"], tool, "{discovered}");
+    assert_eq!(discovered["tools"][0]["effect"], "read");
+    let described = call(&client, "describe_tool", json!({"run_id":run,"name":tool})).await;
+    assert_eq!(described["tool"]["side_effect"], "none");
+    assert_eq!(
+        described["tool"]["input"]["required"],
+        json!(["work_center"])
+    );
+    let invoke = async |name, args| business(&client, &run, name, args).await;
+    assert_eq!(invoke(tool, json!({})).await["field"], "work_center");
+    assert_eq!(
+        invoke(tool, json!({"work_center":"MISSING"})).await["code"],
+        "WORK_CENTER_NOT_FOUND"
+    );
+    let read = async || invoke(tool, json!({"work_center":"MACH-01"})).await;
+    assert_eq!(read().await["operations"], json!([]));
+    assert_eq!(
+        invoke(
+            "release_work_orders",
+            json!({
+                "work_orders":["WO-1","WO-2"],"expected_cursor":0,"idempotency_key":"release"
+            })
+        )
+        .await["cursor"],
+        2
+    );
+    assert_eq!(invoke("dispatch_operation", json!({
+        "work_order":"WO-1","operation":"machining","work_center":"MACH-01","expected_cursor":2,"idempotency_key":"dispatch"
+    })).await["cursor"], 3);
+    assert_eq!(
+        mes(
+            &client,
+            &run,
+            "issue_material",
+            "WO-1",
+            "issue",
+            json!({"batch":"LOT-1"})
+        )
+        .await["cursor"],
+        4
+    );
+    assert_eq!(invoke("start_operation", json!({
+        "work_order":"WO-1","operation":"machining","expected_cursor":4,"idempotency_key":"start"
+    })).await["cursor"], 5);
+    assert_eq!(invoke("pause_operation", json!({
+        "work_order":"WO-1","operation":"machining","expected_cursor":5,"idempotency_key":"pause","reason":"换班"
+    })).await["cursor"], 6);
+    let before = call(&client, "get_run", json!({"run_id":run})).await;
+    let handoff = read().await;
+    assert_eq!(
+        handoff["shift"],
+        json!({
+            "work_center":"MACH-01","active":true,"shift_id":"SHIFT-1","local_time":"2026-01-15T15:58:00-08:00"
+        })
+    );
+    assert_eq!(handoff["settings_version"], 1);
+    assert_eq!(handoff["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(handoff["operations"][0]["work_order"], "WO-1");
+    assert_eq!(handoff["operations"][0]["status"], "paused");
+    assert_eq!(handoff["operations"][1]["work_order"], "WO-2");
+    assert_eq!(handoff["operations"][1]["status"], "ready");
+    assert_eq!(handoff["operations"][1]["blocking"], "RESOURCE_BUSY");
+    assert_eq!(
+        call(&client, "get_run", json!({"run_id":run})).await,
+        before
+    );
+    assert_eq!(
+        call(
+            &client,
+            "advance_run",
+            json!({"run_id":run,"max_minutes":2,"max_events":100})
+        )
+        .await["clock"],
+        2
+    );
+    let gap = read().await;
+    assert_eq!(gap["shift"].get("shift_id"), Some(&Value::Null));
+    assert_eq!(gap["operations"], handoff["operations"]);
+    assert_eq!(
+        call(&client, "get_run", json!({"run_id":run})).await["cursor"],
+        6
+    );
+    assert_eq!(
+        call(
+            &client,
+            "advance_run",
+            json!({"run_id":run,"max_minutes":960,"max_events":100})
+        )
+        .await["clock"],
+        962
+    );
+    assert_eq!(
+        invoke(
+            "resume_operation",
+            json!({"work_order":"WO-1","operation":"machining",
+        "expected_cursor":6,"idempotency_key":"resume"})
+        )
+        .await["cursor"],
+        7
+    );
+    assert_eq!(
+        mes(
+            &client,
+            &run,
+            "report_operation",
+            "WO-1",
+            "report",
+            json!({"operation":"machining","quantity":10})
+        )
+        .await["remaining"],
+        0
+    );
+    let next_day = read().await;
+    assert_eq!(next_day["shift"]["shift_id"], "SHIFT-1");
+    assert_eq!(next_day["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(next_day["operations"][0]["work_order"], "WO-2");
+}

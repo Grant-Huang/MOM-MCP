@@ -71,6 +71,9 @@ pub enum Action {
     ListOperations,
     GetOperation,
     ListDispatchQueue,
+    // Site-bound runs derive this capability from their saved settings.
+    #[serde(skip)]
+    ListShiftHandoff,
     GetResourceCapability,
     SetDispatchPriority,
     CreateWorkOrder,
@@ -279,6 +282,7 @@ impl Action {
             Self::ListOperations,
             Self::GetOperation,
             Self::ListDispatchQueue,
+            Self::ListShiftHandoff,
             Self::GetResourceCapability,
             Self::ReleaseWorkOrders,
             Self::CreateWorkOrder,
@@ -369,6 +373,7 @@ impl Action {
             Self::ListOperations => "list_operations",
             Self::GetOperation => "get_operation",
             Self::ListDispatchQueue => "list_dispatch_queue",
+            Self::ListShiftHandoff => "list_shift_handoff",
             Self::GetResourceCapability => "get_resource_capability",
             Self::ReleaseWorkOrders => "release_work_orders",
             Self::CreateWorkOrder => "create_work_order",
@@ -410,6 +415,7 @@ impl Action {
             Self::ListOperations | Self::GetOperation | Self::ListDispatchQueue => {
                 &["工序", "派工", "operation", "dispatch", "queue"]
             }
+            Self::ListShiftHandoff => &["交接", "班次", "handoff", "shift"],
             Self::CreateInspectionPlanRevision
             | Self::ActivateInspectionPlanRevision
             | Self::CreateInspection
@@ -793,7 +799,10 @@ impl Action {
                 "none",
                 &["INVALID_ARGUMENT"][..],
             ),
-            Self::ListOperations | Self::GetOperation | Self::ListDispatchQueue => {
+            Self::ListOperations
+            | Self::GetOperation
+            | Self::ListDispatchQueue
+            | Self::ListShiftHandoff => {
                 let row = object(
                     &[
                         "work_order",
@@ -809,11 +818,17 @@ impl Action {
                     "work_center":{"type":["null","string"]},"blocking":{"type":["null","string"]},
                     "priority":{"type":"integer","minimum":0}}),
                 );
-                let (description, input, output) = match self {
+                let operation_errors = &[
+                    "INVALID_ARGUMENT",
+                    "WORK_ORDER_NOT_FOUND",
+                    "OPERATION_NOT_FOUND",
+                ][..];
+                let (description, input, output, errors) = match self {
                     Self::ListOperations => (
                         "查询工单工序、执行状态及阻塞",
                         object(&["work_order"], json!({"work_order":text()})),
                         json!({"operations":{"type":"array","items":row}}),
+                        operation_errors,
                     ),
                     Self::GetOperation => (
                         "按工单和工序查询执行详情",
@@ -822,11 +837,23 @@ impl Action {
                             json!({"work_order":text(),"operation":text()}),
                         ),
                         json!({"operation":row}),
+                        operation_errors,
+                    ),
+                    Self::ListShiftHandoff => (
+                        "查询工作中心的当前班次和待交接工序",
+                        object(&["work_center"], json!({"work_center":text()})),
+                        json!({"shift":object(&["work_center","active","shift_id","local_time"],
+                            json!({"work_center":text(),"active":{"type":"boolean"},
+                                "shift_id":{"type":["null","string"]},"local_time":{"type":"string","format":"date-time"}})),
+                            "settings_version":{"type":"integer","minimum":1},
+                            "operations":{"type":"array","items":row}}),
+                        &["INVALID_ARGUMENT", "WORK_CENTER_NOT_FOUND"][..],
                     ),
                     _ => (
                         "按优先级查询待派工工序",
                         object(&[], json!({"work_center":text()})),
                         json!({"operations":{"type":"array","items":row}}),
+                        operation_errors,
                     ),
                 };
                 (
@@ -836,11 +863,7 @@ impl Action {
                     input,
                     output,
                     "none",
-                    &[
-                        "INVALID_ARGUMENT",
-                        "WORK_ORDER_NOT_FOUND",
-                        "OPERATION_NOT_FOUND",
-                    ][..],
+                    errors,
                 )
             }
             Self::GetResourceCapability => (
@@ -1036,14 +1059,14 @@ impl Action {
     }
 }
 
-pub fn search(capabilities: &[Action], args: &Map<String, Value>) -> Vec<Value> {
+pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Value>) -> Vec<Value> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    let mut results: Vec<_> = capabilities.iter().filter_map(|action| {
+    let mut results: Vec<_> = capabilities.filter_map(|action| {
         let spec = action.spec();
         if args.get("domain").is_some_and(|v| v != spec.domain) || args.get("effect").is_some_and(|v| v != spec.effect) {
             return None;

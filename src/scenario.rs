@@ -1315,16 +1315,25 @@ impl Scenarios {
             tx.commit()?;
             return Ok(Ok(response));
         }
+        let handoff_enabled = snapshot.is_some()
+            && definition.scenario_id == "cnc"
+            && definition.manufacturing.is_some()
+            && definition.capabilities.contains(&Action::ListOperations);
+        let mut capabilities = definition
+            .capabilities
+            .iter()
+            .copied()
+            .chain(handoff_enabled.then_some(Action::ListShiftHandoff));
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(&definition.capabilities, args)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
         let Some(action) = Action::named(action) else {
             return Ok(Err(reject("UNKNOWN_TOOL", "name")));
         };
-        if !definition.capabilities.contains(&action) {
+        if !capabilities.any(|available| available == action) {
             return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
         }
         let bom_enabled = definition.capabilities.contains(&Action::CreateBomRevision);
@@ -2313,12 +2322,25 @@ impl Scenarios {
         }
         if matches!(
             action,
-            Action::ListOperations | Action::GetOperation | Action::ListDispatchQueue
+            Action::ListOperations
+                | Action::GetOperation
+                | Action::ListDispatchQueue
+                | Action::ListShiftHandoff
         ) {
             let filter = parameters.get("work_order").and_then(Value::as_str);
             if filter.is_some_and(|id| !definition.work_orders.iter().any(|order| order == id)) {
                 return Ok(Err(reject("WORK_ORDER_NOT_FOUND", "work_order")));
             }
+            let handoff = if action == Action::ListShiftHandoff {
+                let center = parameters["work_center"].as_str().unwrap();
+                let settings = snapshot.as_ref().expect("handoff requires site settings");
+                let Some(shift) = settings.work_center_shift(center, clock)? else {
+                    return Ok(Err(reject("WORK_CENTER_NOT_FOUND", "work_center")));
+                };
+                Some((shift, settings.version()))
+            } else {
+                None
+            };
             let mut rows = if let Some(setup) = &definition.assembly {
                 crate::assembly::operations(&tx, run, setup, filter)?
             } else if let Some(setup) = &definition.manufacturing {
@@ -2342,14 +2364,27 @@ impl Scenarios {
                     row.status == "ready"
                         && center.is_none_or(|center| row.work_center.as_deref() == Some(center))
                 });
+            } else if action == Action::ListShiftHandoff {
+                let center = parameters["work_center"].as_str();
+                rows.retain(|row| {
+                    row.work_center.as_deref() == center
+                        && matches!(
+                            row.status,
+                            "ready" | "dispatched" | "running" | "paused" | "blocked" | "held"
+                        )
+                });
+            }
+            if matches!(action, Action::ListDispatchQueue | Action::ListShiftHandoff) {
                 rows.sort_by(|a, b| {
                     (
+                        a.status == "ready",
                         std::cmp::Reverse(a.priority),
                         a.due,
                         &a.work_order,
                         a.sequence,
                     )
                         .cmp(&(
+                            b.status == "ready",
                             std::cmp::Reverse(b.priority),
                             b.due,
                             &b.work_order,
@@ -2357,7 +2392,12 @@ impl Scenarios {
                         ))
                 });
             }
-            return Ok(Ok(json!({"ok":true,"run_id":run,"operations":rows})));
+            let mut response = json!({"ok":true,"run_id":run,"operations":rows});
+            if let Some((shift, version)) = handoff {
+                response["shift"] = json!(shift);
+                response["settings_version"] = json!(version);
+            }
+            return Ok(Ok(response));
         }
         if action == Action::GetWorkOrder {
             let order = parameters["work_order"].as_str().unwrap();

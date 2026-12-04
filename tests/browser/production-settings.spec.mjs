@@ -177,3 +177,38 @@ test("P21-UI Continue CNC work across a shift gap", async ({ page, browser }) =>
     await expect(status).toContainText('"cursor": 8');
   });
 });
+
+test("P21-03 Read the work center handoff from the scenario console", async ({ page }) => {
+  await withProductionBrowser("2026-01-15T23:58:00Z", [], async origin => {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    const status = page.getByRole("status");
+    await page.getByRole("button", { name: "加载场景" }).click();
+    await expect(status).toContainText('"scenarios"');
+    await page.getByLabel("已发布场景").selectOption("cnc@13");
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 1');
+    const run_id = await page.getByLabel("当前运行").inputValue();
+    const release = await page.request.post(origin + "/api/scenarios", { data: {
+      name: "call_tool",
+      arguments: { run_id, name: "release_work_order", arguments: {
+        work_order: "WO-1", expected_cursor: 0, idempotency_key: "release",
+      } },
+    } });
+    expect(await release.json()).toMatchObject({ ok: true, cursor: 1 });
+    await page.getByLabel("搜索词").fill("交接");
+    await page.getByLabel("操作类型").selectOption("read");
+    await page.getByRole("button", { name: "搜索工具" }).click();
+    await expect(status).toContainText('"name": "list_shift_handoff"');
+    await page.getByLabel("匹配工具").selectOption("list_shift_handoff");
+    await page.getByRole("button", { name: "查看工具契约" }).click();
+    await expect(page.getByLabel("工具契约")).toContainText('"effect": "read"');
+    await page.getByLabel("JSON 参数").fill('{"work_center":"MACH-01"}');
+    await page.getByRole("button", { name: "调用工具" }).click();
+    await expect(status).toContainText('"shift_id": "SHIFT-1"');
+    expect(JSON.parse(await status.textContent())).toMatchObject({
+      shift: { work_center: "MACH-01", local_time: "2026-01-15T15:58:00-08:00" },
+      operations: [{ work_order: "WO-1", operation: "machining", status: "ready" }],
+    });
+  });
+});
