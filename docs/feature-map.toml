@@ -1633,3 +1633,19 @@ spec = "acceptance/P18.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P18-03 Preview and activate an automatic material numbering prefix" }
+
+[[case]]
+id = "P19-01"
+phase = "P19"
+spec = "acceptance/P19.md"
+features = ["F04", "F09", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p19_01_receipt_inspection_default_is_pinned_to_the_run" }
+
+[[case]]
+id = "P19-UI"
+phase = "P19"
+spec = "acceptance/P19.md"
+features = ["F04", "F09", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P19-UI Preview and activate a default receipt inspection policy" }

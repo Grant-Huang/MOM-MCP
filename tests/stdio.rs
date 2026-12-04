@@ -10846,3 +10846,184 @@ async fn p18_02_item_numbering_is_pinned_and_transactional() {
         "item_id"
     );
 }
+
+#[tokio::test]
+async fn p19_01_receipt_inspection_default_is_pinned_to_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let connect = |site: &str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", site, "--production-settings-db"])
+            .arg(&settings_db);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let scenario = json!({"scenario_id":"cnc","version":24});
+    let agent = connect("SITE-A").await.unwrap();
+    let before = call(&agent, "open_scenario", scenario.clone()).await;
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    let draft = |id: &str, base, policy: Value| {
+        json!({
+            "draft_id":id,"base_version":base,"idempotency_key":id,
+            "work_centers":active["work_centers"],"shifts":active["shifts"],"default_receipt_inspection":policy
+        })
+    };
+    let save = "create_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    let apply_setting = async |id: &str, base: u64, policy: Value| {
+        let saved = call(&settings, save, draft(id, base, policy.clone())).await;
+        assert_eq!(saved["ok"], true, "{saved}");
+        let planned = call(&settings, preview, json!({"draft_id":id})).await;
+        assert_eq!(planned["changed"], json!(["default_receipt_inspection"]));
+        assert_eq!(planned["proposed"]["default_receipt_inspection"], policy);
+        assert_eq!(
+            call(&settings, activate, json!({
+                "draft_id":id,"idempotency_key":id,
+                "candidate_fingerprint":planned["candidate_fingerprint"],"reason":"调整收货检验策略"
+            })).await["active_version"], base + 1
+        );
+    };
+    assert_eq!(
+        call(&settings, save, draft("BAD", 1, json!("false"))).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    apply_setting("REQUIRE", 1, json!(true)).await;
+    let required = call(&agent, "open_scenario", scenario.clone()).await;
+    apply_setting("SKIP", 2, json!(false)).await;
+    let skipped = call(&agent, "open_scenario", scenario.clone()).await;
+    let mut inherited = draft("INHERIT", 3, Value::Null);
+    inherited
+        .as_object_mut()
+        .unwrap()
+        .remove("default_receipt_inspection");
+    assert_eq!(call(&settings, save, inherited).await["ok"], true);
+    let inherited = call(&settings, preview, json!({"draft_id":"INHERIT"})).await;
+    assert_eq!(inherited["proposed"]["default_receipt_inspection"], false);
+    assert_eq!(inherited["changed"], json!([]));
+    apply_setting("CLEAR", 3, Value::Null).await;
+    let cleared = call(&agent, "open_scenario", scenario.clone()).await;
+    let other = connect("SITE-B").await.unwrap();
+    let isolated = call(&other, "open_scenario", scenario).await;
+    agent.cancel().await.unwrap();
+    let agent = connect("SITE-A").await.unwrap();
+
+    let receipt = |id: &str, cursor| {
+        json!({
+            "receipt_id":id,"item_id":"WIRE","revision":1,"quantity":"2",
+            "expected_cursor":cursor,"idempotency_key":id
+        })
+    };
+    for (client, opened, policy) in [
+        (&agent, before, None),
+        (&agent, required, Some(true)),
+        (&agent, skipped, Some(false)),
+        (&agent, cleared, None),
+        (&other, isolated, None),
+    ] {
+        let run = &opened["run_id"];
+        let tool = call(
+            client,
+            "describe_tool",
+            json!({"run_id":run,"name":"create_receipt"}),
+        )
+        .await;
+        let input = &tool["tool"]["input"];
+        assert_eq!(
+            input["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("requires_inspection")),
+            policy.is_none()
+        );
+        assert_eq!(
+            input["properties"]["requires_inspection"]["default"],
+            json!(policy)
+        );
+        let invoke = async |name: &str, args| business(client, run, name, args).await;
+        if let Some(policy) = policy {
+            for (cursor, (name, mut args)) in [
+                ("create_item", json!({"item_id":"WIRE","base_unit":"m"})),
+                (
+                    "create_item_revision",
+                    json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+                ),
+                (
+                    "activate_revision",
+                    json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                args["expected_cursor"] = json!(cursor);
+                args["idempotency_key"] = json!(name);
+                let result = invoke(name, args).await;
+                assert_eq!(result["ok"], true, "{name}: {result}");
+            }
+            let automatic = receipt("AUTO", 3);
+            let mut invalid = automatic.clone();
+            invalid["requires_inspection"] = Value::Null;
+            assert_eq!(
+                invoke("create_receipt", invalid).await["field"],
+                "requires_inspection"
+            );
+            let saved = invoke("create_receipt", automatic.clone()).await;
+            assert_eq!(saved["receipt"]["requires_inspection"], policy);
+            assert_eq!(invoke("create_receipt", automatic).await, saved);
+            let mut manual = receipt("EXPLICIT", 4);
+            manual["requires_inspection"] = json!(!policy);
+            assert_eq!(
+                invoke("create_receipt", manual).await["receipt"]["requires_inspection"],
+                !policy
+            );
+            for (index, (id, pending)) in [("AUTO", policy), ("EXPLICIT", !policy)]
+                .into_iter()
+                .enumerate()
+            {
+                let cursor = 5 + index * 2;
+                let tracked = invoke("assign_receipt_tracking", json!({
+                    "receipt_id":id,"lot_id":format!("LOT-{id}"),"supplier_lot":"SUP",
+                    "location":"RAW-01","expected_cursor":cursor,"idempotency_key":format!("track-{id}")
+                })).await;
+                assert_eq!(tracked["receipt"]["status"], "tracked");
+                let posted = invoke("post_receipt", json!({
+                    "receipt_id":id,"expected_cursor":cursor+1,"idempotency_key":format!("post-{id}")
+                })).await;
+                let availability = if pending {
+                    "pending_inspection"
+                } else {
+                    "available"
+                };
+                assert_eq!(posted["receipt"]["availability"], availability);
+            }
+            let stock = invoke("get_stock_balance", json!({"item_id":"WIRE"})).await;
+            assert_eq!(stock["balance"]["pending_inspection"], "2");
+            assert_eq!(stock["balance"]["available"], "2");
+        } else {
+            assert_eq!(
+                invoke("create_receipt", receipt("REQUIRED", 0)).await["field"],
+                "requires_inspection"
+            );
+        }
+    }
+}

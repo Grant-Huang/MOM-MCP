@@ -49,19 +49,29 @@ pub(crate) struct Draft {
     workshop_assignments: Assignments,
     #[serde(
         default,
-        deserialize_with = "text_change",
+        deserialize_with = "setting_change",
         skip_serializing_if = "Option::is_none"
     )]
     default_item_unit: Option<Option<String>>,
     #[serde(
         default,
-        deserialize_with = "text_change",
+        deserialize_with = "setting_change",
         skip_serializing_if = "Option::is_none"
     )]
     item_number_prefix: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "setting_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    default_receipt_inspection: Option<Option<bool>>,
 }
 
-fn text_change<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+fn setting_change<'de, D, T>(input: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
     // The outer option distinguishes an omitted field from an explicit clear.
     Option::deserialize(input).map(Some)
 }
@@ -94,6 +104,7 @@ pub(crate) fn schema(name: &str) -> Value {
         "default_item_unit":{"description":format!("可用单位：{}", UNITS.join("、")),
             "anyOf":[{"type":"string","minLength":1,"maxLength":MAX_UNIT_LENGTH},{"type":"null"}]},
         "item_number_prefix":{"anyOf":[{"type":"string","pattern":"^[A-Z][A-Z0-9]{0,15}$"},{"type":"null"}]},
+        "default_receipt_inspection":{"type":["boolean","null"]},
         "shifts":{"type":"array","maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["shift_id","work_center","start_local","end_local"],
             "properties":{"shift_id":text,"work_center":text,"start_local":text,"end_local":text}}}
@@ -278,6 +289,12 @@ impl Draft {
         if let Some(prefix) = prefix {
             proposed["item_number_prefix"] = json!(prefix);
         }
+        if let Some(required) = self
+            .default_receipt_inspection
+            .unwrap_or_else(|| active["default_receipt_inspection"].as_bool())
+        {
+            proposed["default_receipt_inspection"] = json!(required);
+        }
         let digest = Sha256::digest(
             json!({
                 "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
@@ -291,6 +308,7 @@ impl Draft {
             "workshop_assignments",
             "default_item_unit",
             "item_number_prefix",
+            "default_receipt_inspection",
         ]
         .into_iter()
         .filter(|field| active[field] != proposed[field])
