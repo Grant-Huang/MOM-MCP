@@ -25,15 +25,15 @@ export MOM_PROBE_DATABASE="$scratch/probe.sqlite3"
   cd "$scratch"
   cargo test --locked -p an-agents --test mom_probe
   cargo test --locked -p an-des -p an-des-mcp
-  if [[ $phase == P1[0-9] || $phase == P2[01] || $phase > P5 ]]; then
+  if [[ $phase == P1[0-9] || $phase == P2[0-2] || $phase > P5 ]]; then
     export MOM_INDUSTRY_REPORT="$project/test-results/agentnexus-industries.json"
     export MOM_RECOVERY_REPORT="$project/test-results/agentnexus-recovery.json"
     rm -f "$MOM_RECOVERY_REPORT"
     rm -f "$MOM_INDUSTRY_REPORT"
-    if [[ $phase == P9D || $phase == P1[0-9] || $phase == P2[01] ]]; then
+    if [[ $phase == P9D || $phase == P1[0-9] || $phase == P2[0-2] ]]; then
       export MOM_P9D_CNC_INPUT="$project/test-results/p9d-cnc-closure.json"
       export MOM_P9D_AGENT_REPORT="$project/test-results/p9d-agentnexus-cnc-closure.json"
-      if [[ $phase == P1[5-9] || $phase == P2[01] ]]; then
+      if [[ $phase == P1[5-9] || $phase == P2[0-2] ]]; then
         export MOM_P15_SESSION_REPORT="$project/test-results/p15-five-industry-session.json"
         export MOM_P15_CONCURRENCY_REPORT="$project/test-results/p15-concurrency-compatibility.json"
         rm -f "$MOM_P15_SESSION_REPORT" "$MOM_P15_CONCURRENCY_REPORT"
@@ -41,7 +41,7 @@ export MOM_PROBE_DATABASE="$scratch/probe.sqlite3"
       test -s "$MOM_P9D_CNC_INPUT"
       cargo test --locked -p an-agents --test mom_industries
       test -s "$MOM_P9D_AGENT_REPORT"
-      if [[ $phase == P1[5-9] || $phase == P2[01] ]]; then
+      if [[ $phase == P1[5-9] || $phase == P2[0-2] ]]; then
         test -s "$MOM_P15_SESSION_REPORT"
         test -s "$MOM_P15_CONCURRENCY_REPORT"
       fi

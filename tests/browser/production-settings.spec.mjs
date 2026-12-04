@@ -212,3 +212,63 @@ test("P21-03 Read the work center handoff from the scenario console", async ({ p
     });
   });
 });
+
+test("P22-UI Read the night shift on both sides of local midnight", async ({ page }) => {
+  await withProductionBrowser("2026-01-16T07:58:00Z", ["--control-tools"], async origin => {
+    const call = async (path, name, args) => {
+      const response = await page.request.post(origin + path, { data: { name, arguments: args } });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    const settings = (name, args) => call("/api/settings", name, args);
+    expect(await settings("create_mes_settings_draft", {
+      draft_id: "OVERNIGHT", base_version: 1, idempotency_key: "draft",
+      work_centers: [{ work_center: "MACH-01", active: true }],
+      shifts: [{ shift_id: "NIGHT", work_center: "MACH-01", start_local: "22:00", end_local: "06:00" }],
+    })).toMatchObject({ ok: true });
+    const preview = await settings("preview_mes_settings_draft", { draft_id: "OVERNIGHT" });
+    expect(await settings("activate_mes_settings_draft", {
+      draft_id: "OVERNIGHT", candidate_fingerprint: preview.candidate_fingerprint,
+      idempotency_key: "activate", reason: "启用跨午夜夜班",
+    })).toMatchObject({ ok: true, active_version: 2 });
+
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    const status = page.getByRole("status");
+    await page.getByRole("button", { name: "加载场景" }).click();
+    await expect(status).toContainText('"scenarios"');
+    await page.getByLabel("已发布场景").selectOption("cnc@13");
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 2');
+    const run_id = await page.getByLabel("当前运行").inputValue();
+    const scenarios = (name, args = {}) => call("/api/scenarios", name, { run_id, ...args });
+    expect(await scenarios("call_tool", { name: "release_work_order", arguments: {
+      work_order: "WO-1", expected_cursor: 0, idempotency_key: "release",
+    } })).toMatchObject({ ok: true, cursor: 1 });
+    await page.getByLabel("搜索词").fill("交接");
+    await page.getByRole("button", { name: "搜索工具" }).click();
+    await expect(status).toContainText('"name": "list_shift_handoff"');
+    await page.getByLabel("匹配工具").selectOption("list_shift_handoff");
+    await page.getByLabel("JSON 参数").fill('{"work_center":"MACH-01"}');
+    for (const [advance, clock, day, time, shift_id] of [
+      [0, 0, "15", "23:58", "NIGHT"],
+      [2, 2, "16", "00:00", "NIGHT"],
+      [360, 362, "16", "06:00", null],
+      [1080, 1442, "17", "00:00", "NIGHT"],
+    ]) {
+      if (advance) {
+        expect(await scenarios("advance_run", { max_minutes: advance, max_events: 100 })).toMatchObject({ clock });
+      }
+      await page.getByRole("button", { name: "调用工具" }).click();
+      const local_time = `2026-01-${day}T${time}:00-08:00`;
+      await expect(status).toContainText(local_time);
+      expect(JSON.parse(await status.textContent())).toMatchObject({
+        run_id, settings_version: 2, shift: { shift_id, local_time },
+        operations: [{ work_order: "WO-1", operation: "machining", status: "ready" }],
+      });
+    }
+    await page.getByRole("button", { name: "查看运行" }).click();
+    await expect(status).toContainText('"clock": 1442');
+    expect(JSON.parse(await status.textContent())).toMatchObject({ run_id, cursor: 1 });
+  });
+});

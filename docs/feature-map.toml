@@ -1713,3 +1713,19 @@ spec = "acceptance/P21.md"
 features = ["F02", "F04", "F09", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P21-03 Read the work center handoff from the scenario console" }
+
+[[case]]
+id = "P22-01"
+phase = "P22"
+spec = "acceptance/P22.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p22_01_cnc_reports_and_rolling_orders_survive_multiple_days" }
+
+[[case]]
+id = "P22-UI"
+phase = "P22"
+spec = "acceptance/P22.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P22-UI Read the night shift on both sides of local midnight" }
