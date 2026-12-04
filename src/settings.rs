@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     settings_drafts::{self, CREATE, Drafts, PREVIEW, VALIDATE},
+    settings_structure,
     settings_versions::{self, ACTIVATE, AUDIT, RESTORE},
 };
 use clap::ValueEnum;
@@ -100,10 +101,11 @@ impl Settings {
         if name == GET_SETTINGS && !args.is_empty() {
             return settings_drafts::error("INVALID_ARGUMENT");
         }
-        let Some(store) = self.store.clone() else {
-            return self.site.initial();
-        };
         let site = self.site;
+        let Some(store) = self.store.clone() else {
+            return settings_structure::view(site, site.initial())
+                .unwrap_or_else(|_| settings_drafts::error("SETTINGS_STORAGE_UNAVAILABLE"));
+        };
         let name = name.to_owned();
         let actor = self.activation_actor.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -112,7 +114,10 @@ impl Settings {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("settings store lock poisoned"))?;
             match name.as_str() {
-                GET_SETTINGS => settings_versions::active(&store.db, site.id(), &initial),
+                GET_SETTINGS => {
+                    let snapshot = settings_versions::active(&store.db, site.id(), &initial)?;
+                    settings_structure::view(site, snapshot)
+                }
                 ACTIVATE | RESTORE => settings_versions::change(
                     &mut store.db,
                     &name,
@@ -147,7 +152,7 @@ impl ServerHandler for Settings {
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tool = Tool::new(
             GET_SETTINGS,
-            "查询当前站点的设置版本、工作中心与班次",
+            "查询当前站点的设置版本、组织、工厂、车间、工作中心与班次",
             json!({"type":"object","additionalProperties":false})
                 .as_object()
                 .unwrap()

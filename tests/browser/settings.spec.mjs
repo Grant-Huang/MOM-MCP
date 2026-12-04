@@ -79,3 +79,72 @@ test("P16-06 Activate a night shift and restore its previous settings", async ({
   expect(remoteHost.status()).toBe(403);
   expect((await remoteHost.json()).code).toBe("SETTINGS_ACCESS_DENIED");
 });
+
+test("P17-UI Read the organization and workshops for the bound site", async ({ page }) => {
+  await page.goto("/settings");
+  const structure = page.getByRole("region", { name: "组织与工厂结构" });
+  await page.getByRole("button", { name: "读取工作中心与班次" }).click();
+  await expect(structure).toBeVisible();
+  await expect(structure.getByText("西区制造运营 · ORG-A", { exact: true })).toBeVisible();
+  await expect(structure.getByText("温哥华工厂 · SITE-A", { exact: true })).toBeVisible();
+  const workshops = structure.getByRole("list", { name: "工厂车间" });
+  await expect(workshops).toContainText("机加工车间");
+  await expect(workshops.getByText("MACH-01 · 启用", { exact: true })).toBeVisible();
+  await expect(workshops).toContainText("质量检验车间");
+  await expect(structure).not.toContainText("上海工厂");
+
+  const response = await page.request.post("/api/settings", {
+    data: { name: "get_mes_settings", arguments: { site_id: "SITE-B" } },
+  });
+  expect(await response.json()).toEqual({ ok: false, code: "INVALID_ARGUMENT" });
+});
+
+test("P17-02 Keep the activation fields aligned with the latest preview", async ({ page }) => {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      const read = response.json.bind(response);
+      response.json = async () => {
+        const value = await read();
+        if (value.draft_id === "FIRST") {
+          // Signal after the page has processed this response's promise callbacks.
+          setTimeout(() => { document.documentElement.dataset.firstPreviewRead = "true"; }, 0);
+        }
+        return value;
+      };
+      return response;
+    };
+  });
+  let releaseFirst;
+  const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
+  const fingerprint = { FIRST: "a".repeat(64), SECOND: "b".repeat(64) };
+  await page.route("**/api/settings", async route => {
+    const { name, arguments: args } = route.request().postDataJSON();
+    if (name !== "preview_mes_settings_draft") return route.fallback();
+    if (args.draft_id === "FIRST") await firstResponse;
+    return route.fulfill({
+      json: { ok: true, draft_id: args.draft_id, candidate_fingerprint: fingerprint[args.draft_id] },
+    });
+  });
+  try {
+    await page.goto("/settings");
+    const draft = page.getByLabel("草稿参数");
+    const preview = page.getByRole("button", { name: "预览影响" });
+    await draft.fill('{"draft_id":"FIRST"}');
+    const first = page.waitForRequest(request => request.url().endsWith("/api/settings") &&
+      request.postDataJSON().arguments.draft_id === "FIRST");
+    await preview.click();
+    await first;
+    await draft.fill('{"draft_id":"SECOND"}');
+    await preview.click();
+    await expect(page.getByRole("status")).toContainText('"draft_id": "SECOND"');
+    releaseFirst();
+    await expect(page.locator("html")).toHaveAttribute("data-first-preview-read", "true");
+    await expect(page.getByRole("status")).toContainText('"draft_id": "SECOND"');
+    await expect(page.getByLabel("待启用草稿")).toHaveValue("SECOND");
+    await expect(page.getByLabel("预览摘要")).toHaveValue(fingerprint.SECOND);
+  } finally {
+    releaseFirst();
+  }
+});
