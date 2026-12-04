@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    settings_drafts::{self, CREATE, Drafts, PREVIEW, VALIDATE},
+    settings_drafts::{self, CREATE, Drafts, IMPORT, PREVIEW, VALIDATE},
     settings_structure,
     settings_versions::{self, ACTIVATE, AUDIT, RESTORE},
 };
@@ -87,7 +87,7 @@ impl Settings {
     pub fn supports(&self, name: &str) -> bool {
         match name {
             GET_SETTINGS => true,
-            CREATE | VALIDATE | PREVIEW => self.draft_tools,
+            CREATE | IMPORT | VALIDATE | PREVIEW => self.draft_tools,
             ACTIVATE | RESTORE => self.activation_actor.is_some(),
             AUDIT => self.audit_tools,
             _ => false,
@@ -166,6 +166,7 @@ impl ServerHandler for Settings {
                 "登记工作中心、班次、车间归属、物料、工艺及收货检验默认设置的草稿",
                 false,
             ),
+            (IMPORT, "将版本化配置模板导入为本站点设置草稿", false),
             (VALIDATE, "校验站点设置草稿及其引用", true),
             (PREVIEW, "预览候选设置及生效范围", true),
             (ACTIVATE, "启用已预览的站点设置", false),
@@ -176,7 +177,7 @@ impl ServerHandler for Settings {
         .filter(|(name, _, _)| self.supports(name))
         {
             let schema = match name {
-                CREATE | VALIDATE | PREVIEW => settings_drafts::schema(name),
+                CREATE | IMPORT | VALIDATE | PREVIEW => settings_drafts::schema(name),
                 _ => settings_versions::schema(name),
             };
             let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());

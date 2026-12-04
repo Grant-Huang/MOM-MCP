@@ -26,7 +26,9 @@
 <p>可用 <code>item_number_prefix</code> 设置物料编号前缀，例如 <code>MAT</code>。省略会沿用当前版本，填 <code>null</code> 可清除。</p>
 <p>可用 <code>default_receipt_inspection</code> 设置收货是否需要检验。填 <code>true</code> 表示需要，<code>false</code> 表示无需检验，<code>null</code> 可清除。省略时沿用当前版本。</p>
 <p>可用 <code>default_route_work_center</code> 指定工序的默认工作中心。中心须在候选设置中启用。省略时沿用当前版本，填 <code>null</code> 可清除。</p>
+<p>导入模板时，使用同一输入框填写 <code>draft_id</code>、<code>base_version</code> 和 <code>idempotency_key</code>，把设置内容放入 <code>template.settings</code>，并将 <code>template.format_version</code> 设为 <code>1</code>。</p>
 <button id="create">保存草稿</button>
+<button id="import-template">导入模板为草稿</button>
 <button id="validate">校验草稿</button>
 <button id="preview">预览影响</button>
 </section>

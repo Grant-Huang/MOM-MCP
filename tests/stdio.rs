@@ -11218,3 +11218,218 @@ async fn p19_02_route_operations_use_the_pinned_default_work_center() {
         }
     }
 }
+
+#[tokio::test]
+async fn p20_01_template_import_uses_the_settings_draft_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("settings.sqlite3");
+    let connect = |site: &str, flags: &[&str]| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["settings-stdio", "--site", site, "--db"])
+            .arg(&db)
+            .args(flags);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let reader = connect("SITE-A", &[]).await.unwrap();
+    let editor = connect("SITE-A", &["--draft-tools"]).await.unwrap();
+    let approver = connect(
+        "SITE-A",
+        &["--activation-actor", "planner", "--audit-tools"],
+    )
+    .await
+    .unwrap();
+    let other_site = connect("SITE-B", &["--draft-tools"]).await.unwrap();
+    let get = "get_mes_settings";
+    let import = "import_mes_settings_template";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    let audit = "list_mes_settings_changes";
+    let mut production = Command::new(acceptance_binary());
+    production
+        .args(["stdio", "--scenario-tools", "--db"])
+        .arg(dir.path().join("runs.sqlite3"))
+        .args(["--production-site", "SITE-A", "--production-settings-db"])
+        .arg(&db);
+    let production =
+        ().serve(rmcp::transport::TokioChildProcess::new(production).unwrap())
+            .await
+            .unwrap();
+    let scenario = json!({"scenario_id":"cnc","version":24});
+    let old_run = call(&production, "open_scenario", scenario.clone()).await;
+    let initial = call(&reader, get, json!({})).await;
+    let source = json!({
+        "draft_id":"CONFIG-A","base_version":1,"idempotency_key":"import-a",
+        "template":{"format_version":1,"settings":{
+            "work_centers":initial["work_centers"],"shifts":initial["shifts"],
+            "default_item_unit":"kg","item_number_prefix":"PART",
+            "default_receipt_inspection":false,"default_route_work_center":"MACH-01"
+        }}
+    });
+    for client in [&reader, &approver, &production] {
+        let tools = client.peer().list_tools(None).await.unwrap().tools;
+        assert!(!tools.iter().any(|tool| tool.name == import));
+        assert_eq!(
+            call(client, import, source.clone()).await["code"],
+            "UNKNOWN_TOOL"
+        );
+    }
+    let list = editor.peer().list_tools(None).await.unwrap().tools;
+    let import_tool = list
+        .iter()
+        .find(|tool| tool.name == import)
+        .expect("draft editors can discover template import");
+    let templates = &import_tool.input_schema["properties"]["template"]["properties"];
+    assert_eq!(templates["format_version"]["const"], 1);
+    assert!(
+        templates["settings"]["properties"]
+            .get("base_version")
+            .is_none()
+    );
+    assert!(!list.iter().any(|tool| tool.name == activate));
+
+    let mut future = source.clone();
+    future["template"]["format_version"] = json!(2);
+    assert_eq!(
+        call(&editor, import, future).await["code"],
+        "UNSUPPORTED_TEMPLATE_VERSION"
+    );
+    let mut foreign = source.clone();
+    foreign["template"]["settings"]["site_id"] = json!("SITE-B");
+    assert_eq!(
+        call(&editor, import, foreign).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let mut injected = source.clone();
+    injected["template"]["settings"]["base_version"] = json!(2);
+    assert_eq!(
+        call(&editor, import, injected).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let mut incomplete = source.clone();
+    incomplete["template"]["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shifts");
+    assert_eq!(
+        call(&editor, import, incomplete).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let saved = call(&editor, import, source.clone()).await;
+    assert_eq!(saved["draft_id"], "CONFIG-A", "{saved}");
+    assert_eq!(call(&editor, import, source.clone()).await, saved);
+    let mut drifted = source.clone();
+    drifted["template"]["settings"]["default_item_unit"] = json!("each");
+    assert_eq!(
+        call(&editor, import, drifted).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(call(&reader, get, json!({})).await, initial);
+    assert_eq!(
+        call(&approver, audit, json!({})).await["changes"],
+        json!([])
+    );
+    assert_eq!(
+        call(&other_site, preview, json!({"draft_id":"CONFIG-A"})).await["code"],
+        "DRAFT_NOT_FOUND"
+    );
+
+    let mut invalid = source.clone();
+    invalid["draft_id"] = json!("BAD-REFERENCE");
+    invalid["idempotency_key"] = json!("import-invalid-center");
+    invalid["template"]["settings"]["default_route_work_center"] = json!("OTHER-SITE");
+    assert_eq!(call(&editor, import, invalid).await["ok"], true);
+    assert_eq!(
+        call(&editor, preview, json!({"draft_id":"BAD-REFERENCE"})).await["code"],
+        "DRAFT_INVALID"
+    );
+    let mut stale = source.clone();
+    stale["draft_id"] = json!("STALE");
+    stale["idempotency_key"] = json!("import-stale");
+    assert_eq!(call(&editor, import, stale.clone()).await["ok"], true);
+    let candidate = call(&editor, preview, json!({"draft_id":"CONFIG-A"})).await;
+    assert_eq!(
+        candidate["changed"],
+        json!([
+            "default_item_unit",
+            "item_number_prefix",
+            "default_receipt_inspection",
+            "default_route_work_center"
+        ])
+    );
+    let mut apply = json!({
+        "draft_id":"CONFIG-A","idempotency_key":"apply-a",
+        "candidate_fingerprint":"0".repeat(64),"reason":"应用配置模板"
+    });
+    assert_eq!(
+        call(&editor, activate, apply.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(&approver, activate, apply.clone()).await["code"],
+        "CANDIDATE_MISMATCH"
+    );
+    apply["candidate_fingerprint"] = candidate["candidate_fingerprint"].clone();
+    let applied = call(&approver, activate, apply.clone()).await;
+    assert_eq!(applied["active_version"], 2);
+    assert_eq!(call(&approver, activate, apply).await, applied);
+    assert_eq!(
+        call(&editor, preview, json!({"draft_id":"STALE"})).await["code"],
+        "VERSION_CONFLICT"
+    );
+    assert_eq!(call(&other_site, get, json!({})).await["active_version"], 1);
+
+    let new_run = call(&production, "open_scenario", scenario.clone()).await;
+    let lookup = async |opened: &Value| {
+        call(
+            &production,
+            "describe_tool",
+            json!({"run_id":opened["run_id"],"name":"create_receipt"}),
+        )
+        .await
+    };
+    assert!(
+        lookup(&old_run).await["tool"]["input"]["properties"]["requires_inspection"]
+            .get("default")
+            .is_none()
+    );
+    assert_eq!(
+        lookup(&new_run).await["tool"]["input"]["properties"]["requires_inspection"]["default"],
+        false
+    );
+    let item = business(
+        &production,
+        &new_run["run_id"],
+        "create_item",
+        json!({
+            "expected_cursor":0,"idempotency_key":"new-part"
+        }),
+    )
+    .await;
+    assert_eq!(item["item"]["item_id"], "PART-000001");
+    assert_eq!(item["item"]["base_unit"], "kg");
+
+    assert_eq!(call(&approver, "restore_mes_settings_version", json!({
+        "version":1,"expected_version":2,"idempotency_key":"undo-template","reason":"恢复原配置"
+    })).await["active_version"], 3);
+    let restored = call(&production, "open_scenario", scenario).await;
+    assert!(
+        lookup(&restored).await["tool"]["input"]["properties"]["requires_inspection"]
+            .get("default")
+            .is_none()
+    );
+    assert_eq!(
+        lookup(&new_run).await["tool"]["input"]["properties"]["requires_inspection"]["default"],
+        false
+    );
+    let changes = call(&approver, audit, json!({})).await;
+    assert_eq!(changes["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(changes["changes"][0], applied);
+    assert_eq!(changes["changes"][1]["restored_from_version"], 1);
+    stale["draft_id"] = json!("LATE");
+    stale["idempotency_key"] = json!("import-late");
+    assert_eq!(
+        call(&editor, import, stale).await["code"],
+        "VERSION_CONFLICT"
+    );
+}
