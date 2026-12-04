@@ -55,6 +55,9 @@ enum Mode {
         site: settings::Site,
         #[arg(long)]
         draft_tools: bool,
+        /// Persist settings drafts in this SQLite database.
+        #[arg(long, requires = "draft_tools")]
+        db: Option<PathBuf>,
     },
     /// Register a scenario definition from a trusted local caller.
     RegisterScenario {
@@ -75,6 +78,9 @@ enum Mode {
         settings_site: Option<settings::Site>,
         #[arg(long, requires = "settings_site")]
         settings_drafts: bool,
+        /// Persist settings drafts separately from the acceptance database.
+        #[arg(long, requires = "settings_drafts")]
+        settings_db: Option<PathBuf>,
     },
 }
 
@@ -93,8 +99,12 @@ async fn main() -> anyhow::Result<()> {
                 .waiting()
                 .await?;
         }
-        Mode::SettingsStdio { site, draft_tools } => {
-            settings::Settings::new(site, draft_tools)
+        Mode::SettingsStdio {
+            site,
+            draft_tools,
+            db,
+        } => {
+            settings::Settings::new(site, draft_tools, db.as_deref())?
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()
@@ -107,7 +117,13 @@ async fn main() -> anyhow::Result<()> {
             control_tools,
             settings_site,
             settings_drafts,
-        } => web::serve(db, port, control_tools, settings_site, settings_drafts).await?,
+            settings_db,
+        } => {
+            let settings = settings_site
+                .map(|site| settings::Settings::new(site, settings_drafts, settings_db.as_deref()))
+                .transpose()?;
+            web::serve(db, port, control_tools, settings).await?;
+        }
     }
     Ok(())
 }

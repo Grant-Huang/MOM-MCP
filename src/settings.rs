@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use crate::settings_drafts::{self, CREATE, Drafts, PREVIEW, VALIDATE};
 use clap::ValueEnum;
@@ -23,15 +26,22 @@ pub enum Site {
 }
 
 impl Site {
+    fn id(self) -> &'static str {
+        match self {
+            Self::SiteA => "SITE-A",
+            Self::SiteB => "SITE-B",
+        }
+    }
+
     pub fn read(self, args: &Map<String, Value>) -> Value {
         if !args.is_empty() {
             return json!({"ok":false,"code":"INVALID_ARGUMENT"});
         }
-        let (site, timezone, center, start, end) = match self {
-            Self::SiteA => ("SITE-A", "America/Vancouver", "MACH-01", "08:00", "16:00"),
-            Self::SiteB => ("SITE-B", "Asia/Shanghai", "CELL-A", "22:00", "06:00"),
+        let (timezone, center, start, end) = match self {
+            Self::SiteA => ("America/Vancouver", "MACH-01", "08:00", "16:00"),
+            Self::SiteB => ("Asia/Shanghai", "CELL-A", "22:00", "06:00"),
         };
-        json!({"ok":true,"site_id":site,"active_version":1,"timezone":timezone,
+        json!({"ok":true,"site_id":self.id(),"active_version":1,"timezone":timezone,
             "work_centers":[{"work_center":center,"active":true}],
             "shifts":[{"shift_id":"SHIFT-1","work_center":center,"start_local":start,"end_local":end}]})
     }
@@ -44,11 +54,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(site: Site, draft_tools: bool) -> Self {
-        Self {
-            site,
-            drafts: draft_tools.then(|| Arc::new(Mutex::new(Drafts::default()))),
-        }
+    pub fn new(site: Site, draft_tools: bool, db: Option<&Path>) -> anyhow::Result<Self> {
+        let drafts = draft_tools
+            .then(|| Drafts::open(db).map(|store| Arc::new(Mutex::new(store))))
+            .transpose()?;
+        Ok(Self { site, drafts })
     }
 
     pub fn can_draft(&self) -> bool {
@@ -60,20 +70,28 @@ impl Settings {
             || (self.drafts.is_some() && matches!(name, CREATE | VALIDATE | PREVIEW))
     }
 
-    pub fn invoke(&self, name: &str, args: Map<String, Value>) -> Value {
+    pub async fn invoke(&self, name: &str, args: Map<String, Value>) -> Value {
         if name == GET_SETTINGS {
             return self.site.read(&args);
         }
         if !self.supports(name) {
             return settings_drafts::error("UNKNOWN_TOOL");
         }
-        let active = self.site.read(&Map::new());
-        self.drafts
-            .as_ref()
-            .unwrap()
-            .lock()
-            .expect("settings draft store")
-            .invoke(name, args, &active)
+        let drafts = Arc::clone(self.drafts.as_ref().unwrap());
+        let site = self.site;
+        let name = name.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            let active = site.read(&Map::new());
+            drafts
+                .lock()
+                .map_err(|_| anyhow::anyhow!("settings draft store lock poisoned"))?
+                .invoke(&name, args, site.id(), &active)
+        })
+        .await;
+        match result {
+            Ok(Ok(value)) => value,
+            _ => settings_drafts::error("SETTINGS_STORAGE_UNAVAILABLE"),
+        }
     }
 }
 
@@ -123,7 +141,8 @@ impl ServerHandler for Settings {
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         Ok(CallToolResult::structured(
-            self.invoke(&request.name, request.arguments.unwrap_or_default()),
+            self.invoke(&request.name, request.arguments.unwrap_or_default())
+                .await,
         )
         .into())
     }

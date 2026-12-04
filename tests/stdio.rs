@@ -9495,3 +9495,81 @@ async fn p16_02_settings_draft_validation_and_preview() {
         "DRAFT_NOT_FOUND"
     );
 }
+
+#[tokio::test]
+async fn p16_04_settings_drafts_survive_restart_and_isolate_sites() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("settings.sqlite3");
+    let connect = |site: &'static str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["settings-stdio", "--site", site, "--draft-tools", "--db"])
+            .arg(&database);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let (first, second) = tokio::join!(connect("SITE-A"), connect("SITE-A"));
+    let first = first.unwrap();
+    let second = second.unwrap();
+    let get = "get_mes_settings";
+    let create = "create_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let before = call(&first, get, json!({})).await;
+    let night = json!({"draft_id":"NIGHT","base_version":1,"idempotency_key":"shared-key",
+        "work_centers":[{"work_center":"MACH-01","active":true}],
+        "shifts":[{"shift_id":"NIGHT","work_center":"MACH-01","start_local":"22:00","end_local":"06:00"}]});
+    let mut other_draft = night.clone();
+    other_draft["draft_id"] = json!("ALTERNATE");
+    let (a, b) = tokio::join!(
+        call(&first, create, night.clone()),
+        call(&second, create, other_draft.clone())
+    );
+    let (saved, receipt, rejected, rejection) = if a["ok"] == true {
+        (night, a, other_draft, b)
+    } else {
+        (other_draft, b, night, a)
+    };
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(rejection["code"], "IDEMPOTENCY_CONFLICT");
+    first.cancel().await.unwrap();
+    second.cancel().await.unwrap();
+
+    let restarted = connect("SITE-A").await.unwrap();
+    assert_eq!(call(&restarted, create, saved.clone()).await, receipt);
+    assert_eq!(
+        call(&restarted, create, rejected.clone()).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(
+        call(
+            &restarted,
+            preview,
+            json!({"draft_id":rejected["draft_id"]})
+        )
+        .await["code"],
+        "DRAFT_NOT_FOUND"
+    );
+    let mut duplicate = saved.clone();
+    duplicate["idempotency_key"] = json!("distinct-key");
+    assert_eq!(
+        call(&restarted, create, duplicate).await["code"],
+        "DRAFT_ALREADY_EXISTS"
+    );
+    let lookup = json!({"draft_id":saved["draft_id"]});
+    assert_eq!(
+        call(&restarted, "validate_mes_settings_draft", lookup.clone()).await["valid"],
+        true
+    );
+    assert_eq!(
+        call(&restarted, preview, lookup.clone()).await["proposed"]["shifts"],
+        saved["shifts"]
+    );
+    assert_eq!(call(&restarted, get, json!({})).await, before);
+
+    let other_site = connect("SITE-B").await.unwrap();
+    assert_eq!(
+        call(&other_site, preview, lookup).await["code"],
+        "DRAFT_NOT_FOUND"
+    );
+    assert_eq!(call(&other_site, create, saved).await["ok"], true);
+    assert_eq!(call(&other_site, get, json!({})).await["site_id"], "SITE-B");
+}

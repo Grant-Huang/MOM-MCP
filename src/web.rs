@@ -144,20 +144,21 @@ async fn settings(State(bridge): State<Bridge>, Json(request): Json<Call>) -> Re
             Json(json!({"ok":false,"code":"UNKNOWN_TOOL"})),
         ));
     };
-    Ok(Json(settings.invoke(&request.name, request.arguments)))
+    Ok(Json(
+        settings.invoke(&request.name, request.arguments).await,
+    ))
 }
 
 pub async fn serve(
     db: PathBuf,
     port: u16,
     control_tools: bool,
-    settings_site: Option<crate::settings::Site>,
-    settings_drafts: bool,
+    settings_service: Option<crate::settings::Settings>,
 ) -> anyhow::Result<()> {
     let state = Bridge {
         db,
         control_tools,
-        settings: settings_site.map(|site| crate::settings::Settings::new(site, settings_drafts)),
+        settings: settings_service,
         executable: std::env::current_exe()?,
     };
     let app = Router::new()
