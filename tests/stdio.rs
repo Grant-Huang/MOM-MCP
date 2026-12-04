@@ -12046,3 +12046,148 @@ async fn p22_01_cnc_reports_and_rolling_orders_survive_multiple_days() {
         true
     );
 }
+
+#[tokio::test]
+async fn p23_01_cnc_recovers_from_overlapping_operations_exceptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite3");
+    let (public, _public_child) = connect_mode(&db, "0", true).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let opened = call(
+        &public,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":15}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = &opened["run_id"];
+    let read_run = async || call(&public, "get_run", json!({"run_id":run})).await;
+    let invoke = async |name: &str, args| business(&public, run, name, args).await;
+    let write = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] = read_run().await["cursor"].clone();
+        args["idempotency_key"] = json!(key);
+        invoke(name, args).await
+    };
+    let apply = async |name: &str, key: &str, args| {
+        let result = write(name, key, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    let operation = json!({"work_order":"WO-1","operation":"machining"});
+    let report =
+        |quantity| json!({"work_order":"WO-1","operation":"machining","quantity":quantity});
+    apply(
+        "release_work_order",
+        "release",
+        json!({"work_order":"WO-1"}),
+    )
+    .await;
+    apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({
+            "work_order":"WO-1","operation":"machining","work_center":"MACH-01"
+        }),
+    )
+    .await;
+    apply(
+        "issue_material",
+        "issue",
+        json!({"work_order":"WO-1","batch":"LOT-1"}),
+    )
+    .await;
+    apply("start_operation", "start", operation.clone()).await;
+    let first = apply("post_operation_report", "first", report(4)).await;
+    assert_eq!(first["remaining"], 6);
+    apply(
+        "create_work_order",
+        "roll",
+        json!({
+            "work_order":"WO-ROLL","template_work_order":"WO-2","source_demand":"ROLLING-DEMAND"
+        }),
+    )
+    .await;
+
+    advance(&control, run, 3).await;
+    let stopped = mes_status(&public, run).await;
+    assert_eq!(stopped["blocking"], "EQUIPMENT_UNAVAILABLE");
+    assert_eq!(stopped["on_hand"], 6);
+    let stopped_run = read_run().await;
+    assert_eq!(
+        write("post_operation_report", "remaining", report(6)).await["code"],
+        "EQUIPMENT_UNAVAILABLE"
+    );
+    assert_eq!(read_run().await, stopped_run);
+    apply(
+        "hold_work_order",
+        "hold",
+        json!({"work_order":"WO-1","reason":"交班复核"}),
+    )
+    .await;
+    let frozen = read_run().await;
+    let rolling = json!({"work_order":"WO-ROLL"});
+    let readiness = async || invoke("get_release_readiness", rolling.clone()).await;
+    assert_eq!(readiness().await["blocking"], "MATERIAL_SHORTAGE");
+    assert_eq!(
+        write("release_work_order", "release-rolling", rolling.clone()).await["code"],
+        "MATERIAL_SHORTAGE"
+    );
+    let current = mes_status(&public, run).await;
+    assert_eq!(current["blocking"], "WORK_ORDER_HELD");
+    assert_eq!(current["equipment_down"], true);
+    assert_eq!(current["reports"].as_array().unwrap().len(), 1);
+    let resource =
+        async || invoke("get_resource_capability", json!({"work_center":"MACH-01"})).await;
+    assert_eq!(resource().await["resource"]["occupied_by"], "WO-1");
+    assert_eq!(read_run().await, frozen);
+
+    let mut repair = json!({"asset":"CNC-1","idempotency_key":"repair"});
+    repair["expected_cursor"] = frozen["cursor"].clone();
+    let receipt = invoke("request_maintenance", repair.clone()).await;
+    assert_eq!(receipt["status"], "maintenance_requested", "{receipt}");
+    let unhold = json!({"work_order":"WO-1"});
+    let repairing = read_run().await;
+    assert_eq!(
+        write("resume_work_order", "resume", unhold.clone()).await["code"],
+        "EQUIPMENT_UNAVAILABLE"
+    );
+    assert_eq!(read_run().await, repairing);
+    advance(&control, run, 2).await;
+    let repaired = mes_status(&public, run).await;
+    assert_eq!(repaired["equipment_down"], false);
+    assert_eq!(repaired["blocking"], "WORK_ORDER_HELD");
+    assert_eq!(repaired["on_hand"], 6);
+    let repaired_run = read_run().await;
+    assert_eq!(invoke("request_maintenance", repair).await, receipt);
+    assert_eq!(
+        write("post_operation_report", "remaining", report(6)).await["code"],
+        "WORK_ORDER_HELD"
+    );
+    assert_eq!(readiness().await["blocking"], "MATERIAL_SHORTAGE");
+
+    assert_eq!(read_run().await, repaired_run);
+    apply("resume_work_order", "resume", unhold).await;
+    let final_report = apply("post_operation_report", "remaining", report(6)).await;
+    assert_eq!(final_report["reported_quantity"], 10);
+    assert_eq!(final_report["remaining"], 0);
+    apply("complete_operation", "complete", operation).await;
+    let finished = mes_status(&public, run).await;
+    assert_eq!(finished["on_hand"], 0);
+    let debits: Vec<_> = finished["ledger"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "consumption")
+        .map(|row| row["delta"].as_i64().unwrap())
+        .collect();
+    assert_eq!(debits, [-4, -6]);
+    assert_eq!(
+        resource().await["resource"].get("occupied_by"),
+        Some(&Value::Null)
+    );
+    assert_eq!(invoke("get_work_order", rolling).await["status"], "planned");
+    assert_eq!(
+        call(&control, "inspect_run", json!({"run_id":run})).await["replay_verified"],
+        true
+    );
+}
