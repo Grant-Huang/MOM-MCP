@@ -12416,3 +12416,161 @@ async fn p24_01_running_cnc_orders_keep_their_released_versions() {
         2
     );
 }
+
+#[tokio::test]
+async fn p25_01_cnc_reconciles_concurrent_dispatch_and_reporting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite3");
+    let (first, _first_child) = connect_mode(&db, "0", true).await;
+    let (second, _second_child) = connect_mode(&db, "0", true).await;
+    let opened = call(
+        &first,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":13}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = &opened["run_id"];
+    let args = async |name| call(&first, "describe_tool", json!({"run_id":run,"name":name})).await;
+    for (name, query) in [
+        ("dispatch_operation", "dispatch"),
+        ("report_operation", "report"),
+    ] {
+        let found = call(&first, "search_tools", json!({"run_id":run,"query":query})).await;
+        assert!(
+            found["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == name),
+            "{found}"
+        );
+        let contract = args(name).await;
+        assert_eq!(
+            contract["tool"]["input"]["properties"]["expected_cursor"]["type"],
+            "integer"
+        );
+    }
+
+    let invoke = async |name, args| business(&first, run, name, args).await;
+    let released = invoke(
+        "release_work_orders",
+        json!({
+            "work_orders":["WO-1","WO-2"],"expected_cursor":0,"idempotency_key":"release"
+        }),
+    )
+    .await;
+    assert_eq!(released["cursor"], 2, "{released}");
+    let dispatch = |order, cursor, key| {
+        json!({
+            "work_order":order,"operation":"machining","work_center":"MACH-01",
+            "expected_cursor":cursor,"idempotency_key":key
+        })
+    };
+    let (a, b) = tokio::join!(
+        invoke("dispatch_operation", dispatch("WO-1", 2, "dispatch-1")),
+        business(
+            &second,
+            run,
+            "dispatch_operation",
+            dispatch("WO-2", 2, "dispatch-2")
+        )
+    );
+    let (owner, waiting, accepted, rejected) = if a["ok"] == true {
+        ("WO-1", "WO-2", a, b)
+    } else {
+        ("WO-2", "WO-1", b, a)
+    };
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["cursor"], 3);
+    assert_eq!(
+        rejected,
+        json!({"ok":false,"code":"VERSION_CONFLICT","cursor":3})
+    );
+    let blocked = invoke("dispatch_operation", dispatch(waiting, 3, "retry-dispatch")).await;
+    assert_eq!(blocked["code"], "RESOURCE_BUSY", "{blocked}");
+    assert_eq!(blocked["occupied_by"], owner);
+
+    let issued = invoke(
+        "issue_material",
+        json!({
+            "work_order":owner,"batch":"LOT-1","expected_cursor":3,"idempotency_key":"issue"
+        }),
+    )
+    .await;
+    assert_eq!(issued["cursor"], 4, "{issued}");
+    let started = invoke(
+        "start_operation",
+        json!({
+            "work_order":owner,"operation":"machining","expected_cursor":4,"idempotency_key":"start"
+        }),
+    )
+    .await;
+    assert_eq!(started["cursor"], 5, "{started}");
+
+    let report = |quantity, cursor, key| {
+        json!({
+            "work_order":owner,"operation":"machining","quantity":quantity,
+            "expected_cursor":cursor,"idempotency_key":key
+        })
+    };
+    let partial = report(4, 5, "partial");
+    let (receipt, duplicate) = tokio::join!(
+        invoke("report_operation", partial.clone()),
+        business(&second, run, "report_operation", partial.clone())
+    );
+    assert_eq!(receipt["cursor"], 6, "{receipt}");
+    assert_eq!(receipt["remaining"], 6);
+    assert_eq!(duplicate, receipt);
+
+    first.cancel().await.unwrap();
+    second.cancel().await.unwrap();
+    let (incoming, _incoming_child) = connect_mode(&db, "0", true).await;
+    let invoke = async |name, args| business(&incoming, run, name, args).await;
+    let state = call(&incoming, "get_run", json!({"run_id":run})).await;
+    assert_eq!(state["cursor"], 6, "{state}");
+
+    let premature = invoke("report_operation", report(6, 5, "finish")).await;
+    assert_eq!(
+        premature,
+        json!({"ok":false,"code":"VERSION_CONFLICT","cursor":6})
+    );
+    let pending = invoke("list_dispatch_queue", json!({})).await;
+    assert_eq!(
+        pending["operations"].as_array().unwrap().len(),
+        1,
+        "{pending}"
+    );
+    assert_eq!(pending["operations"][0]["work_order"], waiting);
+
+    let finish = invoke("report_operation", report(6, 6, "finish")).await;
+    assert_eq!(finish["cursor"], 7, "{finish}");
+    assert_eq!(finish["remaining"], 0);
+    assert_eq!(invoke("report_operation", partial).await, receipt);
+    assert_eq!(
+        invoke("report_operation", report(5, 5, "partial")).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(
+        call(&incoming, "get_run", json!({"run_id":run})).await["cursor"],
+        7
+    );
+    let ledger = invoke("mes_status", json!({"work_order":owner})).await;
+    assert_eq!(ledger["on_hand"], 0, "{ledger}");
+    let debits: Vec<_> = ledger["ledger"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "consumption")
+        .map(|entry| entry["delta"].as_i64().unwrap())
+        .collect();
+    assert_eq!(debits, [-4, -6]);
+    let resource = invoke("get_resource_capability", json!({"work_center":"MACH-01"})).await;
+    assert_eq!(resource["resource"].get("occupied_by"), Some(&Value::Null));
+    let following = invoke("dispatch_operation", dispatch(waiting, 7, "retry-dispatch")).await;
+    assert_eq!(following["code"], "MATERIAL_SHORTAGE", "{following}");
+    assert_eq!(
+        call(&incoming, "get_run", json!({"run_id":run})).await["cursor"],
+        7
+    );
+}

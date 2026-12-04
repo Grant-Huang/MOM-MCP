@@ -1785,3 +1785,19 @@ spec = "acceptance/P24.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P24-02 Show the selected run site and pinned settings version" }
+
+[[case]]
+id = "P25-01"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F04", "F05", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_01_cnc_reconciles_concurrent_dispatch_and_reporting" }
+
+[[case]]
+id = "P25-UI"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P25-UI Reconcile competing CNC dispatches from two consoles" }
