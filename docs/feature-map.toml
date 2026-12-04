@@ -1809,3 +1809,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P25-02 Refresh a run business cursor without advancing event reads" }
+
+[[case]]
+id = "P25-03"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_03_world_write_requires_trusted_channel_and_approval_reference" }

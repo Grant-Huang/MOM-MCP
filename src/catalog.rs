@@ -170,6 +170,19 @@ pub enum Action {
     HarnessTrace,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScenarioAccess {
+    Test { control: bool },
+    ReadOnly,
+    Execute,
+}
+
+impl ScenarioAccess {
+    pub fn control(self) -> bool {
+        matches!(self, Self::Test { control: true })
+    }
+}
+
 pub struct Gateway {
     pub name: &'static str,
     description: &'static str,
@@ -179,13 +192,20 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn input_schema(&self, control: bool) -> Value {
+    pub fn read_only(&self, access: ScenarioAccess) -> bool {
+        self.read_only || (access == ScenarioAccess::ReadOnly && self.name == "call_tool")
+    }
+
+    pub fn input_schema(&self, access: ScenarioAccess) -> Value {
         let mut schema = self.input.clone();
-        if !control && self.name == "open_scenario" {
+        if !access.control() && self.name == "open_scenario" {
             schema["properties"]
                 .as_object_mut()
                 .expect("gateway input properties")
                 .remove("seed");
+        }
+        if access == ScenarioAccess::Execute && self.name == "call_tool" {
+            schema["properties"]["authorization_ref"] = text();
         }
         schema
     }
@@ -1206,19 +1226,22 @@ pub fn gateway(name: &str) -> Option<Gateway> {
     })
 }
 
-pub fn tools(control: bool) -> Vec<Tool> {
+pub fn tools(access: ScenarioAccess) -> Vec<Tool> {
     NAMES
         .iter()
         .filter_map(|name| {
-            let spec = gateway(name).filter(|spec| control || !spec.control)?;
+            let spec = gateway(name).filter(|spec| {
+                (access.control() || !spec.control)
+                    && (access != ScenarioAccess::ReadOnly || spec.read_only(access))
+            })?;
             let mut tool = Tool::new(
                 spec.name,
                 spec.description,
-                spec.input_schema(control).as_object().unwrap().clone(),
+                spec.input_schema(access).as_object().unwrap().clone(),
             );
             tool.annotations = Some(
                 ToolAnnotations::new()
-                    .read_only(spec.read_only)
+                    .read_only(spec.read_only(access))
                     .destructive(false),
             );
             Some(tool)
