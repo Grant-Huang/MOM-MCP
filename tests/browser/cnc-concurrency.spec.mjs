@@ -54,3 +54,68 @@ test("P25-UI Reconcile competing CNC dispatches from two consoles", async ({ pag
     await context.close();
   }
 });
+
+test("P25-02 Refresh a run business cursor without advancing event reads", async ({ page, browser }) => {
+  await page.goto("/scenarios");
+  await page.getByRole("button", { name: "加载场景" }).click();
+  await page.getByLabel("已发布场景").selectOption("cnc@15");
+  await page.getByLabel("随机种子").fill("42");
+  const runSelect = page.getByLabel("当前运行");
+  const open = async () => {
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(page.getByRole("status")).toContainText('"run_id"');
+    return runSelect.inputValue();
+  };
+  const first = await open();
+  const second = await open();
+  expect(second).not.toBe(first);
+  const summary = page.getByRole("region", { name: "业务游标" });
+  await expect(summary).toHaveText("最近查看的业务游标 0");
+  await runSelect.selectOption(first);
+  const eventCursor = page.getByLabel("已读事件游标");
+
+  const response = await page.request.post("/api/scenarios", { data: {
+    name: "call_tool", arguments: { run_id: first, name: "release_work_orders", arguments: {
+      work_orders: ["WO-1", "WO-2"], expected_cursor: 0, idempotency_key: "release",
+    } },
+  } });
+  expect(response.ok()).toBeTruthy();
+  expect(await response.json()).toMatchObject({ ok: true, cursor: 2 });
+  for (const cursor of [1, 2]) {
+    await page.getByRole("button", { name: "推进一个事件" }).click();
+    await expect(page.getByRole("status")).toContainText(`"event_cursor": ${cursor}`);
+  }
+  await page.getByRole("button", { name: "读取事件" }).click();
+  await expect(eventCursor).toHaveValue("2");
+  await page.getByRole("button", { name: "查看运行" }).click();
+  await expect(summary).toHaveText("最近查看的业务游标 3");
+  await expect(eventCursor).toHaveValue("2");
+  await runSelect.selectOption(second);
+  await expect(summary).toHaveText("最近查看的业务游标 0");
+  await expect(eventCursor).toHaveValue("0");
+  await runSelect.selectOption(first);
+  await expect(summary).toHaveText("最近查看的业务游标 3");
+  await expect(eventCursor).toHaveValue("2");
+
+  const attach = async (session, id) => {
+    await session.getByLabel("运行编号").fill(id);
+    await session.getByRole("button", { name: "接续运行" }).click();
+  };
+  await attach(page, "missing-run");
+  await expect(page.getByRole("status")).toContainText("RUN_NOT_FOUND");
+  await expect(runSelect).toHaveValue(first);
+  await expect(summary).toHaveText("最近查看的业务游标 3");
+
+  const context = await browser.newContext();
+  try {
+    const incoming = await context.newPage();
+    await incoming.goto(new URL("/scenarios", page.url()).href);
+    const incomingSummary = incoming.getByRole("region", { name: "业务游标" });
+    await expect(incomingSummary).toBeHidden();
+    await attach(incoming, first);
+    await expect(incomingSummary).toHaveText("最近查看的业务游标 3");
+    await expect(incoming.getByLabel("已读事件游标")).toHaveValue("0");
+  } finally {
+    await context.close();
+  }
+});
