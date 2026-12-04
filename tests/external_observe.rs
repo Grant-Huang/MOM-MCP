@@ -276,6 +276,102 @@ async fn interrupted_source_response_is_unavailable_without_fallback() {
 }
 
 #[tokio::test]
+async fn odoo_chunked_response_limit_applies_without_source_fallback() {
+    use axum::{
+        body::Body,
+        http::{HeaderMap, header},
+        routing::post,
+    };
+
+    async fn order(
+        State(calls): State<Arc<AtomicUsize>>,
+        headers: HeaderMap,
+        Json(request): Json<serde_json::Value>,
+    ) -> impl IntoResponse {
+        let request_number = calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer primary");
+        assert_eq!(headers["x-odoo-database"], "sample-db");
+        assert_eq!(request["domain"], json!([["id", "=", 42]]));
+        let mut bytes =
+            serde_json::to_vec(&json!([{"id":42,"name":"MO-42","state":"confirmed"}])).unwrap();
+        let length = match request_number {
+            0 => 256 * 1024,
+            1 => 256 * 1024 + 1,
+            2 => bytes.len(),
+            _ => panic!("unexpected request to the bound source"),
+        };
+        bytes.resize(length, b' ');
+        let stream = Body::from(bytes).into_data_stream();
+        (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::TRANSFER_ENCODING, "chunked"),
+            ],
+            Body::from_stream(stream),
+        )
+    }
+
+    let primary_calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route("/json/2/mrp.production/search_read", post(order))
+        .with_state(primary_calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = format!("http://{}", listener.local_addr().unwrap());
+    let primary_task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (alternate, alternate_calls, alternate_task) = run_source(StatusCode::OK).await;
+    let service = ExternalObserve::new([
+        HttpSource {
+            kind: HttpSourceKind::Odoo {
+                database: "sample-db",
+            },
+            base_url: &primary,
+            token: "primary",
+            tenant: "tenant-a",
+            site: "site-a",
+            instance: "odoo",
+        },
+        source(&alternate, "site-b", "alternate"),
+    ])
+    .unwrap();
+    let observe = async || {
+        service
+            .observe(
+                WorkOrderSelection {
+                    world_id: "world-a",
+                    object_ref: "opaque-42",
+                },
+                |_| async {
+                    Some(AuthorizedWorkOrder {
+                        scope: SourceScope {
+                            tenant: "tenant-a",
+                            site: "site-a",
+                            instance: "odoo",
+                        },
+                        source_id: "42",
+                    })
+                },
+            )
+            .await
+    };
+
+    let at_limit = observe().await.unwrap();
+    assert_eq!(
+        observe().await.unwrap_err(),
+        ObserveError::InvalidSourceResponse
+    );
+    let recovered = observe().await.unwrap();
+    for result in [at_limit, recovered] {
+        assert_eq!(result.display_number, "MO-42");
+        assert_eq!(result.source_status.as_deref(), Some("confirmed"));
+        assert_eq!(result.source_instance, "odoo");
+    }
+    assert_eq!(primary_calls.load(Ordering::Relaxed), 3);
+    assert_eq!(alternate_calls.load(Ordering::Relaxed), 0);
+    primary_task.abort();
+    alternate_task.abort();
+}
+
+#[tokio::test]
 async fn source_failures_keep_their_classification_without_fallback() {
     use axum::routing::post;
 
