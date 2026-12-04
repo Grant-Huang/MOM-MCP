@@ -14,6 +14,8 @@ section { border: 1px solid #354741; padding: 1rem; margin: 1rem 0; background: 
 label { display: block; margin: .75rem 0; }
 input, select, textarea, button { font: inherit; padding: .4rem; max-width: 100%; }
 button { cursor: pointer; }
+#run-settings dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+#run-settings dd { margin: 0; overflow-wrap: anywhere; }
 textarea { display: block; width: 100%; min-height: 6rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :focus-visible { outline: 2px solid #bdf479; outline-offset: 2px; }
@@ -37,6 +39,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <label for="run">当前运行</label><select id="run" disabled></select>
 <button id="read-run" disabled>查看运行</button>
 <button id="close" disabled>关闭运行</button>
+<div id="run-settings" role="region" aria-label="运行设置" hidden>
+<dl>
+<dt>绑定站点</dt><dd id="run-site"></dd>
+<dt>固定设置版本</dt><dd id="run-settings-version"></dd>
+</dl>
+</div>
 <form id="event-read">
 <label for="event-after">已读事件游标</label><input id="event-after" type="number" min="0" max="10000" step="1" value="0" required disabled aria-describedby="event-after-help">
 <button id="events" disabled>读取事件</button>

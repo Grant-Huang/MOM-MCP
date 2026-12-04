@@ -424,3 +424,76 @@ test("P24-UI Distinguish a live CNC order plan from new site settings", async ({
     }
   });
 });
+
+test("P24-02 Show the selected run site and pinned settings version", async ({ page, browser }) => {
+  const openRun = async (tab) => {
+    await tab.getByRole("button", { name: "打开场景" }).click();
+    await expect(tab.getByRole("status")).toContainText('"run_id"');
+    return tab.getByLabel("当前运行").inputValue();
+  };
+  const load = async (tab) => {
+    await tab.getByRole("button", { name: "加载场景" }).click();
+    await tab.getByLabel("已发布场景").selectOption("cnc@13");
+  };
+  const readBinding = async (tab, version) => {
+    const binding = tab.getByRole("region", { name: "运行设置", exact: true });
+    await expect(binding).toBeVisible();
+    await expect(binding.locator("#run-site")).toHaveText("SITE-A");
+    await expect(binding.locator("#run-settings-version")).toHaveText(String(version));
+  };
+
+  await page.goto("/scenarios");
+  await load(page);
+  await openRun(page);
+  await expect(page.getByRole("region", { name: "运行设置", exact: true })).toBeHidden();
+
+  await withProductionBrowser("2026-01-15T23:58:00Z", [], async origin => {
+    const settings = async (name, args) => {
+      const response = await page.request.post(origin + "/api/settings", { data: { name, arguments: args } });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    await load(page);
+    const first = await openRun(page);
+    await readBinding(page, 1);
+    expect(await settings("create_mes_settings_draft", {
+      draft_id: "LATE", base_version: 1, idempotency_key: "draft",
+      work_centers: [{ work_center: "MACH-01", active: true }],
+      shifts: [{ shift_id: "LATE", work_center: "MACH-01", start_local: "18:00", end_local: "22:00" }],
+    })).toMatchObject({ ok: true });
+    const preview = await settings("preview_mes_settings_draft", { draft_id: "LATE" });
+    expect(await settings("activate_mes_settings_draft", {
+      draft_id: "LATE", candidate_fingerprint: preview.candidate_fingerprint,
+      idempotency_key: "activate", reason: "变更生产班次",
+    })).toMatchObject({ active_version: 2 });
+    await page.getByRole("button", { name: "查看运行" }).click();
+    await expect(page.getByRole("status")).toContainText('"settings_version": 1');
+    await readBinding(page, 1);
+
+    const later = await openRun(page);
+    await readBinding(page, 2);
+    expect(later).not.toBe(first);
+    await page.getByLabel("当前运行").selectOption(first);
+    await readBinding(page, 1);
+    await page.getByLabel("运行编号", { exact: true }).fill("0".repeat(32));
+    await page.getByRole("button", { name: "接续运行" }).click();
+    await expect(page.getByRole("status")).toContainText('"code": "RUN_NOT_FOUND"');
+    await readBinding(page, 1);
+    await expect(page.getByLabel("当前运行")).toHaveValue(first);
+
+    const next = await browser.newContext();
+    try {
+      const resumed = await next.newPage();
+      await resumed.goto(page.url());
+      await expect(resumed.getByRole("region", { name: "运行设置", exact: true })).toBeHidden();
+      await resumed.getByLabel("运行编号", { exact: true }).fill(first);
+      await resumed.getByRole("button", { name: "接续运行" }).click();
+      await readBinding(resumed, 1);
+      await expect(resumed.getByLabel("当前运行")).toHaveValue(first);
+    } finally {
+      await next.close();
+    }
+  });
+});
