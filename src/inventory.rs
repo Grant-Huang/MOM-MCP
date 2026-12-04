@@ -508,6 +508,7 @@ pub(crate) fn invoke(
     action: Action,
     args: &Map<String, Value>,
     cursor: i64,
+    default_receipt_inspection: Option<bool>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     for field in [
         "item_id",
@@ -602,9 +603,16 @@ pub(crate) fn invoke(
         else {
             return Ok(Err(Rejection::invalid("quantity")));
         };
+        let Some(requires_inspection) = args
+            .get("requires_inspection")
+            .and_then(Value::as_bool)
+            .or(default_receipt_inspection)
+        else {
+            return Ok(Err(Rejection::invalid("requires_inspection")));
+        };
         if tx.execute("INSERT INTO stock_receipts (run,receipt,item,revision,unit,quantity,requires_inspection)
             VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(run,receipt) DO NOTHING",
-            params![run,receipt,item,revision,unit,amount,args["requires_inspection"].as_bool().unwrap()])? == 0 {
+            params![run,receipt,item,revision,unit,amount,requires_inspection])? == 0 {
             return Ok(Err(reject("RECEIPT_ALREADY_EXISTS","receipt_id")));
         }
     } else {

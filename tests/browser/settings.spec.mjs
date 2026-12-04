@@ -244,3 +244,33 @@ test("P18-03 Preview and activate an automatic material numbering prefix", async
   await read.click();
   await expect(active.locator("#item-number-prefix")).toHaveText("MAT-000001");
 });
+
+test("P19-UI Preview and activate a default receipt inspection policy", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  const read = page.getByRole("button", { name: "读取工作中心与班次" });
+  const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
+  const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
+  await read.click();
+  await expect(active.getByText("收货检验默认值", { exact: true })).toBeVisible();
+  const before = JSON.parse(await status.textContent());
+  const draft = {
+    draft_id: `INSPECTION-${before.active_version}`,
+    base_version: before.active_version,
+    idempotency_key: `inspection-draft-${before.active_version}`,
+    work_centers: before.work_centers,
+    shifts: before.shifts,
+    default_receipt_inspection: false,
+  };
+  await page.getByLabel("草稿参数").fill(JSON.stringify(draft));
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${draft.draft_id}"`);
+  await page.getByRole("button", { name: "预览影响" }).click();
+  await expect(proposed.getByText("无需检验", { exact: true })).toBeVisible();
+  await page.getByLabel("变更原因").fill("配置默认收货检验");
+  await page.getByLabel("幂等键").fill(`inspection-activate-${before.active_version}`);
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
+  await read.click();
+  await expect(active.getByText("无需检验", { exact: true })).toBeVisible();
+});

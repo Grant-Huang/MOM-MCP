@@ -1410,6 +1410,18 @@ impl Scenarios {
             spec.input["properties"]["item_id"]["description"] =
                 json!(format!("省略时按 {prefix}-000001 格式分配物料编号"));
         }
+        let default_receipt_inspection = snapshot
+            .as_ref()
+            .and_then(RunSettings::default_receipt_inspection);
+        if action == Action::CreateReceipt
+            && let Some(required) = default_receipt_inspection
+        {
+            spec.input["required"]
+                .as_array_mut()
+                .expect("receipt input required fields")
+                .retain(|field| field != "requires_inspection");
+            spec.input["properties"]["requires_inspection"]["default"] = json!(required);
+        }
         if name == "describe_tool" {
             let mut tool = serde_json::to_value(spec)?;
             if action == Action::CreateItem && item_number_prefix.is_some() {
@@ -1639,7 +1651,14 @@ impl Scenarios {
             return crate::transfers::invoke(tx, run, action, parameters, cursor, order_quantity);
         }
         if action.is_receipt_action() {
-            return crate::inventory::invoke(tx, run, action, parameters, cursor);
+            return crate::inventory::invoke(
+                tx,
+                run,
+                action,
+                parameters,
+                cursor,
+                default_receipt_inspection,
+            );
         }
         if action.is_route_action()
             || (matches!(action, Action::ActivateRevision | Action::ValidateRevision)

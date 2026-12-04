@@ -64,6 +64,10 @@ function showStructure({ organization, plant }, title, settings) {
   document.getElementById("item-number-prefix").textContent = settings.item_number_prefix
     ? settings.item_number_prefix + "-000001"
     : "未设置";
+  const receiptInspection = settings.default_receipt_inspection;
+  document.getElementById("default-receipt-inspection").textContent = receiptInspection == null
+    ? "未设置"
+    : receiptInspection ? "需要检验" : "无需检验";
   const workshops = plant.workshops.map(workshop =>
     workshopItem(workshop.name + " · " + workshop.workshop_id, workshop.work_centers));
   if (plant.unassigned_work_centers.length) {
