@@ -61,6 +61,8 @@ Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥�
 
 ### Odoo 首站联调交接
 
+运行 `cargo test --locked --test external_http odoo_does_not_follow_redirects -- --exact` 验证首站出站约束。Odoo JSON-2 返回 HTTP 307 指向同源路径或另一来源时，读取均报告来源不可用。两次请求各只访问一次绑定的 JSON-2 入口，重定向目标零调用。此为回环传输证据。
+
 两个站点共用 Odoo 地址时，按授权绑定同时发送对应数据库和凭据。回环验收对两个数据库使用相同的工单编号和显示号，交替读取两个站点并核对各自的源状态。运行 `cargo test --locked --test external_observe shared_odoo_origin_uses_each_sites_bound_database_and_credential -- --exact` 复跑。
 
 依据 [AgentNexus 首站审批](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/2432e4b8c4bf1175c78ebee3effc4e15ce4a497f/docs/mom/WA_M3_ODOO_PILOT_REVIEW.md)，首站使用 Odoo Community 19 的 JSON-2 单工单查询。Adapter 按绑定读取 `mrp.production/search_read`，保留 Odoo 源状态和映射版本。该审批使用的宿主固定依赖为 `5aa312939df2110ff3dda401b9021a0c1ad5a67f`。后续候选提交的兼容复跑可供宿主评审更新依赖时参考。该宿主提交的正式路由仍通过测试注入读取工单，返回 `provenance=fixture`。真实服务接线获批并部署后，单站探针要求成功响应为 `provenance=production`。
