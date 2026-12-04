@@ -10654,3 +10654,195 @@ async fn p18_01_default_item_unit_is_pinned_to_the_run() {
         "mm"
     );
 }
+
+#[tokio::test]
+async fn p18_02_item_numbering_is_pinned_and_transactional() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let connect = |site: &str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", site, "--production-settings-db"])
+            .arg(&settings_db);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let agent = connect("SITE-A").await.unwrap();
+    let scenario = json!({"scenario_id":"cnc","version":20});
+    let before = call(&agent, "open_scenario", scenario.clone()).await;
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    let draft = |id: &str, base, prefix: Value| {
+        json!({
+            "draft_id":id,"base_version":base,"idempotency_key":id,
+            "work_centers":active["work_centers"],"shifts":active["shifts"],"item_number_prefix":prefix
+        })
+    };
+    let save = "create_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    assert_eq!(
+        call(&settings, save, draft("BAD", 1, json!("mat-1"))).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        call(&settings, save, draft("MAT", 1, json!("MAT"))).await["ok"],
+        true
+    );
+    let planned = call(&settings, preview, json!({"draft_id":"MAT"})).await;
+    assert_eq!(planned["changed"], json!(["item_number_prefix"]));
+    let activate_args = |id: &str, candidate: &Value| {
+        json!({
+            "draft_id":id,"idempotency_key":id,"candidate_fingerprint":candidate["candidate_fingerprint"],"reason":"配置物料编号"
+        })
+    };
+    assert_eq!(
+        call(&settings, activate, activate_args("MAT", &planned)).await["active_version"],
+        2
+    );
+    let opened = call(&agent, "open_scenario", scenario.clone()).await;
+    let run = &opened["run_id"];
+    let describe = call(
+        &agent,
+        "describe_tool",
+        json!({"run_id":run,"name":"create_item"}),
+    )
+    .await;
+    assert!(
+        !describe["tool"]["input"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("item_id"))
+    );
+    assert!(
+        describe["tool"]["input"]["properties"]["item_id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("MAT-000001")
+    );
+    let create = |key: &str, cursor| json!({"base_unit":"each","expected_cursor":cursor,"idempotency_key":key});
+    assert_eq!(
+        business(&agent, &before["run_id"], "create_item", create("old", 0)).await["field"],
+        "item_id"
+    );
+    let mut explicit = create("manual", 0);
+    explicit["item_id"] = json!("MAT-000001");
+    assert_eq!(
+        business(&agent, run, "create_item", explicit).await["item"]["item_id"],
+        "MAT-000001"
+    );
+    let first = business(&agent, run, "create_item", create("first", 1)).await;
+    assert_eq!(first["item"]["item_id"], "MAT-000002");
+    assert_eq!(
+        business(&agent, run, "create_item", create("first", 1)).await,
+        first
+    );
+    let other_writer = connect("SITE-A").await.unwrap();
+    let (a, b) = tokio::join!(
+        business(&agent, run, "create_item", create("a", 2)),
+        business(&other_writer, run, "create_item", create("b", 2))
+    );
+    let (winner, loser, failed) = if a["ok"] == true {
+        (a, "b", b)
+    } else {
+        (b, "a", a)
+    };
+    assert_eq!(winner["item"]["item_id"], "MAT-000003");
+    assert_eq!(failed["code"], "VERSION_CONFLICT");
+    assert_eq!(
+        business(&agent, run, "create_item", create(loser, 3)).await["item"]["item_id"],
+        "MAT-000004"
+    );
+    assert_eq!(
+        call(&settings, save, draft("PART", 2, json!("PART"))).await["ok"],
+        true
+    );
+    let planned = call(&settings, preview, json!({"draft_id":"PART"})).await;
+    assert_eq!(
+        call(&settings, activate, activate_args("PART", &planned)).await["active_version"],
+        3
+    );
+    agent.cancel().await.unwrap();
+    other_writer.cancel().await.unwrap();
+    let agent = connect("SITE-A").await.unwrap();
+    assert_eq!(
+        business(&agent, run, "create_item", create("after-restart", 4)).await["item"]["item_id"],
+        "MAT-000005"
+    );
+    rusqlite::Connection::open(&runs_db)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE numbers(n) AS (
+                 VALUES (6) UNION ALL SELECT n+1 FROM numbers WHERE n<999999
+             )
+             INSERT INTO master_items (run,item,unit)
+             SELECT ?1,printf('MAT-%06d', n),'each' FROM numbers
+             UNION ALL SELECT ?1,'MAT-0000060','each'",
+            [run.as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        business(&agent, run, "create_item", create("exhausted", 5)).await["code"],
+        "ITEM_NUMBER_EXHAUSTED"
+    );
+    let mut explicit = create("exhausted", 5);
+    explicit["item_id"] = json!("MANUAL");
+    assert_eq!(
+        business(&agent, run, "create_item", explicit).await["cursor"],
+        6
+    );
+    let next = call(&agent, "open_scenario", scenario.clone()).await;
+    assert_eq!(
+        business(&agent, &next["run_id"], "create_item", create("new-run", 0)).await["item"]["item_id"],
+        "PART-000001"
+    );
+    let other_site = connect("SITE-B").await.unwrap();
+    let other_run = call(&other_site, "open_scenario", scenario.clone()).await;
+    assert_eq!(
+        business(
+            &other_site,
+            &other_run["run_id"],
+            "create_item",
+            create("other", 0)
+        )
+        .await["field"],
+        "item_id"
+    );
+    assert_eq!(
+        call(&settings, save, draft("CLEAR-PREFIX", 3, Value::Null)).await["ok"],
+        true
+    );
+    let cleared = call(&settings, preview, json!({"draft_id":"CLEAR-PREFIX"})).await;
+    assert_eq!(
+        call(&settings, activate, activate_args("CLEAR-PREFIX", &cleared)).await["active_version"],
+        4
+    );
+    let cleared = call(&agent, "open_scenario", scenario).await;
+    assert_eq!(
+        business(
+            &agent,
+            &cleared["run_id"],
+            "create_item",
+            create("cleared", 0)
+        )
+        .await["field"],
+        "item_id"
+    );
+}

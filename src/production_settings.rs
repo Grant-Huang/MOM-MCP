@@ -67,6 +67,8 @@ struct Calendar {
     shifts: Vec<Shift>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_item_unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_number_prefix: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -103,6 +105,10 @@ impl RunSettings {
 
     pub(crate) fn default_item_unit(&self) -> Option<&str> {
         self.calendar.default_item_unit.as_deref()
+    }
+
+    pub(crate) fn item_number_prefix(&self) -> Option<&str> {
+        self.calendar.item_number_prefix.as_deref()
     }
 
     pub(crate) fn dispatch_rejection(

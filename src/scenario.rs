@@ -832,6 +832,10 @@ impl Scenarios {
                  run TEXT NOT NULL, item TEXT NOT NULL, unit TEXT NOT NULL,
                  PRIMARY KEY (run,item)
              );
+             CREATE TABLE IF NOT EXISTS master_item_sequences (
+                 run TEXT PRIMARY KEY REFERENCES scenario_runs(id),
+                 last_number INTEGER NOT NULL CHECK(last_number BETWEEN 1 AND 999999)
+             );
              CREATE TABLE IF NOT EXISTS master_item_revisions (
                  run TEXT NOT NULL, item TEXT NOT NULL, revision INTEGER NOT NULL,
                  name TEXT NOT NULL, status TEXT NOT NULL,
@@ -1386,6 +1390,7 @@ impl Scenarios {
             spec = crate::smt::placement_spec(spec, setup.spliced_placement);
         }
         let default_unit = snapshot.as_ref().and_then(RunSettings::default_item_unit);
+        let item_number_prefix = snapshot.as_ref().and_then(RunSettings::item_number_prefix);
         if action == Action::CreateItem
             && let Some(unit) = default_unit
         {
@@ -1395,8 +1400,24 @@ impl Scenarios {
                 .retain(|field| field != "base_unit");
             spec.input["properties"]["base_unit"]["default"] = json!(unit);
         }
+        if action == Action::CreateItem
+            && let Some(prefix) = item_number_prefix
+        {
+            spec.input["required"]
+                .as_array_mut()
+                .expect("item input required fields")
+                .retain(|field| field != "item_id");
+            spec.input["properties"]["item_id"]["description"] =
+                json!(format!("省略时按 {prefix}-000001 格式分配物料编号"));
+        }
         if name == "describe_tool" {
             let mut tool = serde_json::to_value(spec)?;
+            if action == Action::CreateItem && item_number_prefix.is_some() {
+                tool["errors"]
+                    .as_array_mut()
+                    .expect("serialized tool errors")
+                    .push(json!("ITEM_NUMBER_EXHAUSTED"));
+            }
             if snapshot.is_some() && production_settings::dispatch_field(action).is_some() {
                 let errors = tool["errors"]
                     .as_array_mut()
@@ -1635,7 +1656,15 @@ impl Scenarios {
             return crate::bom::invoke(tx, run, action, parameters, cursor);
         }
         if action.is_item_action() {
-            return crate::items::invoke(tx, run, action, parameters, cursor, default_unit);
+            return crate::items::invoke(
+                tx,
+                run,
+                action,
+                parameters,
+                cursor,
+                default_unit,
+                item_number_prefix,
+            );
         }
         if matches!(
             action,

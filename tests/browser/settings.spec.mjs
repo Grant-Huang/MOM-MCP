@@ -191,7 +191,7 @@ test("P18-UI Preview and activate a default material unit", async ({ page }) => 
   const read = page.getByRole("button", { name: "读取工作中心与班次" });
   const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
   await read.click();
-  await expect(active.getByText("未设置", { exact: true })).toBeVisible();
+  await expect(active.locator("#default-item-unit")).toHaveText("未设置");
   const before = JSON.parse(await status.textContent());
   const draft = {
     draft_id: `UNIT-${before.active_version}`,
@@ -206,11 +206,41 @@ test("P18-UI Preview and activate a default material unit", async ({ page }) => 
   await expect(status).toContainText(`"draft_id": "${draft.draft_id}"`);
   await page.getByRole("button", { name: "预览影响" }).click();
   const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
-  await expect(proposed.getByText("kg", { exact: true })).toBeVisible();
+  await expect(proposed.locator("#default-item-unit")).toHaveText("kg");
   await page.getByLabel("变更原因").fill("配置重量单位");
   await page.getByLabel("幂等键").fill(`unit-activate-${before.active_version}`);
   await page.getByRole("button", { name: "启用已预览设置" }).click();
   await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
   await read.click();
-  await expect(active.getByText("kg", { exact: true })).toBeVisible();
+  await expect(active.locator("#default-item-unit")).toHaveText("kg");
+});
+
+test("P18-03 Preview and activate an automatic material numbering prefix", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  const read = page.getByRole("button", { name: "读取工作中心与班次" });
+  const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
+  await read.click();
+  await expect(active.locator("#item-number-prefix")).toHaveText("未设置");
+  const before = JSON.parse(await status.textContent());
+  const draft = {
+    draft_id: `PREFIX-${before.active_version}`,
+    base_version: before.active_version,
+    idempotency_key: `prefix-draft-${before.active_version}`,
+    work_centers: before.work_centers,
+    shifts: before.shifts,
+    item_number_prefix: "MAT",
+  };
+  await page.getByLabel("草稿参数").fill(JSON.stringify(draft));
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${draft.draft_id}"`);
+  await page.getByRole("button", { name: "预览影响" }).click();
+  const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
+  await expect(proposed.locator("#item-number-prefix")).toHaveText("MAT-000001");
+  await page.getByLabel("变更原因").fill("设置物料编号前缀");
+  await page.getByLabel("幂等键").fill(`prefix-activate-${before.active_version}`);
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
+  await read.click();
+  await expect(active.locator("#item-number-prefix")).toHaveText("MAT-000001");
 });
