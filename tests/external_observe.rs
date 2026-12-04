@@ -301,9 +301,17 @@ async fn source_failures_keep_their_classification_without_fallback() {
         Json(query): Json<serde_json::Value>,
     ) -> impl IntoResponse {
         calls.fetch_add(1, Ordering::Relaxed);
-        match query["domain"][0][2].as_u64().unwrap() {
+        let id = query["domain"][0][2].as_u64().unwrap();
+        let row = json!({"id":id,"name":"MO-42","state":"confirmed"});
+        match id {
             4242 => Json(json!([])).into_response(),
             4243 => (StatusCode::UNAUTHORIZED, "upstream-private-detail").into_response(),
+            4244 => (StatusCode::OK, "invalid JSON with upstream-private-detail").into_response(),
+            4245 => {
+                Json(json!([{"id":4244,"name":"OTHER-MO","state":"confirmed"}])).into_response()
+            }
+            4246 => Json(json!([row, row])).into_response(),
+            4247 => (StatusCode::SERVICE_UNAVAILABLE, "upstream-private-detail").into_response(),
             _ => panic!("unexpected Odoo fixture request"),
         }
     }
@@ -371,6 +379,10 @@ async fn source_failures_keep_their_classification_without_fallback() {
         ("openmes", "4245", SourceUnavailable),
         ("odoo", "4242", NotVisible),
         ("odoo", "4243", SourceUnavailable),
+        ("odoo", "4244", InvalidSourceResponse),
+        ("odoo", "4245", InvalidSourceResponse),
+        ("odoo", "4246", InvalidSourceResponse),
+        ("odoo", "4247", SourceUnavailable),
         ("carbon-rest", "job-hidden", NotVisible),
         ("carbon-rest", "job-mismatch", InvalidSourceResponse),
         ("carbon-rest", "job-unavailable", SourceUnavailable),
