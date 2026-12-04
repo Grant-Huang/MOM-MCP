@@ -12191,3 +12191,228 @@ async fn p23_01_cnc_recovers_from_overlapping_operations_exceptions() {
         true
     );
 }
+
+#[tokio::test]
+async fn p24_01_running_cnc_orders_keep_their_released_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut settings_command = Command::new(acceptance_binary());
+    settings_command
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(settings_command).unwrap())
+            .await
+            .unwrap();
+    let activate = async |id: &str, base: u64, start: &str, end: &str| {
+        let centers = ["MACH-01", "ASM-01", "ASM-02"];
+        let work_centers: Vec<_> = centers
+            .iter()
+            .map(|center| json!({"work_center":center,"active":true}))
+            .collect();
+        let shifts: Vec<_> = centers.iter().map(|center| json!({
+            "shift_id":format!("{id}-{center}"),"work_center":center,"start_local":start,"end_local":end
+        })).collect();
+        let draft = call(&settings, "create_mes_settings_draft", json!({
+            "draft_id":id,"base_version":base,"idempotency_key":id,"work_centers":work_centers,"shifts":shifts
+        })).await;
+        assert_eq!(draft["ok"], true, "{draft}");
+        let preview = call(
+            &settings,
+            "preview_mes_settings_draft",
+            json!({"draft_id":id}),
+        )
+        .await;
+        let receipt = call(&settings, "activate_mes_settings_draft", json!({
+            "draft_id":id,"idempotency_key":id,"candidate_fingerprint":preview["candidate_fingerprint"],
+            "reason":"核对生产中的设置版本"
+        })).await;
+        assert_eq!(receipt["active_version"], base + 1, "{receipt}");
+    };
+    activate("DAY", 1, "08:00", "16:00").await;
+    let connect = || {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", "SITE-A", "--production-settings-db"])
+            .arg(&settings_db)
+            .args(["--production-start", "2026-01-15T23:58:00Z"]);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let first = connect().await.unwrap();
+    let scenario = json!({"scenario_id":"cnc","version":13});
+    let old = call(&first, "open_scenario", scenario.clone()).await;
+    assert_eq!(old["settings_version"], 2, "{old}");
+    let run = &old["run_id"];
+    let command = |cursor, key| json!({"expected_cursor":cursor,"idempotency_key":key});
+    let scoped = |cursor, key, order, operation| {
+        let mut args = command(cursor, key);
+        args["work_order"] = json!(order);
+        args["operation"] = json!(operation);
+        args
+    };
+    let release = |order, cursor, key| json!({"work_order":order,"expected_cursor":cursor,"idempotency_key":key});
+    let dispatch = |order, operation, center, cursor, key| {
+        let mut args = scoped(cursor, key, order, operation);
+        args["work_center"] = json!(center);
+        args
+    };
+    let first_release = release("WO-1", 0, "release-original");
+    let frozen = business(&first, run, "release_work_order", first_release.clone()).await;
+    assert_eq!(frozen["snapshot"]["route_version"], "route-1");
+    let issue =
+        json!({"work_order":"WO-1","batch":"LOT-1","expected_cursor":2,"idempotency_key":"issue"});
+    for (name, args, cursor) in [
+        (
+            "dispatch_operation",
+            dispatch("WO-1", "machining", "MACH-01", 1, "first-machining"),
+            2,
+        ),
+        ("issue_material", issue, 3),
+        (
+            "start_operation",
+            scoped(3, "start", "WO-1", "machining"),
+            4,
+        ),
+    ] {
+        let response = business(&first, run, name, args).await;
+        assert_eq!(response["cursor"], cursor, "{name}: {response}");
+    }
+    assert_eq!(
+        business(
+            &first,
+            run,
+            "revise_route",
+            json!({
+                "route_version":"route-2","work_centers":["MACH-01","ASM-02","QA-01"],
+                "expected_cursor":4,"idempotency_key":"engineering-change"
+            })
+        )
+        .await["cursor"],
+        5
+    );
+    let later = business(
+        &first,
+        run,
+        "release_work_order",
+        release("WO-2", 5, "release-updated"),
+    )
+    .await;
+    assert_eq!(later["snapshot"]["route_version"], "route-2");
+    assert_eq!(later["snapshot"]["work_centers"][1], "ASM-02");
+    activate("EVENING", 2, "18:00", "23:00").await;
+    let changed = call(&first, "open_scenario", scenario.clone()).await;
+    assert_eq!(changed["settings_version"], 3);
+    let changed_run = &changed["run_id"];
+    assert_eq!(
+        business(
+            &first,
+            changed_run,
+            "release_work_order",
+            release("WO-1", 0, "new-run")
+        )
+        .await["cursor"],
+        1
+    );
+    let pending = dispatch("WO-1", "machining", "MACH-01", 1, "dispatch-new");
+    let off_shift = business(&first, changed_run, "dispatch_operation", pending.clone()).await;
+    assert_eq!(off_shift["code"], "WORK_CENTER_OFF_SHIFT");
+    assert_eq!(off_shift["settings_version"], 3);
+    assert_eq!(off_shift["local_time"], "2026-01-15T15:58:00-08:00");
+    first.cancel().await.unwrap();
+
+    let resumed = connect().await.unwrap();
+    let original = async |name, args| business(&resumed, run, name, args).await;
+    assert_eq!(
+        original("get_work_order", json!({"work_order":"WO-1"})).await["snapshot"],
+        frozen["snapshot"]
+    );
+    assert_eq!(
+        original("get_work_order", json!({"work_order":"WO-2"})).await["snapshot"],
+        later["snapshot"]
+    );
+    assert_eq!(original("release_work_order", first_release).await, frozen);
+    let handoff = original("list_shift_handoff", json!({"work_center":"MACH-01"})).await;
+    assert_eq!(handoff["settings_version"], 2);
+    assert_eq!(handoff["shift"]["shift_id"], "DAY-MACH-01");
+    assert_eq!(handoff["operations"][0]["status"], "running");
+    let mut report = scoped(6, "finish", "WO-1", "machining");
+    report["quantity"] = json!(10);
+    assert_eq!(original("report_operation", report).await["remaining"], 0);
+    let wrong = original(
+        "dispatch_operation",
+        dispatch("WO-1", "assembly", "ASM-02", 7, "assembly"),
+    )
+    .await;
+    assert_eq!(wrong["code"], "WORK_CENTER_MISMATCH", "{wrong}");
+    assert_eq!(wrong["required_work_center"], "ASM-01");
+    assert_eq!(
+        original(
+            "dispatch_operation",
+            dispatch("WO-1", "assembly", "ASM-01", 7, "assembly")
+        )
+        .await["cursor"],
+        8
+    );
+    assert_eq!(
+        original(
+            "get_operation",
+            json!({"work_order":"WO-1","operation":"assembly"})
+        )
+        .await["operation"]["work_center"],
+        "ASM-01"
+    );
+
+    let rollback = call(
+        &settings,
+        "restore_mes_settings_version",
+        json!({
+            "expected_version":3,"version":2,"idempotency_key":"restore","reason":"恢复白班"
+        }),
+    )
+    .await;
+    assert_eq!(rollback["active_version"], 4, "{rollback}");
+    let mut after_restore = pending.clone();
+    after_restore["idempotency_key"] = json!("dispatch-after-restore");
+    let changed_state = call(&resumed, "get_run", json!({"run_id":changed_run})).await;
+    assert_eq!(changed_state["settings_version"], 3);
+    assert_eq!(
+        business(&resumed, changed_run, "dispatch_operation", after_restore).await,
+        off_shift
+    );
+    assert_eq!(
+        call(&resumed, "get_run", json!({"run_id":changed_run})).await,
+        changed_state
+    );
+    assert_eq!(
+        call(&resumed, "get_run", json!({"run_id":run})).await["settings_version"],
+        2
+    );
+    let restored = call(&resumed, "open_scenario", scenario).await;
+    assert_eq!(restored["settings_version"], 4);
+    let restored_run = &restored["run_id"];
+    assert_eq!(
+        business(
+            &resumed,
+            restored_run,
+            "release_work_order",
+            release("WO-1", 0, "restored-run")
+        )
+        .await["cursor"],
+        1
+    );
+    assert_eq!(
+        business(&resumed, restored_run, "dispatch_operation", pending).await["cursor"],
+        2
+    );
+}
