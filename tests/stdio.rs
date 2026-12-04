@@ -11836,3 +11836,213 @@ async fn p21_02_shift_handoff_projects_open_work_without_writes() {
     assert_eq!(next_day["operations"].as_array().unwrap().len(), 1);
     assert_eq!(next_day["operations"][0]["work_order"], "WO-2");
 }
+
+#[tokio::test]
+async fn p22_01_cnc_reports_and_rolling_orders_survive_multiple_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(call(&settings, "create_mes_settings_draft", json!({
+        "draft_id":"MULTIDAY","base_version":1,"idempotency_key":"draft",
+        "work_centers":[{"work_center":"MACH-01","active":true}],
+        "shifts":[
+            {"shift_id":"NIGHT","work_center":"MACH-01","start_local":"22:00","end_local":"06:00"},
+            {"shift_id":"DAY","work_center":"MACH-01","start_local":"08:00","end_local":"16:00"}
+        ]
+    })).await["ok"], true);
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"MULTIDAY"}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &settings,
+            "activate_mes_settings_draft",
+            json!({
+                "draft_id":"MULTIDAY","idempotency_key":"activate",
+                "candidate_fingerprint":preview["candidate_fingerprint"],"reason":"验证跨日连续运行"
+            })
+        )
+        .await["active_version"],
+        2
+    );
+    let connect = || {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--control-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", "SITE-A", "--production-settings-db"])
+            .arg(&settings_db)
+            .args(["--production-start", "2026-01-16T07:58:00Z"]);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let first = connect().await.unwrap();
+    let opened = call(
+        &first,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":13,"seed":0}),
+    )
+    .await;
+    assert_eq!(opened["settings_version"], 2, "{opened}");
+    let run = &opened["run_id"];
+    let advance = async |client: &RunningService<RoleClient, ()>, max_minutes| {
+        call(
+            client,
+            "advance_run",
+            json!({"run_id":run,"max_minutes":max_minutes,"max_events":100}),
+        )
+        .await
+    };
+    let handoff = async |client: &RunningService<RoleClient, ()>| {
+        business(
+            client,
+            run,
+            "list_shift_handoff",
+            json!({"work_center":"MACH-01"}),
+        )
+        .await
+    };
+    let work = |cursor, key| {
+        json!({
+            "work_order":"WO-1","operation":"machining","expected_cursor":cursor,"idempotency_key":key
+        })
+    };
+    let report = |quantity, key| {
+        json!({
+            "work_order":"WO-1","operation":"machining","idempotency_key":key,"quantity":quantity
+        })
+    };
+    for (name, args, cursor) in [
+        (
+            "release_work_order",
+            json!({"work_order":"WO-1","expected_cursor":0,"idempotency_key":"release"}),
+            1,
+        ),
+        (
+            "dispatch_operation",
+            json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01","expected_cursor":1,"idempotency_key":"dispatch"}),
+            2,
+        ),
+        (
+            "issue_material",
+            json!({"work_order":"WO-1","batch":"LOT-1","idempotency_key":"issue"}),
+            3,
+        ),
+        ("start_operation", work(3, "start"), 4),
+    ] {
+        let response = business(&first, run, name, args).await;
+        assert_eq!(response["cursor"], cursor, "{name}: {response}");
+    }
+    let stock = async |client: &RunningService<RoleClient, ()>| {
+        business(client, run, "mes_status", json!({"work_order":"WO-1"})).await
+    };
+    let initial_report = business(&first, run, "report_operation", report(4, "partial")).await;
+    assert_eq!(initial_report["cursor"], 5, "{initial_report}");
+    assert_eq!(initial_report["remaining"], 6);
+    assert_eq!(stock(&first).await["on_hand"], 6);
+    let mut pause = work(5, "pause");
+    pause["reason"] = json!("夜班交接");
+    assert_eq!(
+        business(&first, run, "pause_operation", pause).await["cursor"],
+        6
+    );
+    let before = handoff(&first).await;
+    assert_eq!(before["shift"]["local_time"], "2026-01-15T23:58:00-08:00");
+    assert_eq!(before["shift"]["shift_id"], "NIGHT");
+    assert_eq!(before["operations"][0]["status"], "paused");
+    assert_eq!(advance(&first, 2).await["clock"], 2);
+    first.cancel().await.unwrap();
+
+    let second = connect().await.unwrap();
+    let midnight = handoff(&second).await;
+    assert_eq!(midnight["shift"]["local_time"], "2026-01-16T00:00:00-08:00");
+    assert_eq!(midnight["shift"]["shift_id"], "NIGHT");
+    assert_eq!(midnight["operations"], before["operations"]);
+    assert_eq!(
+        business(&second, run, "report_operation", report(4, "partial")).await,
+        initial_report
+    );
+    assert_eq!(stock(&second).await["on_hand"], 6);
+    let rolling = json!({"work_order":"WO-ROLL","template_work_order":"WO-2",
+        "source_demand":"DAY-2-DEMAND","expected_cursor":6,"idempotency_key":"roll"});
+    let created = business(&second, run, "create_work_order", rolling.clone()).await;
+    assert_eq!(created["cursor"], 7, "{created}");
+    assert_eq!(advance(&second, 360).await["clock"], 362);
+    assert_eq!(
+        handoff(&second).await["shift"].get("shift_id"),
+        Some(&Value::Null)
+    );
+    assert_eq!(advance(&second, 120).await["clock"], 482);
+    assert_eq!(handoff(&second).await["shift"]["shift_id"], "DAY");
+    assert_eq!(advance(&second, 1440).await["clock"], 1922);
+    second.cancel().await.unwrap();
+
+    let third = connect().await.unwrap();
+    let read = handoff(&third).await;
+    assert_eq!(read["shift"]["local_time"], "2026-01-17T08:00:00-08:00");
+    assert_eq!(read["shift"]["shift_id"], "DAY");
+    assert_eq!(read["operations"], before["operations"]);
+    let state = call(&third, "get_run", json!({"run_id":run})).await;
+    assert_eq!(state["clock"], 1922);
+    assert_eq!(state["cursor"], 7);
+    let invoke = async |name, args| business(&third, run, name, args).await;
+    let detail = invoke("get_work_order", json!({"work_order":"WO-ROLL"})).await;
+    assert_eq!(detail["source_demand"], "DAY-2-DEMAND");
+    assert_eq!(detail["status"], "planned");
+    assert_eq!(invoke("create_work_order", rolling).await, created);
+    let resource =
+        async || invoke("get_resource_capability", json!({"work_center":"MACH-01"})).await;
+    assert_eq!(resource().await["resource"]["occupied_by"], "WO-1");
+    assert_eq!(
+        invoke("resume_operation", work(6, "resume")).await["code"],
+        "VERSION_CONFLICT"
+    );
+    assert_eq!(
+        invoke("resume_operation", work(7, "resume")).await["cursor"],
+        8
+    );
+    let excessive = invoke("report_operation", report(7, "finish")).await;
+    assert_eq!(excessive["code"], "REPORT_EXCEEDS_REMAINING");
+    assert_eq!(excessive["remaining"], 6);
+    assert_eq!(stock(&third).await["on_hand"], 6);
+    let final_report = invoke("report_operation", report(6, "finish")).await;
+    assert_eq!(final_report["reported_quantity"], 10, "{final_report}");
+    assert_eq!(final_report["remaining"], 0);
+    assert_eq!(final_report["cursor"], 9);
+    let ledger = stock(&third).await;
+    assert_eq!(ledger["on_hand"], 0);
+    let debits: Vec<_> = ledger["ledger"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "consumption")
+        .map(|entry| entry["delta"].as_i64().unwrap())
+        .collect();
+    assert_eq!(debits, [-4, -6]);
+    assert_eq!(
+        resource().await["resource"].get("occupied_by"),
+        Some(&Value::Null)
+    );
+    assert_eq!(
+        call(&third, "inspect_run", json!({"run_id":run})).await["replay_verified"],
+        true
+    );
+}
