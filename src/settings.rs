@@ -152,7 +152,7 @@ impl ServerHandler for Settings {
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tool = Tool::new(
             GET_SETTINGS,
-            "查询当前站点的设置版本、组织、工厂、车间、工作中心与班次",
+            "查询当前站点的设置版本、组织结构、工作中心、班次及默认物料单位",
             json!({"type":"object","additionalProperties":false})
                 .as_object()
                 .unwrap()
@@ -161,8 +161,12 @@ impl ServerHandler for Settings {
         tool.annotations = Some(ToolAnnotations::new().read_only(true));
         let mut tools = vec![tool];
         for (name, description, read_only) in [
-            (CREATE, "登记工作中心、班次与车间归属的设置草稿", false),
-            (VALIDATE, "校验工作中心与班次草稿", true),
+            (
+                CREATE,
+                "登记工作中心、班次、车间归属与默认物料单位的设置草稿",
+                false,
+            ),
+            (VALIDATE, "校验站点设置草稿及其引用", true),
             (PREVIEW, "预览候选设置及生效范围", true),
             (ACTIVATE, "启用已预览的站点设置", false),
             (RESTORE, "以历史设置创建并启用恢复版本", false),

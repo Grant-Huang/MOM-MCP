@@ -10,12 +10,14 @@
 <h2 id="structure-title">组织与工厂结构</h2>
 <p id="organization"></p>
 <p id="plant"></p>
+<dl><dt>默认物料单位</dt><dd id="default-item-unit"></dd></dl>
 <ul id="workshops" aria-label="工厂车间"></ul>
 </section>
 <section data-drafts-disabled>
 <h2>草稿与影响预览</h2>
 <label>草稿参数 <textarea id="draft" rows="10" cols="65" aria-describedby="workshop-help"></textarea></label>
 <p id="workshop-help">在 <code>workshop_assignments</code> 中用工作中心编号对应本站点车间编号。填 <code>null</code> 可取消归属。</p>
+<p>可用 <code>default_item_unit</code> 设置默认物料单位。省略会沿用当前版本，填 <code>null</code> 可清除。</p>
 <button id="create">保存草稿</button>
 <button id="validate">校验草稿</button>
 <button id="preview">预览影响</button>
