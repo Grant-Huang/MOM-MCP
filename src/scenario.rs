@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     catalog::{self, Action},
+    production_settings::{self, RunSettings, Source},
     simulation::{self, Command, Simulation},
 };
 
@@ -64,6 +65,7 @@ const fn model_version() -> u32 {
 #[derive(Clone)]
 pub struct Scenarios {
     db: PathBuf,
+    production: Option<Source>,
 }
 
 pub struct Rejection {
@@ -657,8 +659,8 @@ fn read_work_order(
 }
 
 impl Scenarios {
-    pub fn new(db: PathBuf) -> anyhow::Result<Self> {
-        let store = Self { db };
+    pub fn new(db: PathBuf, production: Option<Source>) -> anyhow::Result<Self> {
+        let store = Self { db, production };
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -670,6 +672,10 @@ impl Scenarios {
              CREATE TABLE IF NOT EXISTS scenario_runs (
                  id TEXT PRIMARY KEY, scenario TEXT NOT NULL, version INTEGER NOT NULL,
                  seed TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0, cursor INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS scenario_run_settings (
+                 run TEXT PRIMARY KEY REFERENCES scenario_runs(id),
+                 snapshot TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS scenario_holds (
                  run TEXT NOT NULL, batch TEXT NOT NULL, reason TEXT NOT NULL,
@@ -1078,13 +1084,38 @@ impl Scenarios {
             {
                 return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
             }
-            let id: String = conn.query_row(
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let snapshot = match self.production.as_ref().map(Source::snapshot).transpose() {
+                Ok(snapshot) => snapshot,
+                Err(_) => {
+                    return Ok(Err(reject(
+                        "PRODUCTION_SETTINGS_UNAVAILABLE",
+                        "scenario_id",
+                    )));
+                }
+            };
+            let id: String = tx.query_row(
                 "INSERT INTO scenario_runs (id,scenario,version,seed)
                  VALUES (lower(hex(randomblob(16))),?1,?2,?3) RETURNING id",
                 params![scenario, version, seed],
                 |row| row.get(0),
             )?;
-            return Ok(Ok(run_view(&id, scenario, version, false, 0, None)));
+            if let Some(snapshot) = &snapshot {
+                tx.execute(
+                    "INSERT INTO scenario_run_settings (run,snapshot) VALUES (?1,?2)",
+                    params![id, serde_json::to_string(snapshot)?],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(Ok(run_view(
+                &id,
+                scenario,
+                version,
+                false,
+                0,
+                None,
+                snapshot.as_ref(),
+            )));
         }
 
         let run = args["run_id"].as_str().unwrap();
@@ -1107,6 +1138,20 @@ impl Scenarios {
         let Some((scenario, version, seed, closed, cursor)) = record else {
             return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
         };
+        let snapshot: Option<RunSettings> = tx
+            .query_row(
+                "SELECT snapshot FROM scenario_run_settings WHERE run=?1",
+                [run],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|snapshot| serde_json::from_str(&snapshot))
+            .transpose()?;
+        if let Some(snapshot) = &snapshot
+            && self.production.as_ref().map(|source| source.site.id()) != Some(snapshot.site())
+        {
+            return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
+        }
         let serialized: Option<String> = tx
             .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
                 row.get(0)
@@ -1116,6 +1161,7 @@ impl Scenarios {
             .as_deref()
             .map(serde_json::from_str)
             .transpose()?;
+        let clock = stored.as_ref().map_or(0, |state| state.timeline.clock);
         if name == "get_run" {
             return Ok(Ok(run_view(
                 run,
@@ -1124,6 +1170,7 @@ impl Scenarios {
                 closed,
                 cursor,
                 stored.as_ref(),
+                snapshot.as_ref(),
             )));
         }
         if name == "close_run" {
@@ -1136,6 +1183,7 @@ impl Scenarios {
                 true,
                 cursor,
                 stored.as_ref(),
+                snapshot.as_ref(),
             )));
         }
         if name == "read_events" {
@@ -1210,6 +1258,7 @@ impl Scenarios {
                     event_budget: args.get("max_events").and_then(Value::as_u64).unwrap_or(1)
                         as usize,
                     minutes: args.get("max_minutes").and_then(Value::as_u64),
+                    advance_idle: snapshot.is_some(),
                 }
             } else {
                 Command::Intervene {
@@ -1337,7 +1386,19 @@ impl Scenarios {
             spec = crate::smt::placement_spec(spec, setup.spliced_placement);
         }
         if name == "describe_tool" {
-            return Ok(Ok(json!({"ok":true,"tool":spec})));
+            let mut tool = serde_json::to_value(spec)?;
+            if snapshot.is_some() && production_settings::dispatch_field(action).is_some() {
+                let errors = tool["errors"]
+                    .as_array_mut()
+                    .expect("serialized tool errors");
+                for code in production_settings::DISPATCH_ERRORS {
+                    let code = json!(code);
+                    if !errors.contains(&code) {
+                        errors.push(code);
+                    }
+                }
+            }
+            return Ok(Ok(json!({"ok":true,"tool":tool})));
         }
         let parameters = args["arguments"].as_object().unwrap();
         if let Err(error) = catalog::validate(&spec.input, parameters) {
@@ -2028,6 +2089,12 @@ impl Scenarios {
                 model.as_ref(),
             )?;
             if changed {
+                if let Some(snapshot) = &snapshot
+                    && let Some(rejection) =
+                        snapshot.dispatch_rejection(action, parameters, clock)?
+                {
+                    return Ok(Ok(rejection));
+                }
                 if action == Action::ReleaseWorkOrder
                     && let Some(snapshot) = &definition_snapshot
                 {
@@ -2125,6 +2192,12 @@ impl Scenarios {
                 parameters,
                 cursor,
             )?;
+            if changed
+                && let Some(snapshot) = &snapshot
+                && let Some(rejection) = snapshot.dispatch_rejection(action, parameters, clock)?
+            {
+                return Ok(Ok(rejection));
+            }
             if action == Action::MesStatus
                 && definition
                     .capabilities
@@ -2322,6 +2395,12 @@ fn run_view(
     closed: bool,
     cursor: i64,
     state: Option<&Simulation>,
+    snapshot: Option<&RunSettings>,
 ) -> Value {
-    json!({"ok":true,"run_id":run,"scenario_id":scenario,"version":version,"closed":closed,"clock":state.map_or(0, |state| state.timeline.clock),"event_cursor":state.map_or(0, |state| state.timeline.events.len()),"cursor":cursor})
+    let mut view = json!({"ok":true,"run_id":run,"scenario_id":scenario,"version":version,"closed":closed,"clock":state.map_or(0, |state| state.timeline.clock),"event_cursor":state.map_or(0, |state| state.timeline.events.len()),"cursor":cursor});
+    if let Some(snapshot) = snapshot {
+        view["site_id"] = json!(snapshot.site());
+        view["settings_version"] = json!(snapshot.version());
+    }
+    view
 }

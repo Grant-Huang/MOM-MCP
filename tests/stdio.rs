@@ -9785,3 +9785,344 @@ async fn p16_05_settings_activation_restore_and_audit() {
         );
     }
 }
+
+#[tokio::test]
+async fn p16_07_production_runs_use_pinned_site_shifts() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut command = Command::new(acceptance_binary());
+    command
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+            .await
+            .unwrap();
+    let connect = |site: &str, source: &Path, start: &str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--control-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", site, "--production-settings-db"])
+            .arg(source)
+            .args(["--production-start", start]);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let start = "2026-03-08T07:59:00Z";
+    let production = connect("SITE-A", &settings_db, start).await.unwrap();
+    assert_eq!(
+        call(
+            &production,
+            "open_scenario",
+            json!({"scenario_id":"cnc","version":11,"site_id":"SITE-B"})
+        )
+        .await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let old = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":11}),
+    )
+    .await;
+    assert_eq!(old["settings_version"], 1);
+    let candidate = json!({"draft_id":"NIGHT","base_version":1,"idempotency_key":"draft",
+        "work_centers":[{"work_center":"MACH-01","active":true},{"work_center":"CELL-A","active":true},
+            {"work_center":"CELL-B","active":false}],
+        "shifts":[{"shift_id":"MACH-NIGHT","work_center":"MACH-01","start_local":"22:00","end_local":"06:00"},
+            {"shift_id":"CELL-NIGHT","work_center":"CELL-A","start_local":"22:00","end_local":"06:00"}]});
+    assert_eq!(
+        call(&settings, "create_mes_settings_draft", candidate).await["ok"],
+        true
+    );
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"NIGHT"}),
+    )
+    .await;
+    assert_eq!(call(&settings,"activate_mes_settings_draft",json!({"draft_id":"NIGHT",
+        "idempotency_key":"activate","reason":"夜班","candidate_fingerprint":preview["candidate_fingerprint"]})).await["active_version"],2);
+
+    let cnc = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":11}),
+    )
+    .await;
+    let assembly = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"assembly","version":2}),
+    )
+    .await;
+    for opened in [&cnc, &assembly] {
+        assert_eq!(opened["settings_version"], 2);
+        assert_eq!(opened["site_id"], "SITE-A");
+    }
+    for (run, tool) in [
+        (&cnc["run_id"], "dispatch_operation"),
+        (&assembly["run_id"], "assembly_dispatch"),
+    ] {
+        let described = call(
+            &production,
+            "describe_tool",
+            json!({"run_id":run,"name":tool}),
+        )
+        .await;
+        let errors = described["tool"]["errors"].as_array().unwrap();
+        assert!(errors.contains(&json!("WORK_CENTER_OFF_SHIFT")));
+        assert!(errors.contains(&json!("WORK_CENTER_UNAVAILABLE")));
+    }
+    let release =
+        json!({"work_orders":["WO-1","WO-2"],"expected_cursor":0,"idempotency_key":"release"});
+    for opened in [&old, &cnc] {
+        assert_eq!(
+            business(
+                &production,
+                &opened["run_id"],
+                "release_work_orders",
+                release.clone()
+            )
+            .await["cursor"],
+            2
+        );
+    }
+    let dispatch = json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01",
+        "expected_cursor":2,"idempotency_key":"first"});
+    assert_eq!(
+        business(
+            &production,
+            &old["run_id"],
+            "dispatch_operation",
+            dispatch.clone()
+        )
+        .await["code"],
+        "WORK_CENTER_OFF_SHIFT"
+    );
+    let receipt = business(
+        &production,
+        &cnc["run_id"],
+        "dispatch_operation",
+        dispatch.clone(),
+    )
+    .await;
+    assert_eq!(receipt["cursor"], 3, "{receipt}");
+    let reassign_case = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":12}),
+    )
+    .await;
+    let reassign_run = &reassign_case["run_id"];
+    assert_eq!(
+        business(
+            &production,
+            reassign_run,
+            "release_work_orders",
+            release.clone()
+        )
+        .await["cursor"],
+        2
+    );
+    assert_eq!(
+        business(
+            &production,
+            reassign_run,
+            "dispatch_operation",
+            dispatch.clone()
+        )
+        .await["cursor"],
+        3
+    );
+    let reassigned = business(&production, reassign_run, "reassign_operation", json!({"work_order":"WO-1",
+        "operation":"machining","work_center":"MACH-02","expected_cursor":3,"idempotency_key":"reassign"})).await;
+    assert_eq!(reassigned["code"], "WORK_CENTER_UNAVAILABLE");
+
+    let restored = call(
+        &settings,
+        "restore_mes_settings_version",
+        json!({
+            "version":1,"expected_version":2,"idempotency_key":"restore","reason":"恢复日班"
+        }),
+    )
+    .await;
+    assert_eq!(restored["active_version"], 3);
+    production.cancel().await.unwrap();
+    let uri = format!("file:{}", settings_db.display());
+    let production = connect("SITE-A", Path::new(&uri), start).await.unwrap();
+    let after = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":11}),
+    )
+    .await;
+    assert_eq!(after["settings_version"], 3);
+    assert_eq!(
+        business(
+            &production,
+            &after["run_id"],
+            "release_work_orders",
+            release
+        )
+        .await["cursor"],
+        2
+    );
+    assert_eq!(
+        business(
+            &production,
+            &after["run_id"],
+            "dispatch_operation",
+            dispatch.clone()
+        )
+        .await["code"],
+        "WORK_CENTER_OFF_SHIFT"
+    );
+    for (run, minutes, clock) in [(&cnc["run_id"], 301, 301), (&assembly["run_id"], 300, 300)] {
+        assert_eq!(
+            call(
+                &production,
+                "advance_run",
+                json!({"run_id":run,"max_minutes":minutes,"max_events":100})
+            )
+            .await["clock"],
+            clock
+        );
+        assert_eq!(
+            call(&production, "get_run", json!({"run_id":run})).await["settings_version"],
+            2
+        );
+        assert_eq!(
+            call(&production, "inspect_run", json!({"run_id":run})).await["replay_verified"],
+            true
+        );
+    }
+    assert_eq!(
+        business(
+            &production,
+            &cnc["run_id"],
+            "dispatch_operation",
+            dispatch.clone()
+        )
+        .await,
+        receipt
+    );
+    assert_eq!(
+        business(
+            &production,
+            &cnc["run_id"],
+            "dispatch_operation",
+            json!({"work_order":"WO-2","operation":"machining",
+        "work_center":"MACH-01","expected_cursor":3,"idempotency_key":"second"})
+        )
+        .await["code"],
+        "WORK_CENTER_OFF_SHIFT"
+    );
+    assert_eq!(
+        call(&production, "get_run", json!({"run_id":cnc["run_id"]})).await["cursor"],
+        3
+    );
+    assert_eq!(
+        business(
+            &production,
+            &assembly["run_id"],
+            "assembly_dispatch",
+            json!({"work_order":"WO-L","cell":"CELL-B",
+        "idempotency_key":"disabled"})
+        )
+        .await["code"],
+        "WORK_CENTER_UNAVAILABLE"
+    );
+    assert_eq!(
+        business(
+            &production,
+            &assembly["run_id"],
+            "assembly_dispatch",
+            json!({"work_order":"WO-E","cell":"CELL-A",
+        "idempotency_key":"provide"})
+        )
+        .await["ok"],
+        true
+    );
+    let cached_run = connect(
+        "SITE-A",
+        &dir.path().join("missing.sqlite3"),
+        "2026-03-08T20:00:00Z",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call(
+            &cached_run,
+            "open_scenario",
+            json!({"scenario_id":"cnc","version":11})
+        )
+        .await["code"],
+        "PRODUCTION_SETTINGS_UNAVAILABLE"
+    );
+    assert_eq!(
+        call(&cached_run, "get_run", json!({"run_id":cnc["run_id"]})).await["settings_version"],
+        2
+    );
+    assert_eq!(
+        call(
+            &cached_run,
+            "advance_run",
+            json!({"run_id":after["run_id"],"max_minutes":421,"max_events":100})
+        )
+        .await["clock"],
+        421
+    );
+    assert_eq!(
+        business(
+            &cached_run,
+            &after["run_id"],
+            "dispatch_operation",
+            dispatch
+        )
+        .await["cursor"],
+        3
+    );
+
+    let other = connect("SITE-B", &settings_db, start).await.unwrap();
+    assert_eq!(
+        call(&other, "get_run", json!({"run_id":cnc["run_id"]})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+    let (unbound, _child) = connect_mode(&runs_db, "0", true).await;
+    assert_eq!(
+        call(&unbound, "get_run", json!({"run_id":cnc["run_id"]})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+    assert_eq!(
+        call(
+            &production,
+            "search_tools",
+            json!({"run_id":cnc["run_id"],"query":"get_mes_settings"})
+        )
+        .await["tools"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &production,
+            "describe_tool",
+            json!({"run_id":cnc["run_id"],"name":"get_mes_settings"})
+        )
+        .await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(&production, "get_mes_settings", json!({})).await["code"],
+        "UNKNOWN_TOOL"
+    );
+}

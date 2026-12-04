@@ -1,0 +1,154 @@
+use std::{path::PathBuf, time::Duration};
+
+use chrono::{DateTime, TimeDelta, Timelike, Utc};
+use chrono_tz::Tz;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    catalog::Action,
+    settings::Site,
+    settings_drafts::{Center, Shift, minute},
+    settings_versions,
+};
+
+pub(crate) const DISPATCH_ERRORS: &[&str] = &["WORK_CENTER_UNAVAILABLE", "WORK_CENTER_OFF_SHIFT"];
+
+pub(crate) fn dispatch_field(action: Action) -> Option<&'static str> {
+    match action {
+        Action::DispatchOperation | Action::ReassignOperation => Some("work_center"),
+        Action::AssemblyDispatch => Some("cell"),
+        _ => None,
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ProductionArgs {
+    /// Bind new scenario runs to this manufacturing site.
+    #[arg(long, requires = "production_settings_db")]
+    production_site: Option<Site>,
+    /// Read published settings from this SQLite database.
+    #[arg(long, requires = "production_site")]
+    production_settings_db: Option<PathBuf>,
+    /// Set the trusted UTC starting instant for simulated shifts (RFC 3339).
+    #[arg(long, requires = "production_site")]
+    production_start: Option<DateTime<Utc>>,
+}
+
+impl ProductionArgs {
+    pub(crate) fn source(self) -> Option<Source> {
+        let (site, db) = self.production_site.zip(self.production_settings_db)?;
+        Some(Source {
+            site,
+            db,
+            start: self.production_start.unwrap_or_else(|| {
+                "2026-01-15T16:00:00Z"
+                    .parse()
+                    .expect("valid default production start")
+            }),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub(crate) site: Site,
+    pub(crate) db: PathBuf,
+    pub(crate) start: DateTime<Utc>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Calendar {
+    site_id: String,
+    active_version: u64,
+    timezone: Tz,
+    work_centers: Vec<Center>,
+    shifts: Vec<Shift>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RunSettings {
+    calendar: Calendar,
+    start_seconds: i64,
+}
+
+impl Source {
+    pub(crate) fn snapshot(&self) -> anyhow::Result<RunSettings> {
+        let db = Connection::open_with_flags(
+            &self.db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        let active = settings_versions::active(&db, self.site.id(), &self.site.initial())?;
+        let calendar: Calendar = serde_json::from_value(active)?;
+        anyhow::ensure!(calendar.site_id == self.site.id(), "invalid settings site");
+        Ok(RunSettings {
+            calendar,
+            start_seconds: self.start.timestamp(),
+        })
+    }
+}
+
+impl RunSettings {
+    pub(crate) fn site(&self) -> &str {
+        &self.calendar.site_id
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.calendar.active_version
+    }
+
+    pub(crate) fn dispatch_rejection(
+        &self,
+        action: Action,
+        args: &Map<String, Value>,
+        clock: u64,
+    ) -> anyhow::Result<Option<Value>> {
+        let Some(field) = dispatch_field(action) else {
+            return Ok(None);
+        };
+        let Some(center) = args.get(field).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        if !self
+            .calendar
+            .work_centers
+            .iter()
+            .any(|configured| configured.work_center == center && configured.active)
+        {
+            return Ok(Some(
+                json!({"ok":false,"code":"WORK_CENTER_UNAVAILABLE","field":field,
+                "work_center":center,"settings_version":self.version()}),
+            ));
+        }
+        let local = DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
+            .zip(i64::try_from(clock).ok().and_then(TimeDelta::try_minutes))
+            .and_then(|(start, elapsed)| start.checked_add_signed(elapsed))
+            .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?
+            .with_timezone(&self.calendar.timezone);
+        let time = (local.hour() * 60 + local.minute()) as u16;
+        for shift in self
+            .calendar
+            .shifts
+            .iter()
+            .filter(|shift| shift.work_center == center)
+        {
+            let (start, end) = minute(&shift.start_local)
+                .zip(minute(&shift.end_local))
+                .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
+            let on_shift = if start <= end {
+                (start..end).contains(&time)
+            } else {
+                time >= start || time < end
+            };
+            if on_shift {
+                return Ok(None);
+            }
+        }
+        Ok(Some(
+            json!({"ok":false,"code":"WORK_CENTER_OFF_SHIFT","field":field,
+            "work_center":center,"settings_version":self.version(),"local_time":local.to_rfc3339()}),
+        ))
+    }
+}

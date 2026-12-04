@@ -11,6 +11,7 @@ mod mes;
 mod operation_reversals;
 mod operations;
 mod probe;
+mod production_settings;
 mod quality;
 mod receipt_reversals;
 mod reconciliation;
@@ -49,6 +50,8 @@ enum Mode {
         scenario_tools: bool,
         #[arg(long, requires = "scenario_tools")]
         control_tools: bool,
+        #[command(flatten)]
+        production: production_settings::ProductionArgs,
     },
     /// Serve the settings endpoint for a host-selected site.
     SettingsStdio {
@@ -92,6 +95,8 @@ enum Mode {
         settings_activation_actor: Option<String>,
         #[arg(long, requires = "settings_db")]
         settings_audit: bool,
+        #[command(flatten)]
+        production: production_settings::ProductionArgs,
     },
 }
 
@@ -103,12 +108,24 @@ async fn main() -> anyhow::Result<()> {
             response_delay_ms,
             scenario_tools,
             control_tools,
+            production,
         } => {
-            probe::Probe::new(db, response_delay_ms, scenario_tools, control_tools)?
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+            let production = production.source();
+            anyhow::ensure!(
+                scenario_tools || production.is_none(),
+                "production settings require scenario tools"
+            );
+            probe::Probe::new(
+                db,
+                response_delay_ms,
+                scenario_tools,
+                control_tools,
+                production,
+            )?
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
         }
         Mode::SettingsStdio {
             site,
@@ -129,7 +146,9 @@ async fn main() -> anyhow::Result<()> {
             .waiting()
             .await?;
         }
-        Mode::RegisterScenario { db, file } => scenario::Scenarios::new(db)?.register(&file)?,
+        Mode::RegisterScenario { db, file } => {
+            scenario::Scenarios::new(db, None)?.register(&file)?
+        }
         Mode::Web {
             db,
             port,
@@ -139,6 +158,7 @@ async fn main() -> anyhow::Result<()> {
             settings_db,
             settings_activation_actor,
             settings_audit,
+            production,
         } => {
             let settings = settings_site
                 .map(|site| {
@@ -151,7 +171,7 @@ async fn main() -> anyhow::Result<()> {
                     )
                 })
                 .transpose()?;
-            web::serve(db, port, control_tools, settings).await?;
+            web::serve(db, port, control_tools, settings, production.source()).await?;
         }
     }
     Ok(())

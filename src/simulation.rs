@@ -44,6 +44,8 @@ pub enum Command {
     Advance {
         event_budget: usize,
         minutes: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        advance_idle: bool,
     },
     Intervene {
         action: String,
@@ -77,7 +79,21 @@ impl Simulation {
             Command::Advance {
                 event_budget,
                 minutes,
-            } => self.timeline.advance(*event_budget, *minutes, rules, model),
+                advance_idle,
+            } => {
+                let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
+                let stop = self.timeline.advance(*event_budget, *minutes, rules, model);
+                if *advance_idle
+                    && stop == "queue_empty"
+                    && let Some(horizon) = horizon
+                    && self.timeline.clock < horizon
+                {
+                    self.timeline.clock = horizon;
+                    "time_budget"
+                } else {
+                    stop
+                }
+            }
             Command::Intervene { action } => {
                 self.timeline.apply(
                     model
