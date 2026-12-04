@@ -272,3 +272,84 @@ test("P22-UI Read the night shift on both sides of local midnight", async ({ pag
     expect(JSON.parse(await status.textContent())).toMatchObject({ run_id, cursor: 1 });
   });
 });
+
+test("P22-02 Rejoin a multi-day run from a fresh browser session", async ({ page, browser }) => {
+  await withProductionBrowser("2026-01-16T07:58:00Z", ["--control-tools"], async origin => {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    const status = page.getByRole("status");
+    await page.getByRole("button", { name: "加载场景" }).click();
+    await expect(status).toContainText('"scenarios"');
+    await page.getByLabel("已发布场景").selectOption("cnc@13");
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 1');
+    const run_id = await page.getByLabel("当前运行").inputValue();
+    const scenarios = async (name, args = {}) => {
+      const response = await page.request.post(origin + "/api/scenarios", { data: { name, arguments: { run_id, ...args } } });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    expect(await scenarios("call_tool", { name: "release_work_order", arguments: {
+      work_order: "WO-1", expected_cursor: 0, idempotency_key: "release",
+    } })).toMatchObject({ ok: true, cursor: 1 });
+    expect(await scenarios("advance_run", { max_minutes: 1442, max_events: 100 })).toMatchObject({ clock: 1442 });
+    const delivered = await scenarios("read_events");
+    expect(delivered.events.length).toBeGreaterThan(0);
+
+    const nextSession = await browser.newContext();
+    try {
+      const incoming = await nextSession.newPage();
+      await incoming.goto(page.url());
+      const incomingStatus = incoming.getByRole("status");
+      const input = incoming.getByLabel("运行编号", { exact: true });
+      const resume = incoming.getByRole("button", { name: "接续运行" });
+      const runs = incoming.getByLabel("当前运行");
+      const search = incoming.getByRole("button", { name: "搜索工具" });
+
+      await input.fill("0".repeat(32));
+      await resume.click();
+      await expect(incomingStatus).toContainText('"code": "RUN_NOT_FOUND"');
+      await expect(runs).toBeDisabled();
+      await input.fill(` ${run_id} `);
+      await input.press("Enter");
+      await expect(incomingStatus).toContainText('"clock": 1442');
+      expect(JSON.parse(await incomingStatus.textContent())).toMatchObject({ run_id, clock: 1442, cursor: 1, closed: false });
+      await expect(runs).toHaveValue(run_id);
+      await expect(runs.locator("option")).toHaveCount(1);
+
+      await incoming.getByLabel("搜索词").fill("交接");
+      await search.click();
+      await expect(incomingStatus).toContainText('"name": "list_shift_handoff"');
+      const tool = incoming.getByLabel("匹配工具");
+      await tool.selectOption("list_shift_handoff");
+      await incoming.getByLabel("JSON 参数").fill('{"work_center":"MACH-01"}');
+      await incoming.getByRole("button", { name: "调用工具" }).click();
+      await expect(incomingStatus).toContainText("2026-01-17T00:00:00-08:00");
+      expect(JSON.parse(await incomingStatus.textContent())).toMatchObject({
+        operations: [{ work_order: "WO-1", status: "ready" }],
+      });
+
+      await input.fill("0".repeat(32));
+      await resume.click();
+      await expect(incomingStatus).toContainText('"code": "RUN_NOT_FOUND"');
+      await expect(runs).toHaveValue(run_id);
+      await expect(tool).toHaveValue("list_shift_handoff");
+      await input.fill(run_id);
+      await resume.click();
+      await expect(incomingStatus).toContainText('"cursor": 1');
+      await expect(runs.locator("option")).toHaveCount(1);
+      await expect(tool.locator("option")).toHaveCount(0);
+
+      expect(await scenarios("close_run")).toMatchObject({ closed: true });
+      await incoming.getByRole("button", { name: "查看运行" }).click();
+      await expect(incomingStatus).toContainText('"closed": true');
+      await expect(search).toBeDisabled();
+      await expect(incoming.getByRole("button", { name: "关闭运行" })).toBeDisabled();
+      await incoming.getByRole("button", { name: "读取事件" }).click();
+      await expect(incomingStatus).toContainText('"clock": 1442');
+      expect(JSON.parse(await incomingStatus.textContent())).toEqual(delivered);
+    } finally {
+      await nextSession.close();
+    }
+  });
+});
