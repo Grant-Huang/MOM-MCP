@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="MOM-MCP 为 AgentNexus 提供离散制造场景、模拟业务动作与可复现的制造实绩。">
+  <meta name="description" content="MOM-MCP 为 AgentNexus 系列（含 AgentDeck）提供离散制造场景、模拟业务动作与可复现的制造实绩。">
   <title>MOM-MCP · 制造场景模拟</title>
   <style>
     :root {
@@ -62,7 +62,7 @@
   </header>
   <main id="main" class="wrap">
     <div class="hero">
-      <h1>为 AgentNexus 模拟离散制造现场</h1>
+      <h1>为 AgentNexus 系列模拟离散制造现场</h1>
       <p>在可重复运行的制造场景中，让 Agent 查找工具、理解工况、执行模拟动作，并通过工单、库存、质量和追溯数据检查结果。</p>
       <p>五行业基线支持 CNC、SMT、按单装配、钣金加工和线束制造。可在验收台运行正常流程与异常处置。</p>
       <a class="primary" href="#usage">查看 MCP 调用流程</a>
@@ -92,9 +92,9 @@
 
     <section id="usage">
       <h2>使用说明</h2>
-      <p>按 <a href="docs/RELEASE.md">基线部署说明</a> 启动服务，或下载 <a href="config/agentnexus.p1.toml">AgentNexus stdio 配置</a>。</p>
+      <p>按 <a href="docs/RELEASE.md">基线部署说明</a> 启动服务，或下载 <a href="config/agentnexus.p1.toml">AgentNexus 系列 stdio 配置</a>。</p>
       <ol>
-        <li>通过 stdio 将 MOM-MCP 注册为 AgentNexus 的 MCP 服务。</li>
+        <li>通过 stdio 将 MOM-MCP 注册为 AgentNexus 系列宿主的 MCP 服务。</li>
         <li>调用 <code>list_scenarios</code> 查看场景，再通过 <code>open_scenario</code> 传入场景标识和版本，记录返回的 <code>run_id</code>。</li>
         <li>按 <code>run_id</code> 调用 <code>search_tools</code> 搜索业务动作，并用 <code>describe_tool</code> 获取输入、前置条件和错误码。</li>
         <li>用 <code>call_tool</code> 查询或执行。写操作按契约提供幂等键，随后重新查询验证结果。</li>
@@ -120,6 +120,6 @@
       </ul>
     </section>
   </main>
-  <footer><div class="wrap">MOM-MCP · AgentNexus 制造业 mock MCP</div></footer>
+  <footer><div class="wrap">MOM-MCP · AgentNexus 系列制造业 mock MCP</div></footer>
 </body>
 </html>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a pinned adapter against a clean AgentNexus snapshot using its existing tests.
+# Check a pinned adapter against a clean AgentNexus-family host snapshot using its existing tests.
 set -euo pipefail
 
 if [[ $# -lt 3 || $# -gt 4 || ! ${1:-} =~ ^[0-9a-f]{40}$ || ! ${3:-} =~ ^[0-9a-f]{40}$ ]]; then

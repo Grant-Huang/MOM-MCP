@@ -1,4 +1,4 @@
-# Merge into the AgentNexus config and replace /path/to/MOM-MCP with an absolute path.
+# Merge into the AgentNexus-family host config (including AgentDeck) and replace /path/to/MOM-MCP with an absolute path.
 [[mcp.servers]]
 id = "mom_probe"
 transport = "stdio"

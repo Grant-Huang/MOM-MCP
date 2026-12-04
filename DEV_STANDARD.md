@@ -4,7 +4,7 @@
 
 ## 产品与架构约束
 
-- MOM-MCP 是供 AgentOne 调用的离散制造测试模拟服务。Rust 实现服务端及制造行为。首页介绍项目和使用方法，浏览器验收台承载测试流程。
+- MOM-MCP 是供 AgentNexus 系列 调用的离散制造测试模拟服务。Rust 实现服务端及制造行为。首页介绍项目和使用方法，浏览器验收台承载测试流程。
 - 公开 MCP 的发现、描述、输入、结构化结果和错误均使用制造业务语义。种子、模型细节、故障注入及评测证据留在受信控制面。覆盖公开发现和直接调用两种路径。
 - 调用端选择场景并提供允许的场景定义和模型参数。服务端提供共享 DES 时钟，按规则生成事件时间并支持重放。模型包装载具体工艺逻辑。
 - 行业、履约策略与车间工艺独立配置。公共业务工具的覆盖和粒度按业务意图、权限、事务边界和纠正路径裁决，并用五个既有场景及补充跨车间样例反证。 [特性](docs/FEATURES.md) · [架构](docs/DESIGN.md) · [分层设计](docs/MCP_LAYERING_REVIEW.md)
@@ -42,7 +42,7 @@ npm run acceptance -- P8B
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P8B --gate
 ~~~
 
-P8B 是现有命令示例。后续阶段先接入执行器、feature map 和验收文档，再用对应阶段运行。严格模式需要 AgentOne 检出和 DES 证据。T1 为结构追踪，T2 为实际执行，T3 为独立语义审查或业务签收。
+P8B 是现有命令示例。后续阶段先接入执行器、feature map 和验收文档，再用对应阶段运行。严格模式需要 AgentNexus 系列 检出和 DES 证据。T1 为结构追踪，T2 为实际执行，T3 为独立语义审查或业务签收。
 
 ## 七层围栏与检查节奏
 
@@ -68,7 +68,7 @@ P8B 是现有命令示例。后续阶段先接入执行器、feature map 和验�
 
 登记表分别记录采用状态和证据等级。使用 DECLARED、IMPLEMENTED、VERIFIED、ENFORCED，无法核实的范围登记 NOT_VERIFIED。Rulesets、Required Checks、Owner 审批和部署保护需平台证据。审计试点报告保留真实结果和未知项。
 
-规范变更说明理由、影响和生效范围。本规范采纳上传的 AgentOne《DEV_STANDARD.md》的六环、文档对齐和交接方法，以及《AGENT_GUARDRAILS_MASTER.md》《IMPLEMENTATION_PLAYBOOK.md》的围栏、风险分级与渐进实施方法。文件、编号、测试入口及权限边界采用 MOM-MCP 的现有结构。 [采用计划及附件出处](docs/governance/GUARDRAIL_ADOPTION_PLAN.md)
+规范变更说明理由、影响和生效范围。本规范采纳上传的 AgentNexus 系列《DEV_STANDARD.md》的六环、文档对齐和交接方法，以及《AGENT_GUARDRAILS_MASTER.md》《IMPLEMENTATION_PLAYBOOK.md》的围栏、风险分级与渐进实施方法。文件、编号、测试入口及权限边界采用 MOM-MCP 的现有结构。 [采用计划及附件出处](docs/governance/GUARDRAIL_ADOPTION_PLAN.md)
 
 ## PR 与派工的中文审查格式
 

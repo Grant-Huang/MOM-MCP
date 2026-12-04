@@ -3,7 +3,7 @@ set -euo pipefail
 
 project=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project"
-: "${MOM_AGENTNEXUS:?Set MOM_AGENTNEXUS to the read-only AgentNexus checkout}"
+: "${MOM_AGENTNEXUS:?Set MOM_AGENTNEXUS to the read-only AgentNexus-family host checkout}"
 candidate=$(git rev-parse --verify "${1:?Supply the candidate Git commit}^{commit}")
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

@@ -185,7 +185,7 @@ P9D-34 在一个 `cnc@45` run 内串联版本化主数据下达、首批领料�
 | 涂装跨车间及无关工单继续流转 | P9D-28/29。浏览器报告 `test-results/browser.json` | Rust 和 Playwright 覆盖 |
 | 按单装配复用库存、质量和谱系 | P9D-30/31。准出轨迹 `test-results/p9d-assembly-closure.json` | Rust 和 Playwright 覆盖 |
 | SMT 复用预留、发料、冻结、放行和追溯 | P9D-22/23、P9D-32/33。准出轨迹 `test-results/p9d-smt-lot-holds.json` | Rust 和 Playwright 覆盖 |
-| 五行业边界、契约差异及业务工具适用性 | [MCP 分层审查](../MCP_LAYERING_REVIEW.md)，P6-01 五行业目录、运行隔离，P6/P8C AgentOne 回归 | 已有目录和设计证据。钣金与线束仍按 P13/P14 深化 |
-| AgentOne 执行公共闭环并留下同一任务链轨迹 | P9D-34 经 AgentOne ToolRegistry 在新 run 重放，逐次对比业务响应及最终台账。轨迹 `test-results/p9d-agentnexus-cnc-closure.json` | 固定任务链集成覆盖。自主规划与长期异常决策按后续行业阶段验收 |
+| 五行业边界、契约差异及业务工具适用性 | [MCP 分层审查](../MCP_LAYERING_REVIEW.md)，P6-01 五行业目录、运行隔离，P6/P8C AgentNexus 系列 回归 | 已有目录和设计证据。钣金与线束仍按 P13/P14 深化 |
+| AgentNexus 系列 执行公共闭环并留下同一任务链轨迹 | P9D-34 经 AgentNexus 系列 ToolRegistry 在新 run 重放，逐次对比业务响应及最终台账。轨迹 `test-results/p9d-agentnexus-cnc-closure.json` | 固定任务链集成覆盖。自主规划与长期异常决策按后续行业阶段验收 |
 
-`npm run acceptance -- P9D --gate` 将三个场景的实际 MCP 请求及响应写入 `test-results/`，由验收工作流上传。轨迹保留运行标识、场景版本、输入、响应与拒绝结果，采用场景默认种子 1。CNC、按单装配和 SMT 分别使用 `cnc_wear@1`、`configure_to_order@1` 和 `smt_line@1`。验收报告关联本次运行对应的 Git 提交。工单最终对账在同一运行内比对冻结快照及库存、实绩和谱系。AgentOne 重放只重绑定运行 ID 和由本次下达预检返回的快照指纹，并逐次比较其余响应。录制只在验收客户端启用。
+`npm run acceptance -- P9D --gate` 将三个场景的实际 MCP 请求及响应写入 `test-results/`，由验收工作流上传。轨迹保留运行标识、场景版本、输入、响应与拒绝结果，采用场景默认种子 1。CNC、按单装配和 SMT 分别使用 `cnc_wear@1`、`configure_to_order@1` 和 `smt_line@1`。验收报告关联本次运行对应的 Git 提交。工单最终对账在同一运行内比对冻结快照及库存、实绩和谱系。AgentNexus 系列 重放只重绑定运行 ID 和由本次下达预检返回的快照指纹，并逐次比较其余响应。录制只在验收客户端启用。

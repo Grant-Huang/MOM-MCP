@@ -23,7 +23,7 @@ test("P6-04 keyboard navigation on desktop and mobile", async ({ page }) => {
     const deployment = await page.request.get("/docs/RELEASE.md");
     expect(deployment.ok()).toBe(true);
     expect(await deployment.text()).toContain("cargo build --release --locked");
-    await page.getByRole("link", { name: "AgentNexus stdio 配置" }).click();
+    await page.getByRole("link", { name: "AgentNexus 系列 stdio 配置" }).click();
     await expect(page.locator("body")).toContainText("--scenario-tools");
   }
 });

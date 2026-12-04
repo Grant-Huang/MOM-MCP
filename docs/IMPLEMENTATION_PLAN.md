@@ -8,12 +8,12 @@ P0 起交付可运行的浏览器验收环境。所有里程碑均需交付当�
 
 ## P0 · Rust 骨架与端到端接入验证
 
-- 初始化 Cargo workspace，锁定 Rust 工具链与依赖。实现 Rust 版 stdio 接入探针，按回归结果替换当前 Python 探针。记录本地启动、测试命令和 AgentOne 测试配置。
+- 初始化 Cargo workspace，锁定 Rust 工具链与依赖。实现 Rust 版 stdio 接入探针，按回归结果替换当前 Python 探针。记录本地启动、测试命令和 AgentNexus 系列 测试配置。
 - 先建成 Axum 静态页与浏览器验收台，经 HTTP 桥和实际 MCP stdio 完成最小读写。提供带错误和重试路径的 Rust mock adapter，配套一键启动、浏览器报告和状态重置。
 - 实现 feature map 执行器和 CI，首批自动验收同时运行 Playwright、Rust 契约和集成测试。
-- 在实际 AgentOne 测试环境验证 MCP stdio 的工具发现、嵌套业务调用、结构化结果、业务错误及超时后的返回。记录使用的客户端版本。
+- 在实际 AgentNexus 系列 测试环境验证 MCP stdio 的工具发现、嵌套业务调用、结构化结果、业务错误及超时后的返回。记录使用的客户端版本。
 - 固化现有 CNC 固定剧本、多个种子、干预、标准答案隔离及 stdio 一致性基线，保存归一化轨迹和预期。
-- **验收**：Playwright 经浏览器验收台完成发现、读写、错误与状态复查。真实 AgentOne 发出查询与受控写入并理解结果。旧 CNC 基线可重复运行。
+- **验收**：Playwright 经浏览器验收台完成发现、读写、错误与状态复查。真实 AgentNexus 系列 发出查询与受控写入并理解结果。旧 CNC 基线可重复运行。
 
 ## P1 · 工具目录与运行实例
 
@@ -50,16 +50,16 @@ P0 起交付可运行的浏览器验收环境。所有里程碑均需交付当�
 ## P6 · 三行业基线交付
 
 - 建立功能覆盖矩阵和端到端脚本，要求每行业均通过正常链及异常处置。每个模型包固定至少一条确定性回归输入，加入多种子集成检查。
-- 验证三行业在同一个 AgentOne 连接中交替运行，覆盖重复调用、权限、事件游标、并发、预算超限、关闭及重放恢复。核对标准答案与未来事件不会出现在普通 Agent 工具结果中。
+- 验证三行业在同一个 AgentNexus 系列 连接中交替运行，覆盖重复调用、权限、事件游标、并发、预算超限、关闭及重放恢复。核对标准答案与未来事件不会出现在普通 Agent 工具结果中。
 - 完成面向开发者的介绍页、工具与场景目录、部署和版本兼容说明。记录连接方式、支持的版本、默认资源预算和可诊断日志。
-- **交付门槛**：三行业同时通过下表；至少一次用真实 AgentOne 客户端串起发现、诊断、执行和结果复查。保留运行记录、场景与模型版本、种子和断言证据。
+- **交付门槛**：三行业同时通过下表；至少一次用真实 AgentNexus 系列 客户端串起发现、诊断、执行和结果复查。保留运行记录、场景与模型版本、种子和断言证据。
 
 ## P7 · 扩至五行业并评估独立发布
 
 - **钣金加工**：支持板材批次、套料、成形、检验及余料回库。由规则产生板材缺货或刀具停机，验收改用合格余料后，投入面积、产出、余料和废料可核对。
 - **线束制造**：支持裁线、压接、导通测试、替代端子和工艺变更。由规则生成抽检失败和物料替代需求，验收隔离、返工、复测、放行及序列号追溯。
 - 验证两套扩展的注册过程、跨场景搜索和重放。达到五行业后发布对应场景版本与验收证据。
-- 若存在独立消费者或发布节奏需求，评估独立发布 DES 内核和模型包。先验证干净环境安装、跨版本兼容、旧轨迹重放和 AgentOne 原有接口，之后再迁移仓库。
+- 若存在独立消费者或发布节奏需求，评估独立发布 DES 内核和模型包。先验证干净环境安装、跨版本兼容、旧轨迹重放和 AgentNexus 系列 原有接口，之后再迁移仓库。
 
 ## 行业验收矩阵
 
@@ -83,9 +83,9 @@ P8A 及 P8B 查询、预检、单笔与批量下达、草稿写入、暂停恢�
 
 | 阶段 | 通用 Adapter 与本体 | Mock MOM-MCP | 退出条件 |
 |---|---|---|---|
-| 短期 | Carbon 授权实例取证及 AgentOne 跨仓串联。Odoo、OpenMES、Carbon 运行同一工单查询 | 按 P9D 公共门槛在一个 CNC run 串联下达、领料、部分报工、质量冻结、纠正与对账，再用装配复验 | 三源的身份、来源、状态及失败语义有证据。同一 run 的业务动作与台账可核对。P8C-07 已有 DES 停机处置与重放证据，作为前序回归 |
+| 短期 | Carbon 授权实例取证及 AgentNexus 系列 跨仓串联。Odoo、OpenMES、Carbon 运行同一工单查询 | 按 P9D 公共门槛在一个 CNC run 串联下达、领料、部分报工、质量冻结、纠正与对账，再用装配复验 | 三源的身份、来源、状态及失败语义有证据。同一 run 的业务动作与台账可核对。P8C-07 已有 DES 停机处置与重放证据，作为前序回归 |
 | 短期验证之后 | 提交连接器、宿主边界及本体差异 | 提交 DES 事件、公开工具、控制面及台账边界 | 共同审查目标、架构和设计，记录共享契约、兼容影响、待决项和各自负责人 |
-| 中期至末段前 | 扩展三源实际覆盖，维护能力矩阵及版本化本体，在线内验证。选可取证的 MES 或 ERP/CRM 样本探索扩展 | 依据开源参考盘点工具，按五行业场景补齐覆盖，并验证 DES 驱动下 AgentOne 的观察、处置和复查 | 各线独立验收，能说明能力范围、缺口及对应证据 |
+| 中期至末段前 | 扩展三源实际覆盖，维护能力矩阵及版本化本体，在线内验证。选可取证的 MES 或 ERP/CRM 样本探索扩展 | 依据开源参考盘点工具，按五行业场景补齐覆盖，并验证 DES 驱动下 AgentNexus 系列 的观察、处置和复查 | 各线独立验收，能说明能力范围、缺口及对应证据 |
 | 中期末段 | 提供已验证的接口、映射和一致性用例 | 提供 Mock 投影及可复跑工单种子 | 开始对接，以同一工单读取意图联调身份、来源、状态、错误和能力声明。已有 [MOM-MCP 预验收](acceptance/ADAPTER_READ.md#adapter-与-mock-工单读取意图预验收) |
 | 后期 | 用第四个、未参与前三源设计的 MES 验证接入，记录工时、变更边界和已有来源回归 | 完成与通用 Adapter 的对接验收 | 分别签收新 MES 接入和 Mock 对接。验证来源隔离、能力差异、失败反馈与既有行为兼容 |
 
@@ -95,11 +95,11 @@ P8A 及 P8B 查询、预检、单笔与批量下达、草稿写入、暂停恢�
 
 [三源工单读取短期验收候选](acceptance/ADAPTER_READ.md) 汇总来源实测、宿主接线证据与正式 M3 接口待决项。
 
-依据 [外部系统只读适配设计](EXTERNAL_ADAPTER_DESIGN.md)，与 AgentOne [World Adapter M3/M4](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/c74b144/docs/mom/WORLD_ADAPTER_PLAN.md) 对齐。AgentOne `c74b144` 已合入正式生产 Bind／Observe／Subscribe 桩。MOM-MCP 短期继续取得三源读取和正式 Observe 串联证据。P8/P9 按 [公共 MES 扩展计划](MES_EXPANSION_PLAN.md) 独立交付。
+依据 [外部系统只读适配设计](EXTERNAL_ADAPTER_DESIGN.md)，与 AgentNexus 系列 [World Adapter M3/M4](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/c74b144/docs/mom/WORLD_ADAPTER_PLAN.md) 对齐。AgentNexus 系列 `c74b144` 已合入正式生产 Bind／Observe／Subscribe 桩。MOM-MCP 短期继续取得三源读取和正式 Observe 串联证据。P8/P9 按 [公共 MES 扩展计划](MES_EXPANSION_PLAN.md) 独立交付。
 
 | 顺序 | 进度与依赖 | 退出条件 |
 |---|---|---|
 | 1. 确认样本、冻结边界 | **样本已选定，候选契约已提交联审。** Carbon MCP、OpenMES HTTP 和 Odoo Community JSON-2 的候选入口已核实。首期最低验证范围为 Odoo、OpenMES 与 Carbon。Odoo 与 OpenMES 已通过本地真实 HTTP 读取和访问边界验证。Carbon 已完成固定源码与查询夹具检查，已备 [Carbon MCP 实例验收入口](EXTERNAL_ADAPTER_DESIGN.md#carbon-mcp-实例验收入口)，4 项离线探针用例通过；仍需获授权实例执行并复核公司边界。[World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 维护公开契约。[外部适配设计](EXTERNAL_ADAPTER_DESIGN.md#m3-observe-的宿主与来源边界) 维护源字段映射和源错误分类。已验证 Odoo 确认与 OpenMES 接受后的读回状态。三系统 [工单观测本体约定 v0.1](WORK_ORDER_ONTOLOGY.md) 已登记，7 项离线契约用例验证了字段、身份和未知状态，状态暂保留源语义。待联审确认运行时契约。仍需双方确认生产绑定、连接器部署、快照一致性字段及首期规范状态范围。 | 两边同意职责与版本边界；登记三套样本、权限、失败分类和覆盖限制；将首期 Fxx、用例和对应测试入口登记到阶段规范与 feature map。 |
-| 2. 三种只读适配 | **投影与三种传输已试实现。** [Odoo／OpenMES HTTP](EXTERNAL_ADAPTER_DESIGN.md#rust-http-读取试实现) 与 [Carbon MCP](EXTERNAL_ADAPTER_DESIGN.md#rust-carbon-mcp-读取试实现) 均通过回环用例。Odoo 与 OpenMES 的 Rust 读取器已通过 [实际应用复跑](EXTERNAL_ADAPTER_DESIGN.md#rust-客户端的实际应用复跑)，分别复核公司和产线不可见。[Observe 宿主接线候选](EXTERNAL_ADAPTER_DESIGN.md#生产-observe-的宿主接线候选) 已验证逐次授权、来源选择和故障隔离。单一宿主入口已串联三套回环协议，[AgentOne M3 接线提案](EXTERNAL_ADAPTER_DESIGN.md#agentone-m3-接线提案) 待批准生产身份与绑定。Carbon 社区版 [Supabase REST 路径](EXTERNAL_ADAPTER_DESIGN.md#carbon-社区版-rest-读取) 已在真实社区后端和候选宿主通过单工单读取及跨公司隔离。正式宿主串联仍待验收，原生 MCP 兼容性另待具备权益的实例。 | 同一工单读取意图在三种接口返回可追溯结果，覆盖未映射状态、源冲突、授权失败、连接故障及禁止误回退；保留样本回归与运行时证据。 |
+| 2. 三种只读适配 | **投影与三种传输已试实现。** [Odoo／OpenMES HTTP](EXTERNAL_ADAPTER_DESIGN.md#rust-http-读取试实现) 与 [Carbon MCP](EXTERNAL_ADAPTER_DESIGN.md#rust-carbon-mcp-读取试实现) 均通过回环用例。Odoo 与 OpenMES 的 Rust 读取器已通过 [实际应用复跑](EXTERNAL_ADAPTER_DESIGN.md#rust-客户端的实际应用复跑)，分别复核公司和产线不可见。[Observe 宿主接线候选](EXTERNAL_ADAPTER_DESIGN.md#生产-observe-的宿主接线候选) 已验证逐次授权、来源选择和故障隔离。单一宿主入口已串联三套回环协议，[AgentNexus 系列 M3 接线提案](EXTERNAL_ADAPTER_DESIGN.md#agentnexus-系列-m3-接线提案) 待批准生产身份与绑定。Carbon 社区版 [Supabase REST 路径](EXTERNAL_ADAPTER_DESIGN.md#carbon-社区版-rest-读取) 已在真实社区后端和候选宿主通过单工单读取及跨公司隔离。正式宿主串联仍待验收，原生 MCP 兼容性另待具备权益的实例。 | 同一工单读取意图在三种接口返回可追溯结果，覆盖未映射状态、源冲突、授权失败、连接故障及禁止误回退；保留样本回归与运行时证据。 |
 | 3. 三源能力扩展、跨系统对象关系和事件 | **待步骤 2 准出。** 先建立三源能力矩阵，按实际权限、业务语义和接口证据分批确定范围。[Odoo 销售订单与制造单关系](acceptance/ODOO_SALES_ORDER_RELATION.md) 已有候选证据，供联审核对关联方向、缺失、冲突和公司边界。 | 类型化地关联客户订单、销售订单和生产工单；验证冲突与缺失关联。事件切片另登记水位、断点恢复和去重验收。 |
-| 4. 生产写入决策 | **待只读证据及站点授权。** 与 AgentOne M4 共同评审写入入口。 | 首个写动作有授权、幂等、审计、部分成功、回执查证和恢复契约，获得独立交付批准后才排期。 |
+| 4. 生产写入决策 | **待只读证据及站点授权。** 与 AgentNexus 系列 M4 共同评审写入入口。 | 首个写动作有授权、幂等、审计、部分成功、回执查证和恢复契约，获得独立交付批准后才排期。 |
