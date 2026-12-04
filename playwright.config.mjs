@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 const settings = process.env.MOM_TEST_SETTINGS === "1"
-  ? ' --settings-site SITE-A --settings-drafts --settings-db "${MOM_TEST_DB}.settings"'
+  ? ' --settings-site SITE-A --settings-drafts --settings-db "${MOM_TEST_DB}.settings" --settings-activation-actor acceptance --settings-audit'
   : "";
 const baseURL = "http://127.0.0.1:4173";
 export default defineConfig({

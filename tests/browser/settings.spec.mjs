@@ -35,3 +35,47 @@ test("P16-03 Preview a night shift without activating it", async ({ page }) => {
   await expect(status).toContainText('"start_local": "08:00"');
   await expect(status).toContainText('"active_version": 1');
 });
+
+test("P16-06 Activate a night shift and restore its previous settings", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  await page.getByLabel("草稿参数").fill(JSON.stringify({
+    draft_id: "LIVE-NIGHT", base_version: 1, idempotency_key: "live-night",
+    work_centers: [{ work_center: "MACH-01", active: true }],
+    shifts: [{ shift_id: "LIVE-NIGHT", work_center: "MACH-01", start_local: "22:00", end_local: "06:00" }],
+  }));
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(status).toContainText('"draft_id": "LIVE-NIGHT"');
+  await page.getByRole("button", { name: "预览影响" }).click();
+  await expect(status).toContainText('"candidate_fingerprint"');
+  await page.getByLabel("变更原因").fill("启用夜班");
+  await page.getByLabel("幂等键").fill("activate-live-night");
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText('"active_version": 2');
+  await page.getByRole("button", { name: "读取工作中心与班次" }).click();
+  await expect(status).toContainText('"start_local": "22:00"');
+  await page.getByLabel("变更原因").fill("恢复原班次");
+  await page.getByLabel("幂等键").fill("restore-day");
+  await page.getByLabel("预期当前版本").fill("2");
+  await page.getByLabel("回退目标版本").fill("1");
+  await page.getByRole("button", { name: "回退到历史版本" }).click();
+  await expect(status).toContainText('"active_version": 3');
+  await page.getByRole("button", { name: "读取工作中心与班次" }).click();
+  await expect(status).toContainText('"start_local": "08:00"');
+  await page.getByRole("button", { name: "查询变更记录" }).click();
+  await expect(status).toContainText('"changes"');
+  const { changes } = JSON.parse(await status.textContent());
+  expect(changes.map(change => [change.change, change.actor, change.active_version])).toEqual([
+    ["activation", "acceptance", 2], ["restore", "acceptance", 3],
+  ]);
+  const request = { data: { name: "activate_mes_settings_draft", arguments: {} } };
+  const denied = await page.request.post("/api/scenarios", request);
+  expect(denied.status()).toBe(400);
+  expect((await denied.json()).code).toBe("UNKNOWN_TOOL");
+  const remoteHost = await page.request.post("/api/settings", {
+    ...request,
+    headers: { host: "remote.example" },
+  });
+  expect(remoteHost.status()).toBe(403);
+  expect((await remoteHost.json()).code).toBe("SETTINGS_ACCESS_DENIED");
+});

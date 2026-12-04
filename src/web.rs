@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header::HOST, uri::Authority},
     response::{Html, IntoResponse},
     routing::{get, post},
 };
@@ -134,7 +134,11 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
     ([("content-type", "text/plain; charset=utf-8")], text).into_response()
 }
 
-async fn settings(State(bridge): State<Bridge>, Json(request): Json<Call>) -> Reply {
+async fn settings(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    Json(request): Json<Call>,
+) -> Reply {
     let Some(settings) = bridge
         .settings
         .filter(|settings| settings.supports(&request.name))
@@ -144,6 +148,19 @@ async fn settings(State(bridge): State<Bridge>, Json(request): Json<Call>) -> Re
             Json(json!({"ok":false,"code":"UNKNOWN_TOOL"})),
         ));
     };
+    let local_host = headers
+        .get(HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok())
+        .is_some_and(|host| {
+            host.host() == "127.0.0.1" || host.host().eq_ignore_ascii_case("localhost")
+        });
+    if !local_host {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok":false,"code":"SETTINGS_ACCESS_DENIED"})),
+        ));
+    }
     Ok(Json(
         settings.invoke(&request.name, request.arguments).await,
     ))
@@ -215,11 +232,25 @@ pub async fn serve(
             "/settings",
             get(|State(bridge): State<Bridge>| async move {
                 if let Some(settings) = bridge.settings {
-                    Html(include_str!("../web/settings.html").replace(
-                        "data-drafts-disabled",
-                        if settings.can_draft() { "" } else { "hidden" },
-                    ))
-                    .into_response()
+                    let mut page = include_str!("../web/settings.html").to_owned();
+                    for (marker, tool) in [
+                        ("data-drafts-disabled", crate::settings_drafts::CREATE),
+                        (
+                            "data-activation-disabled",
+                            crate::settings_versions::ACTIVATE,
+                        ),
+                        ("data-audit-disabled", crate::settings_versions::AUDIT),
+                    ] {
+                        page = page.replace(
+                            marker,
+                            if settings.supports(tool) {
+                                ""
+                            } else {
+                                "hidden"
+                            },
+                        );
+                    }
+                    Html(page).into_response()
                 } else {
                     StatusCode::NOT_FOUND.into_response()
                 }

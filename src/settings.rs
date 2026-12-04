@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::settings_drafts::{self, CREATE, Drafts, PREVIEW, VALIDATE};
+use crate::{
+    settings_drafts::{self, CREATE, Drafts, PREVIEW, VALIDATE},
+    settings_versions::{self, ACTIVATE, AUDIT, RESTORE},
+};
 use clap::ValueEnum;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -33,10 +36,7 @@ impl Site {
         }
     }
 
-    pub fn read(self, args: &Map<String, Value>) -> Value {
-        if !args.is_empty() {
-            return json!({"ok":false,"code":"INVALID_ARGUMENT"});
-        }
+    fn initial(self) -> Value {
         let (timezone, center, start, end) = match self {
             Self::SiteA => ("America/Vancouver", "MACH-01", "08:00", "16:00"),
             Self::SiteB => ("Asia/Shanghai", "CELL-A", "22:00", "06:00"),
@@ -50,42 +50,80 @@ impl Site {
 #[derive(Clone)]
 pub struct Settings {
     site: Site,
-    drafts: Option<Arc<Mutex<Drafts>>>,
+    store: Option<Arc<Mutex<Drafts>>>,
+    draft_tools: bool,
+    activation_actor: Option<String>,
+    audit_tools: bool,
 }
 
 impl Settings {
-    pub fn new(site: Site, draft_tools: bool, db: Option<&Path>) -> anyhow::Result<Self> {
-        let drafts = draft_tools
-            .then(|| Drafts::open(db).map(|store| Arc::new(Mutex::new(store))))
+    pub fn new(
+        site: Site,
+        draft_tools: bool,
+        db: Option<&Path>,
+        activation_actor: Option<String>,
+        audit_tools: bool,
+    ) -> anyhow::Result<Self> {
+        if let Some(actor) = &activation_actor {
+            anyhow::ensure!(
+                settings_drafts::identifier(actor),
+                "invalid settings activation actor"
+            );
+        }
+        let version_tools = activation_actor.is_some() || audit_tools;
+        let store = (draft_tools || db.is_some() || version_tools)
+            .then(|| Drafts::open(db, version_tools).map(|store| Arc::new(Mutex::new(store))))
             .transpose()?;
-        Ok(Self { site, drafts })
-    }
-
-    pub fn can_draft(&self) -> bool {
-        self.drafts.is_some()
+        Ok(Self {
+            site,
+            store,
+            draft_tools,
+            activation_actor,
+            audit_tools,
+        })
     }
 
     pub fn supports(&self, name: &str) -> bool {
-        name == GET_SETTINGS
-            || (self.drafts.is_some() && matches!(name, CREATE | VALIDATE | PREVIEW))
+        match name {
+            GET_SETTINGS => true,
+            CREATE | VALIDATE | PREVIEW => self.draft_tools,
+            ACTIVATE | RESTORE => self.activation_actor.is_some(),
+            AUDIT => self.audit_tools,
+            _ => false,
+        }
     }
 
     pub async fn invoke(&self, name: &str, args: Map<String, Value>) -> Value {
-        if name == GET_SETTINGS {
-            return self.site.read(&args);
-        }
         if !self.supports(name) {
             return settings_drafts::error("UNKNOWN_TOOL");
         }
-        let drafts = Arc::clone(self.drafts.as_ref().unwrap());
+        if name == GET_SETTINGS && !args.is_empty() {
+            return settings_drafts::error("INVALID_ARGUMENT");
+        }
+        let Some(store) = self.store.clone() else {
+            return self.site.initial();
+        };
         let site = self.site;
         let name = name.to_owned();
+        let actor = self.activation_actor.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let active = site.read(&Map::new());
-            drafts
+            let initial = site.initial();
+            let mut store = store
                 .lock()
-                .map_err(|_| anyhow::anyhow!("settings draft store lock poisoned"))?
-                .invoke(&name, args, site.id(), &active)
+                .map_err(|_| anyhow::anyhow!("settings store lock poisoned"))?;
+            match name.as_str() {
+                GET_SETTINGS => settings_versions::active(&store.db, site.id(), &initial),
+                ACTIVATE | RESTORE => settings_versions::change(
+                    &mut store.db,
+                    &name,
+                    args,
+                    site.id(),
+                    &initial,
+                    actor.as_deref().unwrap(),
+                ),
+                AUDIT => settings_versions::list(&store.db, site.id(), args),
+                _ => store.invoke(&name, args, site.id(), &initial),
+            }
         })
         .await;
         match result {
@@ -117,20 +155,24 @@ impl ServerHandler for Settings {
         );
         tool.annotations = Some(ToolAnnotations::new().read_only(true));
         let mut tools = vec![tool];
-        if self.drafts.is_some() {
-            for (name, description) in [
-                (CREATE, "登记站点设置草稿"),
-                (VALIDATE, "校验工作中心与班次草稿"),
-                (PREVIEW, "预览候选设置及生效范围"),
-            ] {
-                let mut tool = Tool::new(
-                    name,
-                    description,
-                    settings_drafts::schema(name).as_object().unwrap().clone(),
-                );
-                tool.annotations = Some(ToolAnnotations::new().read_only(name != CREATE));
-                tools.push(tool);
-            }
+        for (name, description, read_only) in [
+            (CREATE, "登记站点设置草稿", false),
+            (VALIDATE, "校验工作中心与班次草稿", true),
+            (PREVIEW, "预览候选设置及生效范围", true),
+            (ACTIVATE, "启用已预览的站点设置", false),
+            (RESTORE, "以历史设置创建并启用恢复版本", false),
+            (AUDIT, "查询站点设置变更记录", true),
+        ]
+        .into_iter()
+        .filter(|(name, _, _)| self.supports(name))
+        {
+            let schema = match name {
+                CREATE | VALIDATE | PREVIEW => settings_drafts::schema(name),
+                _ => settings_versions::schema(name),
+            };
+            let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
+            tool.annotations = Some(ToolAnnotations::new().read_only(read_only));
+            tools.push(tool);
         }
         Ok(ListToolsResult::with_all_items(tools))
     }

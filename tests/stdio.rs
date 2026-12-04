@@ -9573,3 +9573,215 @@ async fn p16_04_settings_drafts_survive_restart_and_isolate_sites() {
     assert_eq!(call(&other_site, create, saved).await["ok"], true);
     assert_eq!(call(&other_site, get, json!({})).await["site_id"], "SITE-B");
 }
+
+#[tokio::test]
+async fn p16_05_settings_activation_restore_and_audit() {
+    for (path, options) in [
+        (":memory:", &["--activation-actor", "planner-a"][..]),
+        ("file::memory:?cache=shared", &["--audit-tools"][..]),
+    ] {
+        let result = Command::new(acceptance_binary())
+            .args(["settings-stdio", "--site", "SITE-A", "--db", path])
+            .args(options)
+            .output()
+            .await
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("require a file-backed database"),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("settings.sqlite3");
+    let connect = |site: &str, options: &[&str]| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["settings-stdio", "--site", site, "--db"])
+            .arg(&database)
+            .args(options);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let editor = connect("SITE-A", &["--draft-tools"]).await.unwrap();
+    let activate = "activate_mes_settings_draft";
+    let restore = "restore_mes_settings_version";
+    let audit = "list_mes_settings_changes";
+    let get = "get_mes_settings";
+    let reason = "试行夜班".repeat(50);
+    let draft = |id, end| {
+        json!({"draft_id":id,"base_version":1,"idempotency_key":id,
+        "work_centers":[{"work_center":"MACH-01","active":true}],
+        "shifts":[{"shift_id":id,"work_center":"MACH-01","start_local":"22:00","end_local":end}]})
+    };
+    let mut requests = Vec::new();
+    for (id, end) in [
+        ("FIRST", "05:00"),
+        ("SECOND", "06:00"),
+        ("INVALID", "22:00"),
+    ] {
+        assert_eq!(
+            call(&editor, "create_mes_settings_draft", draft(id, end)).await["ok"],
+            true
+        );
+        let preview = call(
+            &editor,
+            "preview_mes_settings_draft",
+            json!({"draft_id":id}),
+        )
+        .await;
+        requests.push(json!({"draft_id":id,"candidate_fingerprint":preview["candidate_fingerprint"].as_str().unwrap_or(&"0".repeat(64)),
+            "idempotency_key":id,"reason":reason}));
+    }
+    for tool in [activate, restore, audit] {
+        assert_eq!(call(&editor, tool, json!({})).await["code"], "UNKNOWN_TOOL");
+    }
+    let first = connect("SITE-A", &["--activation-actor", "planner-a"])
+        .await
+        .unwrap();
+    let second = connect("SITE-A", &["--activation-actor", "planner-b"])
+        .await
+        .unwrap();
+    let initial = call(&editor, get, json!({})).await;
+    let mut tampered = requests[0].clone();
+    tampered["candidate_fingerprint"] = json!("f".repeat(64));
+    assert_eq!(
+        call(&first, activate, tampered).await["code"],
+        "CANDIDATE_MISMATCH"
+    );
+    let mut forged = requests[0].clone();
+    forged["actor"] = json!("forged");
+    assert_eq!(
+        call(&first, activate, forged).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        call(&first, activate, requests[2].clone()).await["code"],
+        "DRAFT_INVALID"
+    );
+    let (a, b) = tokio::join!(
+        call(&first, activate, requests[0].clone()),
+        call(&second, activate, requests[1].clone())
+    );
+    let (index, actor, receipt, conflict) = if a["ok"] == true {
+        (0, "planner-a", a, b)
+    } else {
+        (1, "planner-b", b, a)
+    };
+    assert_eq!(receipt["active_version"], 2, "{receipt}");
+    assert_eq!(conflict["code"], "VERSION_CONFLICT");
+    let stale_preview = call(
+        &editor,
+        "preview_mes_settings_draft",
+        json!({"draft_id":requests[1 - index]["draft_id"]}),
+    )
+    .await;
+    assert_eq!(stale_preview["code"], "VERSION_CONFLICT");
+    assert_eq!(stale_preview["base_version"], 1);
+    assert_eq!(stale_preview["active_version"], 2);
+    first.cancel().await.unwrap();
+    second.cancel().await.unwrap();
+
+    let reader = connect("SITE-A", &[]).await.unwrap();
+    let listed = reader.peer().list_tools(None).await.unwrap().tools;
+    assert_eq!(listed.len(), 1);
+    let active = call(&reader, get, json!({})).await;
+    assert_eq!(active["active_version"], 2);
+    assert_eq!(active["shifts"][0]["shift_id"], requests[index]["draft_id"]);
+    let reopened = connect("SITE-A", &["--activation-actor", actor])
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&reopened, activate, requests[index].clone()).await,
+        receipt
+    );
+    let other_actor = connect("SITE-A", &["--activation-actor", "other"])
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&other_actor, activate, requests[index].clone()).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let recovery =
+        json!({"version":1,"expected_version":2,"idempotency_key":"restore","reason":"恢复日班"});
+    let mut stale = recovery.clone();
+    stale["expected_version"] = json!(1);
+    assert_eq!(
+        call(&reopened, restore, stale).await["code"],
+        "VERSION_CONFLICT"
+    );
+    let restored = call(&reopened, restore, recovery.clone()).await;
+    assert_eq!(restored["active_version"], 3);
+    assert_eq!(call(&reopened, restore, recovery).await, restored);
+    assert_eq!(
+        call(&reopened, activate, requests[index].clone()).await,
+        receipt
+    );
+    let current = call(&reader, get, json!({})).await;
+    assert_eq!(current["active_version"], 3);
+    assert_eq!(current["shifts"], initial["shifts"]);
+    assert_eq!(
+        call(&reopened, audit, json!({})).await["code"],
+        "UNKNOWN_TOOL"
+    );
+
+    let auditor = connect("SITE-A", &["--audit-tools"]).await.unwrap();
+    let page = call(&auditor, audit, json!({"limit":1})).await;
+    assert_eq!(page["next_cursor"], 2);
+    let change = &page["changes"][0];
+    assert_eq!(change["actor"], actor);
+    assert_eq!(change["reason"], reason);
+    assert_eq!(change["previous_version"], 1);
+    assert_eq!(change["active_version"], 2);
+    let page = call(&auditor, audit, json!({"after":2})).await;
+    assert!(page["next_cursor"].is_null());
+    assert_eq!(page["changes"][0]["previous_version"], 2);
+    assert_eq!(page["changes"][0]["restored_from_version"], 1);
+    let return_to_night = json!({"version":2,"expected_version":3,"idempotency_key":"restore-night","reason":"恢复试行夜班"});
+    assert_eq!(
+        call(&reopened, restore, return_to_night).await["active_version"],
+        4
+    );
+    assert_eq!(
+        call(&reader, get, json!({})).await["shifts"],
+        active["shifts"]
+    );
+    let other = connect("SITE-B", &["--audit-tools", "--activation-actor", "site-b"])
+        .await
+        .unwrap();
+    assert_eq!(call(&other, get, json!({})).await["active_version"], 1);
+    assert_eq!(call(&other, audit, json!({})).await["changes"], json!([]));
+    assert_eq!(
+        call(&other, activate, requests[index].clone()).await["code"],
+        "DRAFT_NOT_FOUND"
+    );
+
+    let (production, _child) = connect_mode(&dir.path().join("production.db"), "0", true).await;
+    let listed = production.peer().list_tools(None).await.unwrap().tools;
+    let run = open(&production, "cnc").await;
+    for tool in [activate, restore, audit] {
+        assert!(!listed.iter().any(|entry| entry.name == tool));
+        assert_eq!(
+            call(
+                &production,
+                "search_tools",
+                json!({"run_id":run,"query":tool})
+            )
+            .await["tools"],
+            json!([])
+        );
+        assert_eq!(
+            call(
+                &production,
+                "describe_tool",
+                json!({"run_id":run,"name":tool})
+            )
+            .await["code"],
+            "UNKNOWN_TOOL"
+        );
+        assert_eq!(
+            call(&production, tool, json!({})).await["code"],
+            "UNKNOWN_TOOL"
+        );
+    }
+}
