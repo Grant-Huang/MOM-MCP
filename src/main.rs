@@ -19,6 +19,7 @@ mod routes;
 mod scenario;
 mod settings;
 mod settings_drafts;
+mod settings_versions;
 mod simulation;
 mod smt;
 mod snapshots;
@@ -55,9 +56,15 @@ enum Mode {
         site: settings::Site,
         #[arg(long)]
         draft_tools: bool,
-        /// Persist settings drafts in this SQLite database.
-        #[arg(long, requires = "draft_tools")]
+        /// Open this site settings database.
+        #[arg(long)]
         db: Option<PathBuf>,
+        /// Enable activation and restore with this host-selected operator.
+        #[arg(long, requires = "db")]
+        activation_actor: Option<String>,
+        /// Enable read access to settings change records.
+        #[arg(long, requires = "db")]
+        audit_tools: bool,
     },
     /// Register a scenario definition from a trusted local caller.
     RegisterScenario {
@@ -78,9 +85,13 @@ enum Mode {
         settings_site: Option<settings::Site>,
         #[arg(long, requires = "settings_site")]
         settings_drafts: bool,
-        /// Persist settings drafts separately from the acceptance database.
-        #[arg(long, requires = "settings_drafts")]
+        /// Open site settings separately from the acceptance database.
+        #[arg(long, requires = "settings_site")]
         settings_db: Option<PathBuf>,
+        #[arg(long, requires = "settings_db")]
+        settings_activation_actor: Option<String>,
+        #[arg(long, requires = "settings_db")]
+        settings_audit: bool,
     },
 }
 
@@ -103,12 +114,20 @@ async fn main() -> anyhow::Result<()> {
             site,
             draft_tools,
             db,
+            activation_actor,
+            audit_tools,
         } => {
-            settings::Settings::new(site, draft_tools, db.as_deref())?
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+            settings::Settings::new(
+                site,
+                draft_tools,
+                db.as_deref(),
+                activation_actor,
+                audit_tools,
+            )?
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
         }
         Mode::RegisterScenario { db, file } => scenario::Scenarios::new(db)?.register(&file)?,
         Mode::Web {
@@ -118,9 +137,19 @@ async fn main() -> anyhow::Result<()> {
             settings_site,
             settings_drafts,
             settings_db,
+            settings_activation_actor,
+            settings_audit,
         } => {
             let settings = settings_site
-                .map(|site| settings::Settings::new(site, settings_drafts, settings_db.as_deref()))
+                .map(|site| {
+                    settings::Settings::new(
+                        site,
+                        settings_drafts,
+                        settings_db.as_deref(),
+                        settings_activation_actor,
+                        settings_audit,
+                    )
+                })
                 .transpose()?;
             web::serve(db, port, control_tools, settings).await?;
         }

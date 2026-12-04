@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::settings_versions;
+
 pub(crate) const CREATE: &str = "create_mes_settings_draft";
 pub(crate) const VALIDATE: &str = "validate_mes_settings_draft";
 pub(crate) const PREVIEW: &str = "preview_mes_settings_draft";
@@ -31,7 +33,7 @@ struct Shift {
 
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Draft {
+pub(crate) struct Draft {
     draft_id: String,
     base_version: u64,
     idempotency_key: String,
@@ -46,7 +48,7 @@ struct Lookup {
 }
 
 pub(crate) struct Drafts {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 pub(crate) fn schema(name: &str) -> Value {
@@ -72,11 +74,22 @@ pub(crate) fn error(code: &str) -> Value {
 }
 
 impl Drafts {
-    pub(crate) fn open(path: Option<&Path>) -> anyhow::Result<Self> {
+    pub(crate) fn open(path: Option<&Path>, require_persistence: bool) -> anyhow::Result<Self> {
         let db = match path {
             Some(path) => Connection::open(path)?,
             None => Connection::open_in_memory()?,
         };
+        if require_persistence {
+            let file_backed = db.query_row(
+                "SELECT length(CAST(file AS BLOB)) > 0 FROM pragma_database_list WHERE name = 'main'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+            anyhow::ensure!(
+                file_backed,
+                "settings version tools require a file-backed database"
+            );
+        }
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS mes_settings_drafts (
@@ -88,6 +101,7 @@ impl Drafts {
                 UNIQUE (site_id, idempotency_key)
             );",
         )?;
+        settings_versions::init(&db)?;
         Ok(Self { db })
     }
 
@@ -96,10 +110,10 @@ impl Drafts {
         name: &str,
         args: Map<String, Value>,
         site: &str,
-        active: &Value,
+        initial: &Value,
     ) -> anyhow::Result<Value> {
         if name == CREATE {
-            return self.create(args, site, active);
+            return self.create(args, site, initial);
         }
 
         let Ok(lookup) = serde_json::from_value::<Lookup>(Value::Object(args)) else {
@@ -108,51 +122,24 @@ impl Drafts {
         if !identifier(&lookup.draft_id) {
             return Ok(error("INVALID_ARGUMENT"));
         }
-        let Some(payload) = self
-            .db
-            .query_row(
-                "SELECT payload FROM mes_settings_drafts WHERE site_id = ?1 AND draft_id = ?2",
-                params![site, lookup.draft_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        else {
+        let Some(draft) = Draft::load(&self.db, site, &lookup.draft_id)? else {
             return Ok(error("DRAFT_NOT_FOUND"));
         };
-        let draft: Draft = serde_json::from_str(&payload)?;
-        let issues = draft.issues();
         if name == VALIDATE {
+            let issues = draft.issues();
             return Ok(
                 json!({"ok":true,"draft_id":draft.draft_id,"valid":issues.is_empty(),"issues":issues}),
             );
         }
-        if !issues.is_empty() {
-            return Ok(json!({"ok":false,"code":"DRAFT_INVALID","issues":issues}));
-        }
-        let proposed = json!({"work_centers":draft.work_centers,"shifts":draft.shifts,"timezone":active["timezone"]});
-        let digest = Sha256::digest(
-            json!({
-                "site_id":active["site_id"],"base_version":draft.base_version,"settings":proposed,
-            })
-            .to_string(),
-        );
-        let fingerprint: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let changed: Vec<_> = ["work_centers", "shifts"]
-            .into_iter()
-            .filter(|field| active[field] != proposed[field])
-            .collect();
-        Ok(
-            json!({"ok":true,"draft_id":draft.draft_id,"base_version":draft.base_version,
-            "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
-            "activation_scope":"future_runs","existing_runs_affected":false}),
-        )
+        let active = settings_versions::active(&self.db, site, initial)?;
+        Ok(draft.preview(&active))
     }
 
     fn create(
         &mut self,
         args: Map<String, Value>,
         site: &str,
-        active: &Value,
+        initial: &Value,
     ) -> anyhow::Result<Value> {
         let Ok(draft) = serde_json::from_value::<Draft>(Value::Object(args)) else {
             return Ok(error("INVALID_ARGUMENT"));
@@ -178,6 +165,7 @@ impl Drafts {
                 error("IDEMPOTENCY_CONFLICT")
             });
         }
+        let active = settings_versions::active(&tx, site, initial)?;
         if draft.base_version != active["active_version"] {
             return Ok(error("VERSION_CONFLICT"));
         }
@@ -200,10 +188,48 @@ impl Drafts {
 }
 
 impl Draft {
+    pub(crate) fn load(db: &Connection, site: &str, id: &str) -> anyhow::Result<Option<Self>> {
+        let payload = db
+            .query_row(
+                "SELECT payload FROM mes_settings_drafts WHERE site_id = ?1 AND draft_id = ?2",
+                params![site, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(payload
+            .map(|payload| serde_json::from_str(&payload))
+            .transpose()?)
+    }
+
+    pub(crate) fn preview(&self, active: &Value) -> Value {
+        if self.base_version != active["active_version"] {
+            return json!({"ok":false,"code":"VERSION_CONFLICT","base_version":self.base_version,
+                "active_version":active["active_version"]});
+        }
+        let issues = self.issues();
+        if !issues.is_empty() {
+            return json!({"ok":false,"code":"DRAFT_INVALID","issues":issues});
+        }
+        let proposed = json!({"work_centers":self.work_centers,"shifts":self.shifts,"timezone":active["timezone"]});
+        let digest = Sha256::digest(
+            json!({
+                "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
+            })
+            .to_string(),
+        );
+        let fingerprint: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let changed: Vec<_> = ["work_centers", "shifts"]
+            .into_iter()
+            .filter(|field| active[field] != proposed[field])
+            .collect();
+        json!({"ok":true,"draft_id":self.draft_id,"base_version":self.base_version,
+            "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
+            "activation_scope":"future_runs","existing_runs_affected":false})
+    }
+
     fn has_valid_input(&self) -> bool {
         identifier(&self.draft_id)
-            && !self.idempotency_key.trim().is_empty()
-            && self.idempotency_key.len() <= 128
+            && nonblank(&self.idempotency_key, 128)
             && !self.work_centers.is_empty()
             && self.work_centers.len() <= 50
             && self.shifts.len() <= 50
@@ -266,7 +292,11 @@ impl Draft {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn nonblank(value: &str, max_bytes: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max_bytes
+}
+
+pub(crate) fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
