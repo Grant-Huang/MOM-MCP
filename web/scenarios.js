@@ -13,6 +13,8 @@ function controls() {
   const run = runs.get($("run").value);
   const site = run?.site_id;
   const settingsVersion = run?.settings_version;
+  $("run-business-cursor").hidden = run?.cursor == null;
+  $("business-cursor").textContent = run?.cursor ?? "";
   $("run-settings").hidden = !site || settingsVersion == null;
   $("run-site").textContent = site ?? "";
   $("run-settings-version").textContent = settingsVersion ?? "";

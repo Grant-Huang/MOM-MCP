@@ -1801,3 +1801,11 @@ spec = "acceptance/P25.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P25-UI Reconcile competing CNC dispatches from two consoles" }
+
+[[case]]
+id = "P25-02"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P25-02 Refresh a run business cursor without advancing event reads" }
