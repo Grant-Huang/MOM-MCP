@@ -1617,3 +1617,19 @@ spec = "acceptance/P18.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P18-UI Preview and activate a default material unit" }
+
+[[case]]
+id = "P18-02"
+phase = "P18"
+spec = "acceptance/P18.md"
+features = ["F04", "F08", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p18_02_item_numbering_is_pinned_and_transactional" }
+
+[[case]]
+id = "P18-03"
+phase = "P18"
+spec = "acceptance/P18.md"
+features = ["F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P18-03 Preview and activate an automatic material numbering prefix" }

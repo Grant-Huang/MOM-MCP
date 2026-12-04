@@ -17,13 +17,13 @@ async function invoke(name, arguments_) {
     if (request !== latestRequest) return;
     result.textContent = JSON.stringify(value, null, 2);
     if (name === "get_mes_settings" && value.ok) {
-      showStructure(value.site_structure, "组织与工厂结构", value.default_item_unit);
+      showStructure(value.site_structure, "组织与工厂结构", value);
     }
     if (name === "preview_mes_settings_draft" && value.ok) {
       activationDraft.value = value.draft_id;
       activationFingerprint.value = value.candidate_fingerprint;
       if (value.site_structure) {
-        showStructure(value.site_structure, "候选组织与工厂结构", value.proposed.default_item_unit);
+        showStructure(value.site_structure, "候选组织与工厂结构", value.proposed);
       }
     }
   } catch (error) {
@@ -56,11 +56,14 @@ function on(id, handler) {
     }
   };
 }
-function showStructure({ organization, plant }, title, defaultUnit) {
+function showStructure({ organization, plant }, title, settings) {
   document.getElementById("structure-title").textContent = title;
   document.getElementById("organization").textContent = organization.name + " · " + organization.organization_id;
   document.getElementById("plant").textContent = plant.name + " · " + plant.site_id;
-  document.getElementById("default-item-unit").textContent = defaultUnit ?? "未设置";
+  document.getElementById("default-item-unit").textContent = settings.default_item_unit ?? "未设置";
+  document.getElementById("item-number-prefix").textContent = settings.item_number_prefix
+    ? settings.item_number_prefix + "-000001"
+    : "未设置";
   const workshops = plant.workshops.map(workshop =>
     workshopItem(workshop.name + " · " + workshop.workshop_id, workshop.work_centers));
   if (plant.unassigned_work_centers.length) {

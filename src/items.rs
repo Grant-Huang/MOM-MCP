@@ -9,6 +9,62 @@ use crate::{
 
 pub(crate) const UNITS: &[&str] = &["each", "mm", "m", "g", "kg", "ml", "l"];
 
+pub(crate) fn valid_item_number_prefix(value: &str) -> bool {
+    value.len() <= 16
+        && value.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
+fn allocate_item_id(
+    tx: &Transaction<'_>,
+    run: &str,
+    prefix: &str,
+) -> rusqlite::Result<Option<String>> {
+    const MAX_NUMBER: u32 = 999_999;
+    let last = tx
+        .query_row(
+            "SELECT last_number FROM master_item_sequences WHERE run=?1",
+            [run],
+            |row| row.get::<_, u32>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let mut number = last + 1;
+    if number > MAX_NUMBER {
+        return Ok(None);
+    }
+    let mut range = tx.prepare(
+        "SELECT item FROM master_items WHERE run=?1 AND item>=?2 AND item<=?3 ORDER BY item",
+    )?;
+    let mut occupied = range.query(params![
+        run,
+        format!("{prefix}-{number:06}"),
+        format!("{prefix}-{MAX_NUMBER:06}"),
+    ])?;
+    while let Some(row) = occupied.next()? {
+        let item = row.get_ref(0)?.as_str().expect("item is stored as text");
+        let suffix = &item[prefix.len() + 1..];
+        if suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            let used = suffix.parse::<u32>().expect("six ASCII digits fit in u32");
+            if used > number {
+                break;
+            }
+            number += 1;
+        }
+    }
+    if number > MAX_NUMBER {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO master_item_sequences (run,last_number) VALUES (?1,?2)
+         ON CONFLICT(run) DO UPDATE SET last_number=excluded.last_number",
+        params![run, number],
+    )?;
+    Ok(Some(format!("{prefix}-{number:06}")))
+}
+
 #[derive(Serialize)]
 struct Item {
     item_id: String,
@@ -256,6 +312,7 @@ pub(crate) fn invoke(
     args: &Map<String, Value>,
     cursor: i64,
     default_unit: Option<&str>,
+    number_prefix: Option<&str>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     for field in ["item_id", "after_item_id"] {
         if args
@@ -291,17 +348,19 @@ pub(crate) fn invoke(
         ));
     }
 
-    let id = args["item_id"].as_str().unwrap();
+    let requested_id = args.get("item_id").and_then(Value::as_str);
     let number = args
         .get("revision")
         .and_then(Value::as_i64)
         .unwrap_or_default();
     if action == Action::GetItem {
+        let id = requested_id.expect("validated item identifier");
         return Ok(item(&tx, run, id)?
             .map(|item| json!({"ok":true,"run_id":run,"item":item}))
             .ok_or_else(|| reject("ITEM_NOT_FOUND", "item_id")));
     }
     if action == Action::GetItemRevision {
+        let id = requested_id.expect("validated item identifier");
         return Ok(revision(&tx, run, id, number)?
             .map(|row| json!({"ok":true,"run_id":run,"item_revision":row}))
             .ok_or_else(|| reject("ITEM_REVISION_NOT_FOUND", "revision")));
@@ -327,6 +386,18 @@ pub(crate) fn invoke(
         return Ok(Err(reject("VERSION_CONFLICT", "expected_cursor")));
     }
 
+    let generated_id;
+    let id = if let Some(id) = requested_id {
+        id
+    } else {
+        let prefix =
+            number_prefix.ok_or_else(|| anyhow::anyhow!("missing validated item prefix"))?;
+        let Some(allocated) = allocate_item_id(&tx, run, prefix)? else {
+            return Ok(Err(reject("ITEM_NUMBER_EXHAUSTED", "item_id")));
+        };
+        generated_id = allocated;
+        &generated_id
+    };
     let mut response = match action {
         Action::CreateItem => {
             let unit = args

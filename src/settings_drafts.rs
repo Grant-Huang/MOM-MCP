@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    items::UNITS,
+    items::{UNITS, valid_item_number_prefix},
     settings::Site,
     settings_structure::{self, Assignments},
     settings_versions,
@@ -49,13 +49,19 @@ pub(crate) struct Draft {
     workshop_assignments: Assignments,
     #[serde(
         default,
-        deserialize_with = "unit_change",
+        deserialize_with = "text_change",
         skip_serializing_if = "Option::is_none"
     )]
     default_item_unit: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "text_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    item_number_prefix: Option<Option<String>>,
 }
 
-fn unit_change<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+fn text_change<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
     // The outer option distinguishes an omitted field from an explicit clear.
     Option::deserialize(input).map(Some)
 }
@@ -87,6 +93,7 @@ pub(crate) fn schema(name: &str) -> Value {
             "additionalProperties":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},{"type":"null"}]}},
         "default_item_unit":{"description":format!("可用单位：{}", UNITS.join("、")),
             "anyOf":[{"type":"string","minLength":1,"maxLength":MAX_UNIT_LENGTH},{"type":"null"}]},
+        "item_number_prefix":{"anyOf":[{"type":"string","pattern":"^[A-Z][A-Z0-9]{0,15}$"},{"type":"null"}]},
         "shifts":{"type":"array","maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["shift_id","work_center","start_local","end_local"],
             "properties":{"shift_id":text,"work_center":text,"start_local":text,"end_local":text}}}
@@ -264,6 +271,13 @@ impl Draft {
         if let Some(unit) = default_unit {
             proposed["default_item_unit"] = json!(unit);
         }
+        let prefix = match &self.item_number_prefix {
+            Some(prefix) => prefix.as_deref(),
+            None => active["item_number_prefix"].as_str(),
+        };
+        if let Some(prefix) = prefix {
+            proposed["item_number_prefix"] = json!(prefix);
+        }
         let digest = Sha256::digest(
             json!({
                 "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
@@ -276,6 +290,7 @@ impl Draft {
             "shifts",
             "workshop_assignments",
             "default_item_unit",
+            "item_number_prefix",
         ]
         .into_iter()
         .filter(|field| active[field] != proposed[field])
@@ -293,6 +308,11 @@ impl Draft {
             && !self.work_centers.is_empty()
             && self.work_centers.len() <= 50
             && self.shifts.len() <= 50
+            && self
+                .item_number_prefix
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(valid_item_number_prefix)
             && self
                 .default_item_unit
                 .as_ref()
