@@ -200,6 +200,75 @@ async fn odoo_does_not_follow_redirects() {
 }
 
 #[tokio::test]
+async fn odoo_deadline_covers_a_stalled_response_body() {
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        sync::oneshot,
+        time::{Instant, timeout},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (body_sent, mut body_received) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (connection, _) = listener.accept().await.unwrap();
+        let mut connection = BufReader::new(connection);
+        let mut line = String::new();
+        connection.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "POST /json/2/mrp.production/search_read HTTP/1.1\r\n");
+        let mut request_length = None;
+        loop {
+            line.clear();
+            assert_ne!(connection.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                request_length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut request_body = vec![0; request_length.unwrap()];
+        connection.read_exact(&mut request_body).await.unwrap();
+
+        // Leave the last byte outstanding even though the JSON already looks complete.
+        let body = r#"[{"id":42,"name":"MO-42","state":"confirmed"}]"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len() + 1,
+        );
+        connection
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+        body_sent.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+
+    let reader = HttpOrderReader::new(source(
+        &origin,
+        HttpSourceKind::Odoo {
+            database: "sample-db",
+        },
+    ))
+    .unwrap();
+    let start = Instant::now();
+    let result = timeout(Duration::from_secs(15), reader.read_order("42")).await;
+    server.abort();
+    body_received
+        .try_recv()
+        .expect("the source must send the partial body");
+    assert_eq!(
+        result.expect("the adapter must time out the read"),
+        Err(ReadError::SourceUnavailable)
+    );
+    assert!(start.elapsed() >= Duration::from_secs(8));
+}
+
+#[tokio::test]
 async fn rereads_the_current_openmes_status_for_the_same_order() {
     use axum::extract::State;
     use std::sync::{
