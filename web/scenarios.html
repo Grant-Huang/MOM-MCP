@@ -37,7 +37,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <label for="run">当前运行</label><select id="run" disabled></select>
 <button id="read-run" disabled>查看运行</button>
 <button id="close" disabled>关闭运行</button>
+<form id="event-read">
+<label for="event-after">已读事件游标</label><input id="event-after" type="number" min="0" max="10000" step="1" value="0" required disabled aria-describedby="event-after-help">
 <button id="events" disabled>读取事件</button>
+<small id="event-after-help">读取后自动更新游标。填 0 可从头读。</small>
+</form>
 <div id="control" hidden>
 <button id="advance" disabled>推进一个事件</button>
 <button id="repair" disabled>安排维修</button>

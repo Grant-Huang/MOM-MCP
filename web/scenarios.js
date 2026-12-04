@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const scenarios = new Map();
 const runs = new Map();
+const eventCursors = new Map();
 let busy = false;
 let controlEnabled = false;
 
@@ -16,7 +17,7 @@ function controls() {
   $("seed").disabled = busy;
   $("resume").disabled = $("resume-run-id").disabled = busy;
   $("run").disabled = busy || !runs.size;
-  $("read-run").disabled = $("events").disabled = busy || !run;
+  $("read-run").disabled = $("events").disabled = $("event-after").disabled = busy || !run;
   $("advance").disabled = $("repair").disabled = busy || !run || run.closed;
   $("close").disabled = $("find").disabled = busy || !run || run.closed;
   $("tool").disabled = $("describe").disabled = $("invoke").disabled =
@@ -38,6 +39,7 @@ function selectRun(run) {
   }
   runs.set(id, run);
   $("run").value = id;
+  $("event-after").value = eventCursors.get(id) ?? 0;
   clearSearch();
 }
 
@@ -99,6 +101,7 @@ $("resume-run").onsubmit = (event) => {
 };
 
 $("run").onchange = () => {
+  $("event-after").value = eventCursors.get($("run").value) ?? 0;
   clearSearch();
   controls();
 };
@@ -153,7 +156,19 @@ $("call").onsubmit = (event) => {
 };
 controls();
 
-$("events").onclick = () => action(() => request("read_events", { run_id: $("run").value }));
+$("event-read").onsubmit = (event) => {
+  event.preventDefault();
+  action(async () => {
+    const run_id = $("run").value;
+    const after = $("event-after").valueAsNumber;
+    const result = await request("read_events", { run_id, after });
+    if (result.ok) {
+      eventCursors.set(run_id, result.event_cursor);
+      $("event-after").value = result.event_cursor;
+    }
+    return result;
+  });
+};
 $("advance").onclick = () => action(() => request("advance_run", { run_id: $("run").value }));
 $("repair").onclick = () => action(() => request("intervene_run", { run_id: $("run").value, action: "maintenance" }));
 fetch("/api/control-enabled").then((response) => response.json()).then((enabled) => {

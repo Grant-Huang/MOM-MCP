@@ -129,3 +129,74 @@ test("P23-UI Distinguish CNC shortage downtime and work-order hold", async ({ pa
   expect(await put("post_operation_report", { ...op, quantity: 6 }, "finish")).toMatchObject({ reported_quantity: 10, remaining: 0 });
   expect(await invoke("get_release_readiness", { work_order: "WO-ROLL" }, "MATERIAL_SHORTAGE")).toMatchObject({ ready: false });
 });
+
+test("P23-02 Continue events from the last read cursor", async ({ page, browser }) => {
+  await page.goto("/scenarios");
+  const status = page.getByRole("status");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const active = page.getByLabel("当前运行");
+  const offset = page.getByLabel("已读事件游标", { exact: true });
+  await expect(offset).toBeDisabled();
+  await button("加载场景").click();
+  await page.getByLabel("已发布场景").selectOption("cnc@15");
+  await page.getByLabel("随机种子").fill("42");
+  const open = async () => {
+    await button("打开场景").click();
+    await expect(status).toContainText('"run_id"');
+    return active.inputValue();
+  };
+  const read = async () => {
+    await button("读取事件").click();
+    await expect(status).toContainText('"events"');
+    return JSON.parse(await status.textContent());
+  };
+  const firstRun = await open();
+  await expect(offset).toHaveValue("0");
+  await button("推进一个事件").click();
+  await expect(status).toContainText('"event_cursor": 1');
+  const firstPage = await read();
+  expect(firstPage.events.map(event => event.cursor)).toEqual([1]);
+  await expect(offset).toHaveValue("1");
+
+  await button("推进一个事件").click();
+  await expect(status).toContainText('"event_cursor": 2');
+  const secondPage = await read();
+  expect(secondPage.events.map(event => event.cursor)).toEqual([2]);
+  await expect(offset).toHaveValue("2");
+  expect((await read()).events).toEqual([]);
+
+  const secondRun = await open();
+  expect(secondRun).not.toBe(firstRun);
+  await expect(offset).toHaveValue("0");
+  expect((await read()).events).toEqual([]);
+  await offset.fill("2");
+  await button("读取事件").click();
+  await expect(status).toContainText('"code": "INVALID_CURSOR"');
+  await expect(offset).toHaveValue("2");
+  await active.selectOption(firstRun);
+  await expect(offset).toHaveValue("2");
+  await active.selectOption(secondRun);
+  await expect(offset).toHaveValue("0");
+  await active.selectOption(firstRun);
+  await button("关闭运行").click();
+  await expect(status).toContainText('"closed": true');
+
+  const other = await browser.newContext();
+  try {
+    const incoming = await other.newPage();
+    await incoming.goto(page.url());
+    await incoming.getByLabel("运行编号", { exact: true }).fill(firstRun);
+    await incoming.getByRole("button", { name: "接续运行" }).click();
+    const incomingStatus = incoming.getByRole("status");
+    await expect(incomingStatus).toContainText('"closed": true');
+    const incomingOffset = incoming.getByLabel("已读事件游标", { exact: true });
+    await expect(incomingOffset).toHaveValue("0");
+    await incomingOffset.fill(String(firstPage.event_cursor));
+    await incomingOffset.press("Enter");
+    await expect(incomingStatus).toContainText('"events"');
+    expect(JSON.parse(await incomingStatus.textContent())).toEqual(secondPage);
+    await expect(incomingOffset).toHaveValue("2");
+  } finally {
+    await other.close();
+  }
+});
