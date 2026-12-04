@@ -68,6 +68,7 @@ function showStructure({ organization, plant }, title, settings) {
   document.getElementById("default-receipt-inspection").textContent = receiptInspection == null
     ? "未设置"
     : receiptInspection ? "需要检验" : "无需检验";
+  document.getElementById("default-route-work-center").textContent = settings.default_route_work_center ?? "未设置";
   const workshops = plant.workshops.map(workshop =>
     workshopItem(workshop.name + " · " + workshop.workshop_id, workshop.work_centers));
   if (plant.unassigned_work_centers.length) {

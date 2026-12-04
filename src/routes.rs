@@ -32,9 +32,16 @@ fn id_schema() -> Value {
     json!({"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+$"})
 }
 
-fn operations_schema() -> Value {
+fn operations_schema(default_work_center: Option<&str>) -> Value {
+    let mut required = vec!["predecessors"];
+    let mut center = id_schema();
+    if let Some(default) = default_work_center {
+        center["default"] = json!(default);
+    } else {
+        required.insert(0, "work_center");
+    }
     json!({"type":"object","propertyNames":id_schema(),"maxProperties":MAX_OPERATIONS,
-        "additionalProperties":object(&["work_center","predecessors"],json!({"work_center":id_schema(),
+        "additionalProperties":object(&required,json!({"work_center":center,
             "predecessors":{"type":"array","items":id_schema(),"uniqueItems":true,"maxItems":MAX_OPERATIONS}}))})
 }
 
@@ -49,12 +56,12 @@ pub(crate) fn revision_schema() -> Value {
         ],
         json!({
         "item_id":id_schema(),"revision":{"type":"integer","minimum":1,"maximum":u32::MAX},
-        "status":{"enum":["draft","active","superseded"]},"operations":operations_schema(),
+        "status":{"enum":["draft","active","superseded"]},"operations":operations_schema(None),
         "execution_order":{"type":"array","items":id_schema()}}),
     )
 }
 
-pub(crate) fn spec(action: Action) -> Spec {
+pub(crate) fn spec(action: Action, default_work_center: Option<&str>) -> Spec {
     let mut required = vec!["item_id", "revision"];
     let mut fields =
         json!({"item_id":id_schema(),"revision":{"type":"integer","minimum":1,"maximum":u32::MAX}});
@@ -74,7 +81,7 @@ pub(crate) fn spec(action: Action) -> Spec {
         Action::GetRouteRevision => "查询工艺路线及执行顺序",
         Action::SetRouteOperations => {
             required.push("operations");
-            fields["operations"] = operations_schema();
+            fields["operations"] = operations_schema(default_work_center);
             "整体替换草稿工艺路线工序"
         }
         _ => unreachable!("route catalog action"),
@@ -209,6 +216,7 @@ pub(crate) fn invoke(
     action: Action,
     args: &Map<String, Value>,
     cursor: i64,
+    default_work_center: Option<&str>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     let item = args["item_id"].as_str().unwrap();
     if !identifier(item) {
@@ -267,8 +275,15 @@ pub(crate) fn invoke(
             return Ok(Err(reject("ROUTE_REVISION_IMMUTABLE", "revision")));
         }
         if action == Action::SetRouteOperations {
-            let Ok(operations) =
-                serde_json::from_value::<BTreeMap<String, Operation>>(args["operations"].clone())
+            let mut input = args["operations"].clone();
+            if let (Some(center), Some(operations)) = (default_work_center, input.as_object_mut()) {
+                for operation in operations.values_mut().filter_map(Value::as_object_mut) {
+                    operation
+                        .entry("work_center")
+                        .or_insert_with(|| json!(center));
+                }
+            }
+            let Ok(operations) = serde_json::from_value::<BTreeMap<String, Operation>>(input)
             else {
                 return Ok(Err(Rejection::invalid("operations")));
             };

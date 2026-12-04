@@ -152,7 +152,7 @@ impl ServerHandler for Settings {
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tool = Tool::new(
             GET_SETTINGS,
-            "查询当前站点的设置版本、组织结构、工作中心、班次、物料及收货检验默认设置",
+            "查询当前站点的设置版本、组织结构、工作中心、班次、物料、工艺及收货检验默认设置",
             json!({"type":"object","additionalProperties":false})
                 .as_object()
                 .unwrap()
@@ -163,7 +163,7 @@ impl ServerHandler for Settings {
         for (name, description, read_only) in [
             (
                 CREATE,
-                "登记工作中心、班次、车间归属、物料及收货检验默认设置的草稿",
+                "登记工作中心、班次、车间归属、物料、工艺及收货检验默认设置的草稿",
                 false,
             ),
             (VALIDATE, "校验站点设置草稿及其引用", true),

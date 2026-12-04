@@ -11027,3 +11027,194 @@ async fn p19_01_receipt_inspection_default_is_pinned_to_the_run() {
         }
     }
 }
+
+#[tokio::test]
+async fn p19_02_route_operations_use_the_pinned_default_work_center() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let start = || {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", "SITE-A", "--production-settings-db"])
+            .arg(&settings_db);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let agent = start().await.unwrap();
+    let scenario = json!({"scenario_id":"cnc","version":24});
+    let before = call(&agent, "open_scenario", scenario.clone()).await;
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    let draft = |id: &str, version, center: Value| {
+        json!({
+            "draft_id":id,"base_version":version,"idempotency_key":id,
+            "work_centers":[{"work_center":"MACH-01","active":true},
+                {"work_center":"MACH-02","active":true},{"work_center":"OFF","active":false}],
+            "shifts":active["shifts"],"default_route_work_center":center,
+        })
+    };
+    let save = "create_mes_settings_draft";
+    let check = "validate_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    let apply = async |id: &str, version, center: Value| {
+        assert_eq!(
+            call(&settings, save, draft(id, version, center.clone())).await["ok"],
+            true
+        );
+        let proposed = call(&settings, preview, json!({"draft_id":id})).await;
+        assert_eq!(proposed["proposed"]["default_route_work_center"], center);
+        assert_eq!(call(&settings, activate, json!({
+            "draft_id":id,"idempotency_key":id,
+            "candidate_fingerprint":proposed["candidate_fingerprint"],"reason":"默认工艺工作中心"
+        })).await["active_version"], version+1);
+    };
+    for (id, center) in [("UNKNOWN", "MISSING"), ("INACTIVE", "OFF")] {
+        assert_eq!(
+            call(&settings, save, draft(id, 1, json!(center))).await["ok"],
+            true
+        );
+        let checked = call(&settings, check, json!({"draft_id":id})).await;
+        assert_eq!(checked["valid"], false);
+        assert_eq!(checked["issues"][0]["field"], "default_route_work_center");
+        assert_eq!(
+            call(&settings, preview, json!({"draft_id":id})).await["code"],
+            "DRAFT_INVALID"
+        );
+    }
+    apply("FIRST", 1, json!("MACH-01")).await;
+    let first = call(&agent, "open_scenario", scenario.clone()).await;
+    apply("SECOND", 2, json!("MACH-02")).await;
+    let second = call(&agent, "open_scenario", scenario.clone()).await;
+    let mut removed = draft("REMOVED", 3, Value::Null);
+    let fields = removed.as_object_mut().unwrap();
+    fields.remove("default_route_work_center");
+    fields.insert("work_centers".to_owned(), active["work_centers"].clone());
+    assert_eq!(call(&settings, save, removed).await["ok"], true);
+    let checked = call(&settings, check, json!({"draft_id":"REMOVED"})).await;
+    assert_eq!(checked["valid"], false);
+    assert_eq!(checked["issues"][0]["work_center"], "MACH-02");
+    assert_eq!(
+        call(&settings, preview, json!({"draft_id":"REMOVED"})).await["code"],
+        "DRAFT_INVALID"
+    );
+    apply("CLEAR", 3, Value::Null).await;
+    let historical = call(&settings, check, json!({"draft_id":"REMOVED"})).await;
+    assert_eq!(historical["valid"], false);
+    assert_eq!(historical["issues"][0]["work_center"], "MACH-02");
+    let cleared = call(&agent, "open_scenario", scenario).await;
+    agent.cancel().await.unwrap();
+    let agent = start().await.unwrap();
+
+    for (opened, center) in [
+        (before, None),
+        (first, Some("MACH-01")),
+        (second, Some("MACH-02")),
+        (cleared, None),
+    ] {
+        let run = &opened["run_id"];
+        let describe = call(
+            &agent,
+            "describe_tool",
+            json!({"run_id":run,"name":"set_route_operations"}),
+        )
+        .await;
+        let operation =
+            &describe["tool"]["input"]["properties"]["operations"]["additionalProperties"];
+        assert_eq!(
+            operation["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("work_center")),
+            center.is_none()
+        );
+        assert_eq!(
+            operation["properties"]["work_center"]["default"],
+            json!(center)
+        );
+        let invoke = async |name: &str, args| business(&agent, run, name, args).await;
+        for (cursor, (name, mut args)) in [
+            ("create_item", json!({"item_id":"FRAME","base_unit":"each"})),
+            (
+                "create_item_revision",
+                json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+            ),
+            (
+                "activate_revision",
+                json!({"item_id":"FRAME","revision":1,"revision_type":"item"}),
+            ),
+            (
+                "create_route_revision",
+                json!({"item_id":"FRAME","revision":1}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            args["expected_cursor"] = json!(cursor);
+            args["idempotency_key"] = json!(name);
+            let result = invoke(name, args).await;
+            assert_eq!(result["ok"], true, "{name}: {result}");
+        }
+        let ops = |operations| {
+            json!({
+                "item_id":"FRAME","revision":1,"operations":operations,
+                "expected_cursor":4,"idempotency_key":"set-route"
+            })
+        };
+        let request = ops(json!({
+            "machine":{"predecessors":[]},
+            "finish":{"work_center":"EXPLICIT","predecessors":["machine"]}
+        }));
+        let invalid = ops(json!({"machine":{"work_center":null,"predecessors":[]}}));
+        assert_eq!(
+            invoke("set_route_operations", invalid).await["field"],
+            "operations"
+        );
+        let result = invoke("set_route_operations", request.clone()).await;
+        if let Some(center) = center {
+            assert_eq!(
+                result["route_revision"]["operations"]["machine"]["work_center"],
+                center
+            );
+            assert_eq!(
+                result["route_revision"]["operations"]["finish"]["work_center"],
+                "EXPLICIT"
+            );
+            assert_eq!(
+                result["route_revision"]["execution_order"],
+                json!(["machine", "finish"])
+            );
+            assert_eq!(invoke("set_route_operations", request).await, result);
+            let active = invoke("activate_revision", json!({
+                "item_id":"FRAME","revision":1,"revision_type":"route","expected_cursor":5,"idempotency_key":"publish"
+            })).await;
+            assert_eq!(active["route_revision"]["status"], "active");
+            let read = invoke(
+                "get_route_revision",
+                json!({"item_id":"FRAME","revision":1}),
+            )
+            .await;
+            assert_eq!(read["route_revision"], active["route_revision"]);
+        } else {
+            assert_eq!(result["field"], "operations");
+        }
+    }
+}
