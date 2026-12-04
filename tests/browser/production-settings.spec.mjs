@@ -353,3 +353,74 @@ test("P22-02 Rejoin a multi-day run from a fresh browser session", async ({ page
     }
   });
 });
+
+test("P24-UI Distinguish a live CNC order plan from new site settings", async ({ page }) => {
+  await withProductionBrowser("2026-01-15T23:58:00Z", [], async origin => {
+    const call = async (path, name, args = {}) => {
+      const response = await page.request.post(origin + path, { data: { name, arguments: args } });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    const settings = (name, args) => call("/api/settings", name, args);
+    const tool = (run_id, name, args) => call("/api/scenarios", "call_tool", { run_id, name, arguments: args });
+    const release = (run, order, expected_cursor) => tool(run, "release_work_order", {
+      work_order: order, expected_cursor, idempotency_key: `release-${order}`,
+    });
+    const dispatch = (run) => tool(run, "dispatch_operation", {
+      work_order: "WO-1", operation: "machining", work_center: "MACH-01", expected_cursor: 1, idempotency_key: "dispatch",
+    });
+
+    await page.goto(origin);
+    await page.getByRole("link", { name: "打开场景验收台" }).click();
+    const status = page.getByRole("status");
+    const current = page.getByLabel("当前运行");
+    await page.getByRole("button", { name: "加载场景" }).click();
+    await page.getByLabel("已发布场景").selectOption("cnc@13");
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 1');
+    const original = await current.inputValue();
+
+    expect(await release(original, "WO-1", 0)).toMatchObject({ snapshot: { route_version: "route-1" } });
+    expect(await dispatch(original)).toMatchObject({ ok: true, cursor: 2 });
+    expect(await tool(original, "revise_route", {
+      route_version: "route-2", work_centers: ["MACH-01", "ASM-02", "QA-01"], expected_cursor: 2, idempotency_key: "revise",
+    })).toMatchObject({ ok: true, cursor: 3 });
+    expect(await release(original, "WO-2", 3)).toMatchObject({
+      snapshot: { route_version: "route-2", work_centers: ["MACH-01", "ASM-02", "QA-01"] },
+    });
+    expect(await settings("create_mes_settings_draft", {
+      draft_id: "EVENING", base_version: 1, idempotency_key: "draft",
+      work_centers: [{ work_center: "MACH-01", active: true }],
+      shifts: [{ shift_id: "EVENING", work_center: "MACH-01", start_local: "18:00", end_local: "23:00" }],
+    })).toMatchObject({ ok: true });
+    const preview = await settings("preview_mes_settings_draft", { draft_id: "EVENING" });
+    expect(await settings("activate_mes_settings_draft", {
+      draft_id: "EVENING", candidate_fingerprint: preview.candidate_fingerprint, idempotency_key: "activate", reason: "变更班次",
+    })).toMatchObject({ active_version: 2 });
+
+    await page.getByRole("button", { name: "打开场景" }).click();
+    await expect(status).toContainText('"settings_version": 2');
+    const newer = await current.inputValue();
+    expect(newer).not.toBe(original);
+    expect(await release(newer, "WO-1", 0)).toMatchObject({ ok: true });
+    expect(await dispatch(newer)).toMatchObject({ code: "WORK_CENTER_OFF_SHIFT", settings_version: 2 });
+
+    await current.selectOption(original);
+    await page.getByRole("button", { name: "查看运行" }).click();
+    await expect(status).toContainText('"settings_version": 1');
+    await page.getByLabel("搜索词").fill("get_work_order");
+    await page.getByRole("button", { name: "搜索工具" }).click();
+    await page.getByLabel("匹配工具").selectOption("get_work_order");
+    for (const [work_order, route_version, assembly] of [
+      ["WO-1", "route-1", "ASM-01"],
+      ["WO-2", "route-2", "ASM-02"],
+    ]) {
+      await page.getByLabel("JSON 参数").fill(JSON.stringify({ work_order }));
+      await page.getByRole("button", { name: "调用工具" }).click();
+      await expect(status).toContainText(`"route_version": "${route_version}"`);
+      expect(JSON.parse(await status.textContent())).toMatchObject({
+        work_order, snapshot: { work_centers: ["MACH-01", assembly, "QA-01"] },
+      });
+    }
+  });
+});
