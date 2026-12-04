@@ -12,12 +12,22 @@ async fn check() -> Result<(), &'static str> {
         return Err("Sample IDs must differ");
     }
     let token = env::var("MOM_SAMPLE_TOKEN").map_err(|_| "Missing MOM_SAMPLE_TOKEN")?;
-    let witness_token = env::var("MOM_ODOO_WITNESS_TOKEN").ok();
-    if let Some(witness) = &witness_token {
-        if vendor != "odoo" || witness.trim().is_empty() || witness == &token {
-            return Err("Odoo witness requires a distinct, nonempty read-only token");
+    let witness_token = match env::var("MOM_ODOO_WITNESS_TOKEN") {
+        Ok(value) if vendor == "odoo" && !value.trim().is_empty() && value != token => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        _ => return Err("Odoo witness requires a distinct, nonempty read-only token"),
+    };
+    let expected_time = match env::var("MOM_SAMPLE_SOURCE_UPDATED_AT") {
+        Ok(value) if value.is_empty() => Some(None),
+        Ok(value) => Some(Some(
+            chrono::DateTime::parse_from_rfc3339(&value)
+                .map_err(|_| "Expected source update time must be RFC3339")?,
+        )),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err("Expected source update time must be RFC3339");
         }
-    }
+    };
     let database = env::var("MOM_ODOO_DATABASE").unwrap_or_default();
     let company = env::var("MOM_CARBON_COMPANY").unwrap_or_default();
     let project_key = env::var("MOM_CARBON_PROJECT_KEY").unwrap_or_default();
@@ -44,6 +54,11 @@ async fn check() -> Result<(), &'static str> {
         .map_err(|_| "Invalid sample connection")
     };
     let source = reader(token.as_str())?;
+    let witness = witness_token
+        .as_deref()
+        .map(reader)
+        .transpose()
+        .map_err(|_| "Invalid Odoo witness connection")?;
     let order = source
         .read_order(visible)
         .await
@@ -58,16 +73,13 @@ async fn check() -> Result<(), &'static str> {
     {
         return Err("Visible record did not match the expected observation");
     }
-    if let Ok(expected) = env::var("MOM_SAMPLE_SOURCE_UPDATED_AT") {
+    if let Some(expected) = expected_time {
         let timestamp = order.source_updated_at.as_deref();
-        let matches = if expected.is_empty() {
-            timestamp.is_none()
-        } else {
-            let expected = chrono::DateTime::parse_from_rfc3339(&expected)
-                .map_err(|_| "Expected source update time must be RFC3339")?;
-            timestamp.is_some_and(|value| {
+        let matches = match expected {
+            None => timestamp.is_none(),
+            Some(expected) => timestamp.is_some_and(|value| {
                 value.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(value) == Ok(expected)
-            })
+            }),
         };
         if !matches {
             return Err("Visible record did not match the expected source update time");
@@ -76,8 +88,8 @@ async fn check() -> Result<(), &'static str> {
     if source.read_order(hidden).await != Err(ReadError::NotVisible) {
         return Err("Out-of-scope fixture did not return NotVisible");
     }
-    if let Some(witness) = witness_token.as_deref() {
-        reader(witness)?
+    if let Some(witness) = witness {
+        witness
             .read_order(hidden)
             .await
             .map_err(|_| "Odoo witness could not confirm the out-of-scope record")?;
