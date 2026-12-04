@@ -10455,3 +10455,202 @@ async fn p17_03_workshop_assignments_follow_settings_versions() {
         "DRAFT_NOT_FOUND"
     );
 }
+
+#[tokio::test]
+async fn p18_01_default_item_unit_is_pinned_to_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_db = dir.path().join("settings.sqlite3");
+    let runs_db = dir.path().join("runs.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let connect = |site: &str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["stdio", "--scenario-tools", "--db"])
+            .arg(&runs_db)
+            .args(["--production-site", site, "--production-settings-db"])
+            .arg(&settings_db);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let production = connect("SITE-A").await.unwrap();
+    let scenario = json!({"scenario_id":"cnc","version":20});
+    let before = call(&production, "open_scenario", scenario.clone()).await;
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    assert!(active["default_item_unit"].is_null());
+    let save = "create_mes_settings_draft";
+    let validate = "validate_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    let make_draft = |id, version| {
+        json!({"draft_id":id,"base_version":version,"idempotency_key":id,
+        "work_centers":active["work_centers"],"shifts":active["shifts"]})
+    };
+    let mut bad = make_draft("INVALID", 1);
+    bad["default_item_unit"] = json!("x".repeat(17));
+    assert_eq!(
+        call(&settings, save, bad.clone()).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    bad["default_item_unit"] = json!("tonne");
+    assert_eq!(call(&settings, save, bad).await["ok"], true);
+    assert_eq!(
+        call(&settings, validate, json!({"draft_id":"INVALID"})).await["issues"][0]["code"],
+        "UNSUPPORTED_ITEM_UNIT"
+    );
+    assert_eq!(
+        call(&settings, preview, json!({"draft_id":"INVALID"})).await["code"],
+        "DRAFT_INVALID"
+    );
+    let mut kg = make_draft("KG", 1);
+    kg["default_item_unit"] = json!("kg");
+    assert_eq!(call(&settings, save, kg).await["ok"], true);
+    let planned = call(&settings, preview, json!({"draft_id":"KG"})).await;
+    assert_eq!(planned["changed"], json!(["default_item_unit"]));
+    assert_eq!(planned["proposed"]["default_item_unit"], "kg");
+    let activate_request = |id: &str, candidate: &Value| {
+        json!({"draft_id":id,"idempotency_key":id,
+        "candidate_fingerprint":candidate["candidate_fingerprint"],"reason":"设置物料默认单位"})
+    };
+    assert_eq!(
+        call(&settings, activate, activate_request("KG", &planned)).await["active_version"],
+        2
+    );
+    assert_eq!(
+        call(&settings, save, make_draft("INHERIT", 2)).await["ok"],
+        true
+    );
+    let inherited = call(&settings, preview, json!({"draft_id":"INHERIT"})).await;
+    assert_eq!(inherited["proposed"]["default_item_unit"], "kg");
+    assert_eq!(inherited["changed"], json!([]));
+    let run = call(&production, "open_scenario", scenario.clone()).await;
+    assert_eq!(run["settings_version"], 2);
+    let details = call(
+        &production,
+        "describe_tool",
+        json!({"run_id":run["run_id"],"name":"create_item"}),
+    )
+    .await;
+    assert_eq!(
+        details["tool"]["input"]["properties"]["base_unit"]["default"],
+        "kg"
+    );
+    assert!(
+        !details["tool"]["input"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("base_unit"))
+    );
+    let create = json!({"item_id":"DEFAULT","expected_cursor":0,"idempotency_key":"default"});
+    assert_eq!(
+        business(
+            &production,
+            &before["run_id"],
+            "create_item",
+            create.clone()
+        )
+        .await["field"],
+        "base_unit"
+    );
+    let mut invalid = create.clone();
+    invalid["base_unit"] = Value::Null;
+    assert_eq!(
+        business(&production, &run["run_id"], "create_item", invalid).await["field"],
+        "base_unit"
+    );
+    let receipt = business(&production, &run["run_id"], "create_item", create.clone()).await;
+    assert_eq!(receipt["item"]["base_unit"], "kg");
+    let mut changed_request = create.clone();
+    changed_request["base_unit"] = json!("kg");
+    assert_eq!(
+        business(&production, &run["run_id"], "create_item", changed_request).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let explicit = json!({"item_id":"EXPLICIT","base_unit":"mm","expected_cursor":1,"idempotency_key":"explicit"});
+    assert_eq!(
+        business(&production, &run["run_id"], "create_item", explicit).await["item"]["base_unit"],
+        "mm"
+    );
+    let mut cleared = make_draft("CLEAR", 2);
+    cleared["default_item_unit"] = Value::Null;
+    assert_eq!(call(&settings, save, cleared).await["ok"], true);
+    let cleared = call(&settings, preview, json!({"draft_id":"CLEAR"})).await;
+    assert_eq!(cleared["changed"], json!(["default_item_unit"]));
+    assert_eq!(
+        call(&settings, activate, activate_request("CLEAR", &cleared)).await["active_version"],
+        3
+    );
+    let cleared_run = call(&production, "open_scenario", scenario.clone()).await;
+    assert_eq!(
+        business(
+            &production,
+            &cleared_run["run_id"],
+            "create_item",
+            create.clone()
+        )
+        .await["field"],
+        "base_unit"
+    );
+    let other = connect("SITE-B").await.unwrap();
+    let other_run = call(&other, "open_scenario", scenario.clone()).await;
+    assert_eq!(
+        business(&other, &other_run["run_id"], "create_item", create.clone()).await["field"],
+        "base_unit"
+    );
+    assert_eq!(
+        business(
+            &production,
+            &run["run_id"],
+            "create_item",
+            json!({
+                "item_id":"STILL-KG","expected_cursor":2,"idempotency_key":"still-kg"
+            })
+        )
+        .await["item"]["base_unit"],
+        "kg"
+    );
+    assert_eq!(
+        business(&production, &run["run_id"], "create_item", create.clone()).await,
+        receipt
+    );
+    assert_eq!(
+        call(
+            &settings,
+            "restore_mes_settings_version",
+            json!({"version":2,"expected_version":3,
+        "idempotency_key":"restore","reason":"恢复默认单位"})
+        )
+        .await["active_version"],
+        4
+    );
+    production.cancel().await.unwrap();
+    let production = connect("SITE-A").await.unwrap();
+    let restored = call(&production, "open_scenario", scenario).await;
+    assert_eq!(
+        business(&production, &restored["run_id"], "create_item", create).await["item"]["base_unit"],
+        "kg"
+    );
+    assert_eq!(
+        business(
+            &production,
+            &run["run_id"],
+            "get_item",
+            json!({"item_id":"EXPLICIT"})
+        )
+        .await["item"]["base_unit"],
+        "mm"
+    );
+}

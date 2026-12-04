@@ -7,7 +7,7 @@ use crate::{
     scenario::{Rejection, identifier, reject},
 };
 
-const UNITS: &[&str] = &["each", "mm", "m", "g", "kg", "ml", "l"];
+pub(crate) const UNITS: &[&str] = &["each", "mm", "m", "g", "kg", "ml", "l"];
 
 #[derive(Serialize)]
 struct Item {
@@ -255,6 +255,7 @@ pub(crate) fn invoke(
     action: Action,
     args: &Map<String, Value>,
     cursor: i64,
+    default_unit: Option<&str>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     for field in ["item_id", "after_item_id"] {
         if args
@@ -328,7 +329,11 @@ pub(crate) fn invoke(
 
     let mut response = match action {
         Action::CreateItem => {
-            let unit = args["base_unit"].as_str().unwrap();
+            let unit = args
+                .get("base_unit")
+                .and_then(Value::as_str)
+                .or(default_unit)
+                .ok_or_else(|| anyhow::anyhow!("missing validated item unit"))?;
             let created = tx.execute(
                 "INSERT INTO master_items (run,item,unit) VALUES (?1,?2,?3) ON CONFLICT(run,item) DO NOTHING",
                 params![run,id,unit],

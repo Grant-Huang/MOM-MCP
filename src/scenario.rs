@@ -1385,6 +1385,16 @@ impl Scenarios {
         {
             spec = crate::smt::placement_spec(spec, setup.spliced_placement);
         }
+        let default_unit = snapshot.as_ref().and_then(RunSettings::default_item_unit);
+        if action == Action::CreateItem
+            && let Some(unit) = default_unit
+        {
+            spec.input["required"]
+                .as_array_mut()
+                .expect("item input required fields")
+                .retain(|field| field != "base_unit");
+            spec.input["properties"]["base_unit"]["default"] = json!(unit);
+        }
         if name == "describe_tool" {
             let mut tool = serde_json::to_value(spec)?;
             if snapshot.is_some() && production_settings::dispatch_field(action).is_some() {
@@ -1625,7 +1635,7 @@ impl Scenarios {
             return crate::bom::invoke(tx, run, action, parameters, cursor);
         }
         if action.is_item_action() {
-            return crate::items::invoke(tx, run, action, parameters, cursor);
+            return crate::items::invoke(tx, run, action, parameters, cursor, default_unit);
         }
         if matches!(
             action,

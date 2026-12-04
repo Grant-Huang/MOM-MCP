@@ -5,11 +5,12 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    items::UNITS,
     settings::Site,
     settings_structure::{self, Assignments},
     settings_versions,
@@ -18,6 +19,7 @@ use crate::{
 pub(crate) const CREATE: &str = "create_mes_settings_draft";
 pub(crate) const VALIDATE: &str = "validate_mes_settings_draft";
 pub(crate) const PREVIEW: &str = "preview_mes_settings_draft";
+const MAX_UNIT_LENGTH: usize = 16;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +47,17 @@ pub(crate) struct Draft {
     shifts: Vec<Shift>,
     #[serde(default, skip_serializing_if = "Assignments::is_empty")]
     workshop_assignments: Assignments,
+    #[serde(
+        default,
+        deserialize_with = "unit_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    default_item_unit: Option<Option<String>>,
+}
+
+fn unit_change<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+    // The outer option distinguishes an omitted field from an explicit clear.
+    Option::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -72,6 +85,8 @@ pub(crate) fn schema(name: &str) -> Value {
         "workshop_assignments":{"type":"object","maxProperties":50,
             "propertyNames":{"pattern":"^[A-Za-z0-9_-]{1,128}$"},
             "additionalProperties":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},{"type":"null"}]}},
+        "default_item_unit":{"description":format!("可用单位：{}", UNITS.join("、")),
+            "anyOf":[{"type":"string","minLength":1,"maxLength":MAX_UNIT_LENGTH},{"type":"null"}]},
         "shifts":{"type":"array","maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["shift_id","work_center","start_local","end_local"],
             "properties":{"shift_id":text,"work_center":text,"start_local":text,"end_local":text}}}
@@ -242,6 +257,13 @@ impl Draft {
         if !assignments.is_empty() {
             proposed["workshop_assignments"] = json!(assignments);
         }
+        let default_unit = match &self.default_item_unit {
+            Some(unit) => unit.as_deref(),
+            None => active["default_item_unit"].as_str(),
+        };
+        if let Some(unit) = default_unit {
+            proposed["default_item_unit"] = json!(unit);
+        }
         let digest = Sha256::digest(
             json!({
                 "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
@@ -249,10 +271,15 @@ impl Draft {
             .to_string(),
         );
         let fingerprint: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let changed: Vec<_> = ["work_centers", "shifts", "workshop_assignments"]
-            .into_iter()
-            .filter(|field| active[field] != proposed[field])
-            .collect();
+        let changed: Vec<_> = [
+            "work_centers",
+            "shifts",
+            "workshop_assignments",
+            "default_item_unit",
+        ]
+        .into_iter()
+        .filter(|field| active[field] != proposed[field])
+        .collect();
         Ok(
             json!({"ok":true,"draft_id":self.draft_id,"base_version":self.base_version,
             "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
@@ -266,6 +293,14 @@ impl Draft {
             && !self.work_centers.is_empty()
             && self.work_centers.len() <= 50
             && self.shifts.len() <= 50
+            && self
+                .default_item_unit
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(|unit| {
+                    !unit.is_empty()
+                        && unit.chars().take(MAX_UNIT_LENGTH + 1).count() <= MAX_UNIT_LENGTH
+                })
             && self.workshop_assignments.len() <= 50
             && self.workshop_assignments.iter().all(|(center, workshop)| {
                 identifier(center) && workshop.as_deref().is_none_or(identifier)
@@ -284,6 +319,13 @@ impl Draft {
 
     fn issues(&self, site: Site) -> Vec<Value> {
         let mut issues = Vec::new();
+        if let Some(Some(unit)) = &self.default_item_unit
+            && !UNITS.contains(&unit.as_str())
+        {
+            issues.push(
+                json!({"code":"UNSUPPORTED_ITEM_UNIT","field":"default_item_unit","unit":unit}),
+            );
+        }
         let mut centers = BTreeMap::new();
         for center in &self.work_centers {
             if centers
