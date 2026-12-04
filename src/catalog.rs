@@ -550,7 +550,7 @@ impl Action {
             return crate::snapshots::spec(self);
         }
         if self.is_route_action() {
-            return crate::routes::spec(self);
+            return crate::routes::spec(self, None);
         }
         if self.is_bom_action() {
             return crate::bom::spec(self);

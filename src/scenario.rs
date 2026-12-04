@@ -1332,7 +1332,11 @@ impl Scenarios {
             .capabilities
             .contains(&Action::CreateRouteRevision);
         let snapshot_enabled = definition.capabilities.contains(&Action::GetOrderSnapshot);
+        let default_route_work_center = snapshot
+            .as_ref()
+            .and_then(RunSettings::default_route_work_center);
         let mut spec = match action {
+            Action::SetRouteOperations => crate::routes::spec(action, default_route_work_center),
             Action::GetReleaseReadiness | Action::ReleaseWorkOrder if snapshot_enabled => {
                 crate::snapshots::release_spec(action)
             }
@@ -1664,7 +1668,14 @@ impl Scenarios {
             || (matches!(action, Action::ActivateRevision | Action::ValidateRevision)
                 && parameters["revision_type"] == "route")
         {
-            return crate::routes::invoke(tx, run, action, parameters, cursor);
+            return crate::routes::invoke(
+                tx,
+                run,
+                action,
+                parameters,
+                cursor,
+                default_route_work_center,
+            );
         }
         if action.is_bom_action()
             || (action == Action::ActivateRevision && parameters["revision_type"] == "bom")

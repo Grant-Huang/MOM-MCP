@@ -86,6 +86,23 @@ pub(crate) fn active(db: &Connection, site: &str, initial: &Value) -> anyhow::Re
     }
 }
 
+pub(crate) fn version_snapshot(
+    db: &Connection,
+    site: &str,
+    version: i64,
+) -> anyhow::Result<Option<Value>> {
+    let snapshot = db
+        .query_row(
+            "SELECT snapshot FROM mes_settings_versions WHERE site_id = ?1 AND version = ?2",
+            params![site, version],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(snapshot
+        .map(|snapshot| serde_json::from_str(&snapshot))
+        .transpose()?)
+}
+
 pub(crate) fn change(
     db: &mut Connection,
     name: &str,
@@ -175,16 +192,11 @@ pub(crate) fn change(
             if change.version >= previous {
                 return Ok(error("VERSION_NOT_HISTORICAL"));
             }
-            let snapshot = tx.query_row(
-            "SELECT snapshot FROM mes_settings_versions WHERE site_id = ?1 AND version = ?2",
-            params![site, change.version],
-            |row| row.get::<_, String>(0),
-        ).optional()?;
-            let Some(snapshot) = snapshot else {
+            let Some(snapshot) = version_snapshot(&tx, site, change.version)? else {
                 return Ok(error("SETTINGS_VERSION_NOT_FOUND"));
             };
             (
-                serde_json::from_str(&snapshot)?,
+                snapshot,
                 json!({"change":"restore","restored_from_version":change.version}),
             )
         }

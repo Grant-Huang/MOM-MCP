@@ -71,6 +71,8 @@ struct Calendar {
     item_number_prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_receipt_inspection: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_route_work_center: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -115,6 +117,10 @@ impl RunSettings {
 
     pub(crate) fn default_receipt_inspection(&self) -> Option<bool> {
         self.calendar.default_receipt_inspection
+    }
+
+    pub(crate) fn default_route_work_center(&self) -> Option<&str> {
+        self.calendar.default_route_work_center.as_deref()
     }
 
     pub(crate) fn dispatch_rejection(

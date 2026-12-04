@@ -274,3 +274,34 @@ test("P19-UI Preview and activate a default receipt inspection policy", async ({
   await read.click();
   await expect(active.getByText("无需检验", { exact: true })).toBeVisible();
 });
+
+test("P19-03 Preview and activate a default route work center", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  const read = page.getByRole("button", { name: "读取工作中心与班次" });
+  const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
+  const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
+  await read.click();
+  await expect(active.locator("#default-route-work-center")).toHaveText("未设置");
+  const before = JSON.parse(await status.textContent());
+  const center = before.work_centers.find(entry => entry.active).work_center;
+  const draft = {
+    draft_id: `ROUTE-DEFAULT-${before.active_version}`,
+    base_version: before.active_version,
+    idempotency_key: `route-draft-${before.active_version}`,
+    work_centers: before.work_centers,
+    shifts: before.shifts,
+    default_route_work_center: center,
+  };
+  await page.getByLabel("草稿参数").fill(JSON.stringify(draft));
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${draft.draft_id}"`);
+  await page.getByRole("button", { name: "预览影响" }).click();
+  await expect(proposed.locator("#default-route-work-center")).toHaveText(center);
+  await page.getByLabel("变更原因").fill("配置工艺默认工作中心");
+  await page.getByLabel("幂等键").fill(`route-activate-${before.active_version}`);
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
+  await read.click();
+  await expect(active.locator("#default-route-work-center")).toHaveText(center);
+});

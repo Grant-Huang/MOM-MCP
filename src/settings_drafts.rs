@@ -65,6 +65,12 @@ pub(crate) struct Draft {
         skip_serializing_if = "Option::is_none"
     )]
     default_receipt_inspection: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "setting_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    default_route_work_center: Option<Option<String>>,
 }
 
 fn setting_change<'de, D, T>(input: D) -> Result<Option<Option<T>>, D::Error>
@@ -105,6 +111,7 @@ pub(crate) fn schema(name: &str) -> Value {
             "anyOf":[{"type":"string","minLength":1,"maxLength":MAX_UNIT_LENGTH},{"type":"null"}]},
         "item_number_prefix":{"anyOf":[{"type":"string","pattern":"^[A-Z][A-Z0-9]{0,15}$"},{"type":"null"}]},
         "default_receipt_inspection":{"type":["boolean","null"]},
+        "default_route_work_center":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},{"type":"null"}]},
         "shifts":{"type":"array","maxItems":50,"items":{
             "type":"object","additionalProperties":false,"required":["shift_id","work_center","start_local","end_local"],
             "properties":{"shift_id":text,"work_center":text,"start_local":text,"end_local":text}}}
@@ -168,7 +175,17 @@ impl Drafts {
             return Ok(error("DRAFT_NOT_FOUND"));
         };
         if name == VALIDATE {
-            let issues = draft.issues(site);
+            let base_version = i64::try_from(draft.base_version)?;
+            let stored_base =
+                settings_versions::version_snapshot(&self.db, site.id(), base_version)?;
+            let base = if base_version == 1 {
+                stored_base.as_ref().unwrap_or(initial)
+            } else {
+                stored_base
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing settings draft base version"))?
+            };
+            let issues = draft.issues(site, draft.route_work_center(base));
             return Ok(
                 json!({"ok":true,"draft_id":draft.draft_id,"valid":issues.is_empty(),"issues":issues}),
             );
@@ -254,7 +271,8 @@ impl Draft {
                 "active_version":active["active_version"]}),
             );
         }
-        let issues = self.issues(site);
+        let route_center = self.route_work_center(active);
+        let issues = self.issues(site, route_center);
         if !issues.is_empty() {
             return Ok(json!({"ok":false,"code":"DRAFT_INVALID","issues":issues}));
         }
@@ -295,6 +313,9 @@ impl Draft {
         {
             proposed["default_receipt_inspection"] = json!(required);
         }
+        if let Some(center) = route_center {
+            proposed["default_route_work_center"] = json!(center);
+        }
         let digest = Sha256::digest(
             json!({
                 "site_id":active["site_id"],"base_version":self.base_version,"settings":proposed,
@@ -309,6 +330,7 @@ impl Draft {
             "default_item_unit",
             "item_number_prefix",
             "default_receipt_inspection",
+            "default_route_work_center",
         ]
         .into_iter()
         .filter(|field| active[field] != proposed[field])
@@ -318,6 +340,13 @@ impl Draft {
             "candidate_fingerprint":fingerprint,"changed":changed,"proposed":proposed,
             "activation_scope":"future_runs","existing_runs_affected":false}),
         )
+    }
+
+    fn route_work_center<'a>(&'a self, base: &'a Value) -> Option<&'a str> {
+        match &self.default_route_work_center {
+            Some(center) => center.as_deref(),
+            None => base["default_route_work_center"].as_str(),
+        }
     }
 
     fn has_valid_input(&self) -> bool {
@@ -339,6 +368,11 @@ impl Draft {
                     !unit.is_empty()
                         && unit.chars().take(MAX_UNIT_LENGTH + 1).count() <= MAX_UNIT_LENGTH
                 })
+            && self
+                .default_route_work_center
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(crate::scenario::identifier)
             && self.workshop_assignments.len() <= 50
             && self.workshop_assignments.iter().all(|(center, workshop)| {
                 identifier(center) && workshop.as_deref().is_none_or(identifier)
@@ -355,7 +389,7 @@ impl Draft {
             })
     }
 
-    fn issues(&self, site: Site) -> Vec<Value> {
+    fn issues(&self, site: Site, route_center: Option<&str>) -> Vec<Value> {
         let mut issues = Vec::new();
         if let Some(Some(unit)) = &self.default_item_unit
             && !UNITS.contains(&unit.as_str())
@@ -373,6 +407,11 @@ impl Draft {
                 issues
                     .push(json!({"code":"DUPLICATE_WORK_CENTER","work_center":center.work_center}));
             }
+        }
+        if let Some(center) = route_center
+            && centers.get(center) != Some(&true)
+        {
+            issues.push(json!({"code":"WORK_CENTER_UNAVAILABLE","field":"default_route_work_center","work_center":center}));
         }
         for (center, workshop) in &self.workshop_assignments {
             if !centers.contains_key(center.as_str()) {
