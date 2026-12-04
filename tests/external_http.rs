@@ -224,8 +224,9 @@ async fn odoo_deadline_covers_a_stalled_response_body() {
             if line == "\r\n" {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
+            if let Some((_, value)) = line
+                .split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             {
                 request_length = Some(value.trim().parse::<usize>().unwrap());
             }
