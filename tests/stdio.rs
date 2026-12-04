@@ -32,17 +32,27 @@ async fn connect_options(
     scenarios: bool,
     control: bool,
 ) -> (RunningService<RoleClient, ()>, Child) {
+    let mut flags = Vec::new();
+    if scenarios {
+        flags.push("--scenario-tools");
+    }
+    if control {
+        flags.push("--control-tools");
+    }
+    connect_with_flags(db, delay, &flags).await
+}
+
+async fn connect_with_flags(
+    db: &Path,
+    delay: &str,
+    flags: &[&str],
+) -> (RunningService<RoleClient, ()>, Child) {
     let mut command = Command::new(acceptance_binary());
     command
         .args(["stdio", "--db"])
         .arg(db)
-        .args(["--response-delay-ms", delay]);
-    if scenarios {
-        command.arg("--scenario-tools");
-    }
-    if control {
-        command.arg("--control-tools");
-    }
+        .args(["--response-delay-ms", delay])
+        .args(flags);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -12572,5 +12582,129 @@ async fn p25_01_cnc_reconciles_concurrent_dispatch_and_reporting() {
     assert_eq!(
         call(&incoming, "get_run", json!({"run_id":run})).await["cursor"],
         7
+    );
+}
+
+#[tokio::test]
+async fn p25_03_world_write_requires_trusted_channel_and_approval_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("world.sqlite3");
+    for world_mode in ["--world-read-only", "--world-execute"] {
+        let result = Command::new(acceptance_binary())
+            .args(["stdio", "--db"])
+            .arg(&db)
+            .args([world_mode, "--control-tools"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+    }
+    let (trusted, mut trusted_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let run = open(&trusted, "cnc").await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let tools = reader.list_all_tools().await.unwrap();
+    assert!(!tools.iter().any(|tool| matches!(
+        tool.name.as_ref(),
+        "open_scenario" | "close_run" | "advance_run"
+    )));
+    let scenarios = call(&reader, "list_scenarios", json!({})).await;
+    let cnc = scenarios["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scenario| scenario["scenario_id"] == "cnc" && scenario["version"] == 1)
+        .unwrap();
+    let capabilities = cnc["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("get_material")));
+    assert!(!capabilities.contains(&json!("hold_material")));
+    let visible = call(
+        &reader,
+        "search_tools",
+        json!({"run_id":run,"effect":"write"}),
+    )
+    .await;
+    assert_eq!(visible["tools"], json!([]));
+    assert_eq!(
+        call(
+            &reader,
+            "describe_tool",
+            json!({"run_id":run,"name":"hold_material"})
+        )
+        .await["code"],
+        "ACCESS_DENIED"
+    );
+    assert_eq!(
+        call(&reader, "close_run", json!({"run_id":run})).await["code"],
+        "ACCESS_DENIED"
+    );
+
+    let original = business(&reader, &run, "get_material", json!({"batch":"LOT-1"})).await;
+    assert_eq!(original["held"], false);
+    let mut request = json!({"run_id":run,"name":"hold_material","arguments":{
+        "batch":"LOT-1","reason":"inspection","idempotency_key":"hold"
+    }});
+    assert_eq!(
+        call(&reader, "call_tool", request.clone()).await["code"],
+        "ACCESS_DENIED"
+    );
+    assert_eq!(
+        call(&trusted, "call_tool", request.clone()).await["code"],
+        "APPROVAL_REQUIRED"
+    );
+    request["authorization_ref"] = json!(" ");
+    assert_eq!(
+        call(&trusted, "call_tool", request.clone()).await["field"],
+        "authorization_ref"
+    );
+    request["authorization_ref"] = json!("approval-42");
+    assert_eq!(
+        call(&reader, "call_tool", request.clone()).await["code"],
+        "ACCESS_DENIED"
+    );
+    assert_eq!(
+        business(&reader, &run, "get_material", json!({"batch":"LOT-1"})).await,
+        original
+    );
+
+    let receipt = call(&trusted, "call_tool", request.clone()).await;
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(receipt["held"], true);
+    assert_eq!(receipt["authorization_ref"], "approval-42");
+    assert_eq!(
+        receipt["cursor"].as_u64().unwrap(),
+        original["cursor"].as_u64().unwrap() + 1
+    );
+    let current = business(&reader, &run, "get_material", json!({"batch":"LOT-1"})).await;
+    assert_eq!(current["held"], true);
+    assert!(current.get("authorization_ref").is_none());
+
+    trusted_child.kill().await.unwrap();
+    let (restarted, _restarted_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(
+        call(&restarted, "call_tool", request.clone()).await,
+        receipt
+    );
+    request["authorization_ref"] = json!("approval-43");
+    assert_eq!(
+        call(&restarted, "call_tool", request).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(
+        business(&reader, &run, "get_material", json!({"batch":"LOT-1"})).await,
+        current
+    );
+
+    let (fixture, _fixture_child) = connect_mode(&db, "0", true).await;
+    let fixture_run = open(&fixture, "cnc").await;
+    let parameters = json!({"batch":"LOT-1","reason":"fixture","idempotency_key":"fixture"});
+    assert_eq!(
+        business(&fixture, &fixture_run, "hold_material", parameters.clone()).await["ok"],
+        true
+    );
+    let relabel = json!({"run_id":fixture_run,"name":"hold_material","arguments":parameters,
+        "authorization_ref":"approval-44"});
+    assert_eq!(
+        call(&restarted, "call_tool", relabel).await["code"],
+        "IDEMPOTENCY_CONFLICT"
     );
 }

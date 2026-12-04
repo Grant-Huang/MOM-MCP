@@ -77,7 +77,11 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 | `describe_tool` | 返回输入输出 schema、前置条件、副作用、错误码和可见性 |
 | `call_tool` | 传入 `run_id`、工具名和参数。写工具传幂等键，受并发影响的业务对象使用预期版本 |
 
-跨工具切换通过传入目标 `run_id` 完成。工具列表、描述和调用共用注册表，执行时再次验证 run 与场景能力，并按公开侧和控制侧校验入口。现有可写 `call_tool` 直挂配置用于隔离测试和评测。正式产品路径由人在 AgentNexus 系列 案例卡批准，再由受信服务通过 World Adapter 执行。正式配置的写入口隔离由第 7 线的后续验收落地。 [写入边界任务](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/683)
+跨工具切换通过传入目标 `run_id` 完成。工具列表、描述和调用共用注册表，执行时再次验证 run 与场景能力。
+
+- 正式世界绑定由 AgentNexus 系列 服务端启动。读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
+- 服务端独占 `stdio --world-execute` 的进程和 stdio 通道，并持有相同 run 数据库。World Adapter 校验案例卡批准后，通过 `call_tool` 的顶层 `authorization_ref` 传入宿主签发的批准关联，业务参数内仍使用 `idempotency_key`。批准关联为 1–256 字节的非空文本，禁止首尾空白和控制字符。写入成功回执带原值。同一 run 和幂等键须沿用原批准关联，发生冲突时返回 `IDEMPOTENCY_CONFLICT`。回执查询与生产读取使用既有业务投影。
+- 进程分离由宿主管理。受信通道、运行库和隔离工具入口由宿主限制访问。正式 Agent 经 World Adapter 使用该世界。隔离测试以 `stdio --scenario-tools` 启动，按需加 `--control-tools` 使用评测数据及控制工具。 [写入边界任务](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/683)
 
 MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用独立于 Agent 工具面的控制入口。细粒度业务角色与审批的模拟是后续契约设计项。测试进程从隔离的控制接口读取答案和未来轨迹。可预期的业务拒绝使用结构化结果，包含稳定错误码、相关对象、是否可重试及可公开的阻塞原因。MCP 协议工具错误由 AgentNexus 系列 统一映射为宿主错误。
 

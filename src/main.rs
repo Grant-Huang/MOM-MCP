@@ -47,9 +47,20 @@ enum Mode {
         db: PathBuf,
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=60_000))]
         response_delay_ms: u64,
+        /// Expose scenario tools against an isolated test database.
         #[arg(long)]
         scenario_tools: bool,
-        #[arg(long, requires = "scenario_tools")]
+        /// Serve observations for a host-managed Mock MES world.
+        #[arg(long, conflicts_with_all = ["scenario_tools", "world_execute"])]
+        world_read_only: bool,
+        /// Serve the host's private Mock MES execution channel.
+        #[arg(long, conflicts_with = "scenario_tools")]
+        world_execute: bool,
+        #[arg(
+            long,
+            requires = "scenario_tools",
+            conflicts_with_all = ["world_read_only", "world_execute"]
+        )]
         control_tools: bool,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
@@ -108,25 +119,31 @@ async fn main() -> anyhow::Result<()> {
             db,
             response_delay_ms,
             scenario_tools,
+            world_read_only,
+            world_execute,
             control_tools,
             production,
         } => {
             let production = production.source();
+            use catalog::ScenarioAccess;
+            let access = if world_read_only {
+                Some(ScenarioAccess::ReadOnly)
+            } else if world_execute {
+                Some(ScenarioAccess::Execute)
+            } else {
+                scenario_tools.then_some(ScenarioAccess::Test {
+                    control: control_tools,
+                })
+            };
             anyhow::ensure!(
-                scenario_tools || production.is_none(),
-                "production settings require scenario tools"
+                access.is_some() || production.is_none(),
+                "production settings require a scenario endpoint"
             );
-            probe::Probe::new(
-                db,
-                response_delay_ms,
-                scenario_tools,
-                control_tools,
-                production,
-            )?
-            .serve(rmcp::transport::stdio())
-            .await?
-            .waiting()
-            .await?;
+            probe::Probe::new(db, response_delay_ms, access, production)?
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
         }
         Mode::SettingsStdio {
             site,

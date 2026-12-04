@@ -11,28 +11,30 @@ use rmcp::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
+use crate::catalog::ScenarioAccess;
+
 #[derive(Clone)]
 pub struct Probe {
     db: PathBuf,
     response_delay_ms: u64,
-    scenarios: Option<crate::scenario::Scenarios>,
-    control_tools: bool,
+    scenarios: Option<(crate::scenario::Scenarios, ScenarioAccess)>,
 }
 
 impl Probe {
     pub fn new(
         db: PathBuf,
         response_delay_ms: u64,
-        scenario_tools: bool,
-        control_tools: bool,
+        access: Option<ScenarioAccess>,
         production: Option<crate::production_settings::Source>,
     ) -> anyhow::Result<Self> {
-        let scenarios = scenario_tools
-            .then(|| crate::scenario::Scenarios::new(db.clone(), production))
+        let scenarios = access
+            .map(|access| {
+                crate::scenario::Scenarios::new(db.clone(), production)
+                    .map(|scenarios| (scenarios, access))
+            })
             .transpose()?;
         let probe = Self {
             scenarios,
-            control_tools,
             db,
             response_delay_ms,
         };
@@ -127,9 +129,9 @@ impl ServerHandler for Probe {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        if self.scenarios.is_some() {
+        if let Some((_, access)) = &self.scenarios {
             return Ok(ListToolsResult::with_all_items(crate::catalog::tools(
-                self.control_tools,
+                *access,
             )));
         }
         let output = json!({"type":"object","required":["ok","code","revision","value"],"properties":{
@@ -171,16 +173,11 @@ impl ServerHandler for Probe {
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if self.scenarios.is_some() || !matches!(request.name.as_ref(), "get_probe" | "set_probe") {
-            let Some(scenarios) = self.scenarios.clone() else {
+            let Some((scenarios, access)) = self.scenarios.clone() else {
                 return Err(ErrorData::invalid_params("Unknown tool", None));
             };
-            let control = self.control_tools;
             let result = tokio::task::spawn_blocking(move || {
-                scenarios.invoke(
-                    &request.name,
-                    request.arguments.unwrap_or_default(),
-                    control,
-                )
+                scenarios.invoke(&request.name, request.arguments.unwrap_or_default(), access)
             })
             .await
             .map_err(|_| ErrorData::internal_error("Scenario worker failed", None))?

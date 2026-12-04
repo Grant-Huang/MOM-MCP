@@ -43,7 +43,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 
 从首页进入「场景验收台」，加载 CNC、SMT 或按单装配夹具。每次打开生成独立的 `run_id`；切换后可重新搜索并复查各自的物料状态。P2 的虚拟时间由服务端持有，按评测控制请求和模型规则推进。
 
-AgentNexus 系列 可使用 [P1 示例配置](config/agentnexus.p1.toml) 启用场景工具。可信调用端可用 `register-scenario` 注册定义：
+隔离测试可使用 [P1 示例配置](config/agentnexus.p1.toml) 启用场景工具。正式宿主使用 `stdio --world-read-only` 和私有的 `stdio --world-execute`，调用参数见 [接入设计](docs/DESIGN.md#mcp-与运行实例)。可信调用端可用 `register-scenario` 注册定义：
 
 ```sh
 cargo run --locked -- register-scenario --db scenarios.sqlite3 --file /path/to/my-scenario.json
@@ -65,7 +65,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate
 cargo run --locked -- web --db p2-test.sqlite3 --control-tools
 ```
 
-评测 stdio 进程可使用 `stdio --scenario-tools --control-tools`。控制方通过 `advance_run` 指定事件和时间预算，`intervene_run` 根据当前服务端时刻安排维修，并可通过 `inspect_run` 获取未来候选、诊断、重放记录及重新执行的校验结果。普通 Agent 配置只启动 `--scenario-tools`。
+评测 stdio 进程可使用 `stdio --scenario-tools --control-tools`。控制方通过 `advance_run` 指定事件和时间预算，`intervene_run` 根据当前服务端时刻安排维修，并可通过 `inspect_run` 获取未来候选、诊断、重放记录及重新执行的校验结果。隔离评测中的 Agent 使用 `--scenario-tools`。
 
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P2 --gate

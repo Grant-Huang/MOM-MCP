@@ -4,12 +4,12 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    catalog::{self, Action},
+    catalog::{self, Action, ScenarioAccess},
     production_settings::{self, RunSettings, Source},
     simulation::{self, Command, Simulation},
 };
@@ -876,6 +876,10 @@ impl Scenarios {
              CREATE TABLE IF NOT EXISTS scenario_requests (
                  run TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, response TEXT NOT NULL,
                  PRIMARY KEY (run, key)
+             );
+             CREATE TABLE IF NOT EXISTS scenario_write_authorizations (
+                 run TEXT NOT NULL, key TEXT NOT NULL, authorization_ref TEXT NOT NULL,
+                 PRIMARY KEY (run, key)
              );"
         )?;
         for source in [
@@ -1022,16 +1026,48 @@ impl Scenarios {
         &self,
         name: &str,
         args: Map<String, Value>,
-        control: bool,
+        access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
-        let Some(tool) = catalog::gateway(name).filter(|tool| control || !tool.control) else {
+        let Some(tool) = catalog::gateway(name).filter(|tool| access.control() || !tool.control)
+        else {
             return Ok(reject("UNKNOWN_TOOL", "name").json());
         };
-        if let Err(error) = catalog::validate(&tool.input_schema(control), &args) {
+        let write = !matches!(access, ScenarioAccess::Test { .. })
+            && matches!(name, "call_tool" | "describe_tool")
+            && args
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(Action::named)
+                .is_some_and(|action| action.spec().effect == "write");
+        if access == ScenarioAccess::ReadOnly && (!tool.read_only(access) || write) {
+            return Ok(reject("ACCESS_DENIED", "name").json());
+        }
+        if let Err(error) = catalog::validate(&tool.input_schema(access), &args) {
             return Ok(error.json());
         }
-        match self.dispatch(name, &args, control)? {
-            Ok(value) => Ok(value),
+        let authorization = if access == ScenarioAccess::Execute && name == "call_tool" && write {
+            let Some(reference) = args.get("authorization_ref").and_then(Value::as_str) else {
+                return Ok(reject("APPROVAL_REQUIRED", "authorization_ref").json());
+            };
+            if reference.trim() != reference
+                || reference.len() > 256
+                || reference.chars().any(char::is_control)
+            {
+                return Ok(Rejection::invalid("authorization_ref").json());
+            }
+            Some(reference)
+        } else {
+            None
+        };
+        match self.dispatch(name, &args, access, authorization)? {
+            Ok(mut value) => {
+                if let Some(reference) = authorization
+                    && value["ok"] == true
+                {
+                    value["authorization_ref"] = reference.into();
+                }
+                Ok(value)
+            }
             Err(error) => Ok(error.json()),
         }
     }
@@ -1040,15 +1076,24 @@ impl Scenarios {
         &self,
         name: &str,
         args: &Map<String, Value>,
-        control: bool,
+        access: ScenarioAccess,
+        authorization: Option<&str>,
     ) -> anyhow::Result<Result<Value, Rejection>> {
+        let control = access.control();
         let mut conn = self.connect()?;
+        if access == ScenarioAccess::ReadOnly {
+            conn.pragma_update(None, "query_only", true)?;
+        }
         if name == "list_scenarios" {
             let mut query =
                 conn.prepare("SELECT definition FROM scenario_definitions ORDER BY id, version")?;
             let mut scenarios = Vec::new();
             for row in query.query_map([], |r| r.get::<_, String>(0))? {
-                let spec: Definition = serde_json::from_str(&row?)?;
+                let mut spec: Definition = serde_json::from_str(&row?)?;
+                if access == ScenarioAccess::ReadOnly {
+                    spec.capabilities
+                        .retain(|action| action.spec().effect == "read");
+                }
                 let mut scenario = json!({"scenario_id":spec.scenario_id,"version":spec.version,
                     "title":spec.title,"capabilities":spec.capabilities});
                 if control {
@@ -1123,7 +1168,11 @@ impl Scenarios {
         }
 
         let run = args["run_id"].as_str().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn.transaction_with_behavior(if access == ScenarioAccess::ReadOnly {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        })?;
         let record = tx
             .query_row(
                 "SELECT scenario,version,seed,closed,cursor FROM scenario_runs WHERE id=?1",
@@ -1323,7 +1372,8 @@ impl Scenarios {
             .capabilities
             .iter()
             .copied()
-            .chain(handoff_enabled.then_some(Action::ListShiftHandoff));
+            .chain(handoff_enabled.then_some(Action::ListShiftHandoff))
+            .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
                 json!({"ok":true,"tools":catalog::search(capabilities, args)}),
@@ -1459,6 +1509,17 @@ impl Scenarios {
         let parameters = args["arguments"].as_object().unwrap();
         if let Err(error) = catalog::validate(&spec.input, parameters) {
             return Ok(Err(error));
+        }
+        if access == ScenarioAccess::Execute && spec.effect == "write" {
+            let Some(reference) = authorization else {
+                return Ok(Err(reject("APPROVAL_REQUIRED", "authorization_ref")));
+            };
+            let Some(key) = parameters.get("idempotency_key").and_then(Value::as_str) else {
+                return Ok(Err(Rejection::invalid("idempotency_key")));
+            };
+            if !bind_write_authorization(&tx, run, key, reference)? {
+                return Ok(Err(reject("IDEMPOTENCY_CONFLICT", "idempotency_key")));
+            }
         }
         if matches!(
             action,
@@ -2495,6 +2556,32 @@ impl Scenarios {
         tx.commit()?;
         Ok(Ok(response))
     }
+}
+
+fn bind_write_authorization(
+    tx: &Transaction<'_>,
+    run: &str,
+    key: &str,
+    reference: &str,
+) -> rusqlite::Result<bool> {
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT authorization_ref FROM scenario_write_authorizations WHERE run=?1 AND key=?2",
+            params![run, key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(existing) = existing {
+        return Ok(existing == reference);
+    }
+    // Commit with the business write. A previously issued isolated-test receipt cannot be reassigned.
+    let inserted = tx.execute(
+        "INSERT INTO scenario_write_authorizations
+         SELECT ?1,?2,?3 WHERE NOT EXISTS
+         (SELECT 1 FROM scenario_requests WHERE run=?1 AND key=?2)",
+        params![run, key, reference],
+    )?;
+    Ok(inserted == 1)
 }
 
 fn run_view(
