@@ -1601,3 +1601,19 @@ spec = "acceptance/P17.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P17-04 Preview and activate a work center workshop change" }
+
+[[case]]
+id = "P18-01"
+phase = "P18"
+spec = "acceptance/P18.md"
+features = ["F04", "F08", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p18_01_default_item_unit_is_pinned_to_the_run" }
+
+[[case]]
+id = "P18-UI"
+phase = "P18"
+spec = "acceptance/P18.md"
+features = ["F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P18-UI Preview and activate a default material unit" }

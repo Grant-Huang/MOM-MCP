@@ -65,6 +65,8 @@ struct Calendar {
     timezone: Tz,
     work_centers: Vec<Center>,
     shifts: Vec<Shift>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_item_unit: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -97,6 +99,10 @@ impl RunSettings {
 
     pub(crate) fn version(&self) -> u64 {
         self.calendar.active_version
+    }
+
+    pub(crate) fn default_item_unit(&self) -> Option<&str> {
+        self.calendar.default_item_unit.as_deref()
     }
 
     pub(crate) fn dispatch_rejection(
