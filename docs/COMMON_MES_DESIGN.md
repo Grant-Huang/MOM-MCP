@@ -37,7 +37,7 @@ P8D 提供外部检验规格引用与质量门禁。规格版本与收货检验�
 | P9C | 预留、领退及转储 | `reserve_material`、`list_reservations`、`release_reservation`、`pick_material`、`unpick_material`、`issue_material_to_operation`、`return_unused_material`、`create_stock_transfer`、`post_stock_transfer`、`reverse_inventory_movement` | 两张工单争料不会超额。领料绑定实际批次和工序；部分报工按发料记录分摊实际投入。退料及冲销能恢复原库位，且保留原事务。 |
 | P9D | WIP、质量联动、谱系 | `get_wip`、`move_wip`、`split_wip_lot`、`merge_wip_lots`、`record_operation_output`、`trace_lot_forward`、`trace_serial_backward`、`list_genealogy_edges`、`receive_work_order_output`、`reconcile_work_order` | 跨批部分报工后，投入、产出、废品和剩余量可对账。工序谱系保留有效记录与纠正链。 |
 
-初始目录共 **83 项候选业务契约**，P8B–P8D 36 项，P9A–P9D 47 项。候选包含现有能力的统一迁移与新增能力。上线数量以可发现且通过契约验收的目录为准。8 个 AgentNexus 直挂入口继续复用。
+初始目录共 **83 项候选业务契约**，P8B–P8D 36 项，P9A–P9D 47 项。候选包含现有能力的统一迁移与新增能力。上线数量以可发现且通过契约验收的目录为准。8 个 AgentOne 直挂入口继续复用。
 
 P12 的 `get_assembly_as_built` 按成品序列号读取冻结 BOM、实际发料批次和报工更正历史。清单由报工及原始批次台账投影，沿用原报工标识和冲销状态。替代资格按该次报工记录读取。 [P12 验收](acceptance/P12.md#按序列号查询实装清单)
 
@@ -68,4 +68,4 @@ P12 的 `get_assembly_as_built` 按成品序列号读取冻结 BOM、实际发�
 
 ## 设置类 MCP 待办
 
-生产动作与配置动作使用不同的权限和审计边界。将来由 AgentNexus 内服使用设置 MCP 自动配置模拟 MES，支持从初始配置到可下达工单的准备流程。工厂结构、工作中心、班次、编号、单位与策略默认值是待调研对象。下一次设计确认配置作用域、影响预览、生效与回滚契约，以及设置层和主数据层的分工。当前 83 项候选业务契约按生产业务统计，设置类工具单列待办。详见 [深化路线图](MES_EXPANSION_PLAN.md#待办--mes-设置-mcp)。
+生产动作与配置动作使用不同的权限和审计边界。将来由 AgentOne 内服使用设置 MCP 自动配置模拟 MES，支持从初始配置到可下达工单的准备流程。工厂结构、工作中心、班次、编号、单位与策略默认值是待调研对象。下一次设计确认配置作用域、影响预览、生效与回滚契约，以及设置层和主数据层的分工。当前 83 项候选业务契约按生产业务统计，设置类工具单列待办。详见 [深化路线图](MES_EXPANSION_PLAN.md#待办--mes-设置-mcp)。

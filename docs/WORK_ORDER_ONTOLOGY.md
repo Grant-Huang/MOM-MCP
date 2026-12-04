@@ -1,6 +1,6 @@
 # 工单观测本体约定 v0.1
 
-候选版本，待 MOM-MCP 与 AgentNexus M3 联审。覆盖可追溯的单工单读取，配合 [Observe 契约](EXTERNAL_ADAPTER_DESIGN.md#m3-observe-联审契约) 使用。
+候选版本，待 MOM-MCP 与 AgentOne M3 联审。覆盖可追溯的单工单读取，配合 [World Adapter Observe 契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md#41-observe) 使用。
 
 v0.1 是首期工单观测切片。中期按来源证据增补对象、关系、状态解释和能力。每个新增定义记录业务含义、适用范围、来源映射版本、反例以及兼容策略。源证据不足时保留原值和映射诊断。Mock 的跨工艺验证可以提出候选概念，跨系统等价仍需各来源证据。 [扩展与联调节点](IMPLEMENTATION_PLAN.md#双主轴路线与准出)
 
@@ -30,7 +30,7 @@ v0.1 是首期工单观测切片。中期按来源证据增补对象、关系、
 
 ## 三系统最低验收
 
-同一个生产 Observe 工单意图须在 Odoo JSON-2、OpenMES HTTP 和 Carbon 社区版 REST 上各执行一次成功读取，并验证来源追溯和源状态、来源内不可见、绑定或凭据失败，以及明确配置来源失败时零模拟调用。保留各来源版本、授权身份的范围和脱敏结果。接口夹具用于离线回归，运行时签收要求各自的实际接口和一次 AgentNexus 串联调用。Carbon 原生 MCP 的授权实例兼容性单独登记。[短期验收台账](acceptance/ADAPTER_READ.md)
+同一个生产 Observe 工单意图须在 Odoo JSON-2、OpenMES HTTP 和 Carbon 社区版 REST 上各执行一次成功读取，并验证来源追溯和源状态、来源内不可见、绑定或凭据失败，以及明确配置来源失败时零模拟调用。保留各来源版本、授权身份的范围和脱敏结果。接口夹具用于离线回归，运行时签收要求各自的实际接口和一次 AgentOne 串联调用。Carbon 原生 MCP 的授权实例兼容性单独登记。[短期验收台账](acceptance/ADAPTER_READ.md)
 
 ### Odoo 源更新时间
 

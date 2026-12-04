@@ -5,7 +5,7 @@
 ## 审计基线
 
 - 2026-11-21（Vancouver），远端默认分支为 `master`，HEAD 为 `94ca6c8ff0f01ae91b1a7fef971a9e3f406e5b54`。候选开发分支 `stage/p8b-order-reads` 的审计提交为 `6a5dadd69593503846c28854e8c1b061cb084376`。默认分支通过远端 HEAD 确认；下次审计重新解析。工作区另有未提交的设计文档。
-- 候选分支有 Rust、MCP stdio、Playwright 和 feature map。验收工作流对 push 与 PR 运行 P8B 本地门槛。严格模式补齐 AgentNexus 与 DES 证据。已有 P8B 本地证据包含 11 项 Playwright 通过、无跳过及 AgentNexus/DES 报告。对应目录为 `test-results/`。历史本地报告的用途是确认曾执行，后续准出需保存和候选 SHA 绑定的证据。 [验收脚本](../../scripts/acceptance.mjs) · [CI 配置](../../.github/workflows/acceptance.yml)
+- 候选分支有 Rust、MCP stdio、Playwright 和 feature map。验收工作流对 push 与 PR 运行 P8B 本地门槛。严格模式补齐 AgentOne 与 DES 证据。已有 P8B 本地证据包含 11 项 Playwright 通过、无跳过及 AgentOne/DES 报告。对应目录为 `test-results/`。历史本地报告的用途是确认曾执行，后续准出需保存和候选 SHA 绑定的证据。 [验收脚本](../../scripts/acceptance.mjs) · [CI 配置](../../.github/workflows/acceptance.yml)
 - 仓库规则与默认分支保护查询返回 Forbidden。Required Checks、Owner 审批、绕过名单、环境保护与凭据作用域均登记为 `NOT_VERIFIED`。候选仓库只有 Acceptance 工作流。平台配置和工作流运行记录需分别取得证据。
 
 证据级别分别为 `DECLARED` 文本声明、`IMPLEMENTED` 实现可定位、`VERIFIED` 正反例有真实执行记录、`ENFORCED` 可信权限边界经验证生效。无法核实的范围用 `NOT_VERIFIED` 标识。登记表独立记录采用状态与证据级别；责任角色待项目负责人指派。
@@ -55,7 +55,7 @@ PR 与 push 工作流中的 `trace-pilot` 独立报告正反例结果，检查�
 | PR | 以 base/head SHA 和依赖影响确定范围。输出授权或特性 ID、风险理由、命令与退出码、通过/失败/跳过、发现、例外及回退影响 |
 | Daily | 从上次成功基线 SHA 检查到默认分支 HEAD，报告累计回归、失败、flaky、权限漂移与重大未决。漏跑支持手动补查，失败保留旧基线 |
 | Weekly | 审查架构漂移、重复根因、审查误报、测试盲区和成本，提出最多三项证据充分的新增、修订或退役建议 |
-| Milestone | 按候选 SHA 验证真实 MCP、浏览器、适用 AgentNexus、状态不变量及恢复；记录 PASS、CONDITIONAL 或 BLOCKED 与责任签署 |
+| Milestone | 按候选 SHA 验证真实 MCP、浏览器、适用 AgentOne、状态不变量及恢复；记录 PASS、CONDITIONAL 或 BLOCKED 与责任签署 |
 
 Daily 和 Weekly 拟采用只读身份和报告工件。PR 所需检查由对应候选 SHA 的工作流出具。验证脚本和保护配置的修改纳入可信评审范围。证据包含检查时间、版本、命令、出处、结果和未知项，排除密钥值及不必要的个人数据。
 
