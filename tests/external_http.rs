@@ -10,6 +10,7 @@ use mom_mcp::external_http::{HttpOrderReader, HttpSource, HttpSourceKind, ReadEr
 use serde_json::{Value, json};
 
 async fn odoo(headers: HeaderMap, Json(request): Json<Value>) -> impl IntoResponse {
+    const ODOO_RESPONSE_LIMIT: usize = 256 * 1024;
     assert_eq!(headers["authorization"], "Bearer local-fixture");
     assert_eq!(headers["x-odoo-database"], "sample-db");
     let id = request["domain"][0][2].as_i64().unwrap();
@@ -20,11 +21,21 @@ async fn odoo(headers: HeaderMap, Json(request): Json<Value>) -> impl IntoRespon
         })
     );
     let row = json!({"id":id,"name":"MO-42","state":"confirmed"});
-    Json(match id {
-        42 => json!([row]),
-        44 => json!([row, row]),
-        _ => json!([]),
-    })
+    match id {
+        42 => Json(json!([row])).into_response(),
+        44 => Json(json!([row, row])).into_response(),
+        45 | 46 => {
+            let mut body = serde_json::to_vec(&json!([row])).unwrap();
+            let size = ODOO_RESPONSE_LIMIT + usize::from(id == 46);
+            body.resize(size, b' ');
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response()
+        }
+        _ => Json(json!([])).into_response(),
+    }
 }
 
 async fn openmes(headers: HeaderMap, Path(id): Path<u64>) -> impl IntoResponse {
@@ -77,6 +88,16 @@ async fn reads_and_classifies_odoo_and_openmes_http_responses() {
     assert_eq!(odoo.read_order("42").await.unwrap().display_number, "MO-42");
     assert_eq!(odoo.read_order("43").await, Err(ReadError::NotVisible));
     assert_eq!(odoo.read_order("44").await, Err(ReadError::InvalidResponse));
+    assert_eq!(
+        odoo.read_order("45")
+            .await
+            .unwrap()
+            .source_status
+            .as_deref(),
+        Some("confirmed")
+    );
+    assert_eq!(odoo.read_order("46").await, Err(ReadError::InvalidResponse));
+    assert_eq!(odoo.read_order("42").await.unwrap().display_number, "MO-42");
     assert_eq!(
         openmes
             .read_order("42")
