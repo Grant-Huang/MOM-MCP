@@ -33,7 +33,7 @@ pub(crate) struct Center {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Shift {
-    shift_id: String,
+    pub(crate) shift_id: String,
     pub(crate) work_center: String,
     pub(crate) start_local: String,
     pub(crate) end_local: String,

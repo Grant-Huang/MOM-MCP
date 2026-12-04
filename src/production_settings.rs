@@ -98,6 +98,14 @@ impl Source {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct WorkCenterShift<'a> {
+    work_center: &'a str,
+    active: bool,
+    shift_id: Option<&'a str>,
+    local_time: String,
+}
+
 impl RunSettings {
     pub(crate) fn site(&self) -> &str {
         &self.calendar.site_id
@@ -136,21 +144,62 @@ impl RunSettings {
             return Ok(None);
         };
         if !self
-            .calendar
-            .work_centers
-            .iter()
-            .any(|configured| configured.work_center == center && configured.active)
+            .work_center(center)
+            .is_some_and(|configured| configured.active)
         {
             return Ok(Some(
                 json!({"ok":false,"code":"WORK_CENTER_UNAVAILABLE","field":field,
                 "work_center":center,"settings_version":self.version()}),
             ));
         }
-        let local = DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
+        let local = self.local_time(clock)?;
+        if self.active_shift(center, &local)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(
+            json!({"ok":false,"code":"WORK_CENTER_OFF_SHIFT","field":field,
+            "work_center":center,"settings_version":self.version(),"local_time":local.to_rfc3339()}),
+        ))
+    }
+
+    pub(crate) fn work_center_shift(
+        &self,
+        center: &str,
+        clock: u64,
+    ) -> anyhow::Result<Option<WorkCenterShift<'_>>> {
+        let Some(configured) = self.work_center(center) else {
+            return Ok(None);
+        };
+        let local = self.local_time(clock)?;
+        let shift = if configured.active {
+            self.active_shift(center, &local)?
+        } else {
+            None
+        };
+        Ok(Some(WorkCenterShift {
+            work_center: &configured.work_center,
+            active: configured.active,
+            shift_id: shift.map(|shift| shift.shift_id.as_str()),
+            local_time: local.to_rfc3339(),
+        }))
+    }
+
+    fn work_center(&self, center: &str) -> Option<&Center> {
+        self.calendar
+            .work_centers
+            .iter()
+            .find(|configured| configured.work_center == center)
+    }
+
+    fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<Tz>> {
+        Ok(DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
             .zip(i64::try_from(clock).ok().and_then(TimeDelta::try_minutes))
             .and_then(|(start, elapsed)| start.checked_add_signed(elapsed))
             .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?
-            .with_timezone(&self.calendar.timezone);
+            .with_timezone(&self.calendar.timezone))
+    }
+
+    fn active_shift(&self, center: &str, local: &DateTime<Tz>) -> anyhow::Result<Option<&Shift>> {
         let time = (local.hour() * 60 + local.minute()) as u16;
         for shift in self
             .calendar
@@ -167,12 +216,9 @@ impl RunSettings {
                 time >= start || time < end
             };
             if on_shift {
-                return Ok(None);
+                return Ok(Some(shift));
             }
         }
-        Ok(Some(
-            json!({"ok":false,"code":"WORK_CENTER_OFF_SHIFT","field":field,
-            "work_center":center,"settings_version":self.version(),"local_time":local.to_rfc3339()}),
-        ))
+        Ok(None)
     }
 }

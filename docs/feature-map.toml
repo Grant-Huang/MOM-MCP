@@ -1697,3 +1697,19 @@ spec = "acceptance/P21.md"
 features = ["F02", "F04", "F09", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P21-UI Continue CNC work across a shift gap" }
+
+[[case]]
+id = "P21-02"
+phase = "P21"
+spec = "acceptance/P21.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p21_02_shift_handoff_projects_open_work_without_writes" }
+
+[[case]]
+id = "P21-03"
+phase = "P21"
+spec = "acceptance/P21.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P21-03 Read the work center handoff from the scenario console" }
