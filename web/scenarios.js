@@ -11,6 +11,11 @@ function show(value) {
 
 function controls() {
   const run = runs.get($("run").value);
+  const site = run?.site_id;
+  const settingsVersion = run?.settings_version;
+  $("run-settings").hidden = !site || settingsVersion == null;
+  $("run-site").textContent = site ?? "";
+  $("run-settings-version").textContent = settingsVersion ?? "";
   $("load").disabled = busy;
   $("scenario").disabled = busy || !scenarios.size;
   $("open").disabled = busy || !scenarios.size;
