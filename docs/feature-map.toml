@@ -1737,3 +1737,19 @@ spec = "acceptance/P22.md"
 features = ["F02", "F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P22-02 Rejoin a multi-day run from a fresh browser session" }
+
+[[case]]
+id = "P23-01"
+phase = "P23"
+spec = "acceptance/P23.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p23_01_cnc_recovers_from_overlapping_operations_exceptions" }
+
+[[case]]
+id = "P23-UI"
+phase = "P23"
+spec = "acceptance/P23.md"
+features = ["F02", "F04", "F09", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P23-UI Distinguish CNC shortage downtime and work-order hold" }
