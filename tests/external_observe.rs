@@ -555,6 +555,71 @@ async fn shared_origin_reads_with_each_sites_bound_credential() {
     task.abort();
 }
 
+#[tokio::test]
+async fn shared_odoo_origin_uses_each_sites_bound_database_and_credential() {
+    use axum::{http::HeaderMap, routing::post};
+
+    async fn order(headers: HeaderMap, Json(query): Json<serde_json::Value>) -> impl IntoResponse {
+        assert_eq!(query["domain"], json!([["id", "=", 4242]]));
+        let status = match (
+            headers["x-odoo-database"].to_str().unwrap(),
+            headers["authorization"].to_str().unwrap(),
+        ) {
+            ("db-a", "Bearer site-a-fixture") => "draft",
+            ("db-b", "Bearer site-b-fixture") => "confirmed",
+            _ => return StatusCode::UNAUTHORIZED.into_response(),
+        };
+        Json(json!([{"id":4242,"name":"MO-42","state":status}])).into_response()
+    }
+
+    let router = Router::new().route("/json/2/mrp.production/search_read", post(order));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let service = ExternalObserve::new(
+        [
+            ("site-a", "db-a", "site-a-fixture"),
+            ("site-b", "db-b", "site-b-fixture"),
+        ]
+        .map(|(site, database, token)| HttpSource {
+            kind: HttpSourceKind::Odoo { database },
+            instance: "odoo",
+            ..source(&origin, site, token)
+        }),
+    )
+    .unwrap();
+    for (site, world_id, expected) in [
+        ("site-a", "world-a", "draft"),
+        ("site-b", "world-b", "confirmed"),
+        ("site-a", "world-a", "draft"),
+    ] {
+        let observed = service
+            .observe(
+                WorkOrderSelection {
+                    world_id,
+                    object_ref: "opaque-ref",
+                },
+                |selection| async move {
+                    assert_eq!(selection.world_id, world_id);
+                    Some(AuthorizedWorkOrder {
+                        scope: SourceScope {
+                            tenant: "tenant-a",
+                            site,
+                            instance: "odoo",
+                        },
+                        source_id: "4242",
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(observed.display_number, "MO-42");
+        assert_eq!(observed.source_status.as_deref(), Some(expected), "{site}");
+    }
+    task.abort();
+}
+
 #[test]
 fn invalid_source_configuration_rejects_entire_registry() {
     use mom_mcp::external_http::ReadError;
