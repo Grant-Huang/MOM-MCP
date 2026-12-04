@@ -62,4 +62,4 @@ CSV 采用 UTF-8 和表头。按 `capability` 筛选业务意图，按 `descript
 
 运行 `node docs/references/mcp/carbon-community-smoke.mjs`。它先用各自的用户会话确认两条工单存在且属于不同公司，再交叉读取。查询按工单 ID 精确匹配，省略公司过滤，因此空数组验证的是源端可见范围。任一 HTTP 错误、重复响应或跨公司记录可见均使脚本失败。通过时只输出两次本公司读取和两次跨公司读取的结果分类。
 
-记录部署版本、测试角色范围和脱敏结果。通过后继续使用同一组工单完成 [AgentNexus 短期验收](../../acceptance/ADAPTER_READ.md)。离线执行 `node --test docs/references/mcp/carbon-community-smoke.test.mjs`。
+记录部署版本、测试角色范围和脱敏结果。通过后继续使用同一组工单完成 [AgentOne 短期验收](../../acceptance/ADAPTER_READ.md)。离线执行 `node --test docs/references/mcp/carbon-community-smoke.test.mjs`。
