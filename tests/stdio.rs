@@ -10126,3 +10126,137 @@ async fn p16_07_production_runs_use_pinned_site_shifts() {
         "UNKNOWN_TOOL"
     );
 }
+
+#[tokio::test]
+async fn p17_01_settings_show_the_bound_site_structure() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("settings.sqlite3");
+    let connect = |site: &str, options: &[&str]| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["settings-stdio", "--site", site, "--db"])
+            .arg(&db)
+            .args(options);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let site_a = connect(
+        "SITE-A",
+        &["--draft-tools", "--activation-actor", "planner"],
+    )
+    .await
+    .unwrap();
+    let site_b = connect("SITE-B", &[]).await.unwrap();
+    let tool = "get_mes_settings";
+    let tools = site_b.peer().list_tools(None).await.unwrap().tools;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, tool);
+    assert_eq!(
+        tools[0].annotations.as_ref().unwrap().read_only_hint,
+        Some(true)
+    );
+    let original = call(&site_a, tool, json!({})).await;
+    let other = call(&site_b, tool, json!({})).await;
+    let structure = "site_structure";
+    assert_eq!(
+        original[structure]["organization"]["organization_id"],
+        "ORG-A"
+    );
+    assert_eq!(other[structure]["organization"]["organization_id"], "ORG-B");
+    assert_eq!(original[structure]["plant"]["site_id"], "SITE-A");
+    assert_eq!(other[structure]["plant"]["site_id"], "SITE-B");
+    let workshops = |value: &Value| value[structure]["plant"]["workshops"].clone();
+    assert_eq!(
+        workshops(&original)[0]["work_centers"],
+        json!([{"work_center":"MACH-01","active":true}])
+    );
+    assert_eq!(
+        workshops(&other)[0]["work_centers"],
+        json!([{"work_center":"CELL-A","active":true}])
+    );
+    assert_eq!(
+        call(&site_b, tool, json!({"site_id":"SITE-A"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    let draft = json!({"draft_id":"STRUCTURE","base_version":1,"idempotency_key":"draft",
+        "work_centers":[{"work_center":"LOCAL-01","active":true},{"work_center":"CELL-A","active":true},
+            {"work_center":"MACH-02","active":true},{"work_center":"MACH-01","active":false}],"shifts":[]});
+    assert_eq!(
+        call(&site_a, "create_mes_settings_draft", draft).await["ok"],
+        true
+    );
+    let preview = call(
+        &site_a,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"STRUCTURE"}),
+    )
+    .await;
+    assert_eq!(call(&site_a, tool, json!({})).await, original);
+    let activated = call(&site_a, "activate_mes_settings_draft", json!({"draft_id":"STRUCTURE",
+        "candidate_fingerprint":preview["candidate_fingerprint"],"idempotency_key":"activate","reason":"调整工位"
+    })).await;
+    assert_eq!(activated["active_version"], 2);
+    let active = call(&site_a, tool, json!({})).await;
+    assert_eq!(active["active_version"], 2);
+    let a_workshops = workshops(&active);
+    assert_eq!(a_workshops[0]["workshop_id"], "SHOP-A-MACHINING");
+    assert_eq!(
+        a_workshops[0]["work_centers"],
+        json!([
+            {"work_center":"MACH-01","active":false},{"work_center":"MACH-02","active":true}
+        ])
+    );
+    assert_eq!(a_workshops[1]["workshop_id"], "SHOP-A-ASSEMBLY");
+    assert_eq!(
+        a_workshops[1]["work_centers"],
+        json!([{"work_center":"CELL-A","active":true}])
+    );
+    assert_eq!(workshops(&other)[0]["workshop_id"], "SHOP-B-ASSEMBLY");
+    assert_eq!(a_workshops[2]["work_centers"], json!([]));
+    assert_eq!(
+        active[structure]["plant"]["unassigned_work_centers"],
+        json!([{"work_center":"LOCAL-01","active":true}])
+    );
+    assert_eq!(call(&site_b, tool, json!({})).await, other);
+    assert_eq!(
+        call(
+            &site_a,
+            "restore_mes_settings_version",
+            json!({"version":1,"expected_version":2,
+        "idempotency_key":"restore","reason":"恢复原配置"})
+        )
+        .await["active_version"],
+        3
+    );
+    let restored = call(&site_a, tool, json!({})).await;
+    assert_eq!(restored["active_version"], 3);
+    assert_eq!(restored[structure], original[structure]);
+
+    let (production, _child) =
+        connect_mode(&dir.path().join("production.sqlite3"), "0", true).await;
+    let list = production.peer().list_tools(None).await.unwrap().tools;
+    assert!(!list.iter().any(|entry| entry.name == tool));
+    let run = open(&production, "cnc").await;
+    assert_eq!(
+        call(
+            &production,
+            "search_tools",
+            json!({"run_id":run,"query":tool})
+        )
+        .await["tools"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &production,
+            "describe_tool",
+            json!({"run_id":run,"name":tool})
+        )
+        .await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(&production, tool, json!({})).await["code"],
+        "UNKNOWN_TOOL"
+    );
+}

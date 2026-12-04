@@ -20,6 +20,7 @@ mod routes;
 mod scenario;
 mod settings;
 mod settings_drafts;
+mod settings_structure;
 mod settings_versions;
 mod simulation;
 mod smt;

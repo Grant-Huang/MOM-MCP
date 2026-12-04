@@ -2,15 +2,45 @@ const result = document.getElementById("result");
 const draft = document.getElementById("draft");
 const activationDraft = document.getElementById("activation-draft");
 const activationFingerprint = document.getElementById("activation-fingerprint");
+const structure = document.getElementById("site-structure");
+let latestRequest = 0;
 async function invoke(name, arguments_) {
-  const response = await fetch("/api/settings", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, arguments: arguments_ }),
-  });
-  const value = await response.json();
-  result.textContent = JSON.stringify(value, null, 2);
-  return value;
+  const request = ++latestRequest;
+  structure.hidden = true;
+  try {
+    const response = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, arguments: arguments_ }),
+    });
+    const value = await response.json();
+    if (request !== latestRequest) return;
+    result.textContent = JSON.stringify(value, null, 2);
+    if (name === "get_mes_settings" && value.ok) showStructure(value.site_structure);
+    if (name === "preview_mes_settings_draft" && value.ok) {
+      activationDraft.value = value.draft_id;
+      activationFingerprint.value = value.candidate_fingerprint;
+    }
+  } catch (error) {
+    if (request === latestRequest) throw error;
+  }
+}
+function workshopItem(name, centers) {
+  const workshop = document.createElement("li");
+  workshop.textContent = name;
+  const list = document.createElement("ul");
+  for (const center of centers) {
+    const item = document.createElement("li");
+    item.textContent = center.work_center + (center.active ? " · 启用" : " · 停用");
+    list.append(item);
+  }
+  if (!centers.length) {
+    const item = document.createElement("li");
+    item.textContent = "暂无工作中心";
+    list.append(item);
+  }
+  workshop.append(list);
+  return workshop;
 }
 function on(id, handler) {
   document.getElementById(id).onclick = async () => {
@@ -21,17 +51,23 @@ function on(id, handler) {
     }
   };
 }
+function showStructure({ organization, plant }) {
+  document.getElementById("organization").textContent = organization.name + " · " + organization.organization_id;
+  document.getElementById("plant").textContent = plant.name + " · " + plant.site_id;
+  const workshops = plant.workshops.map(workshop => workshopItem(workshop.name, workshop.work_centers));
+  if (plant.unassigned_work_centers.length) {
+    workshops.push(workshopItem("未归属车间", plant.unassigned_work_centers));
+  }
+  document.getElementById("workshops").replaceChildren(...workshops);
+  structure.hidden = false;
+}
 on("read", () => invoke("get_mes_settings", {}));
 on("create", () => invoke("create_mes_settings_draft", JSON.parse(draft.value)));
 on("validate", () => invoke("validate_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id }));
-on("preview", async () => {
+on("preview", () => {
   activationDraft.value = "";
   activationFingerprint.value = "";
-  const value = await invoke("preview_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id });
-  if (value.ok) {
-    activationDraft.value = value.draft_id;
-    activationFingerprint.value = value.candidate_fingerprint;
-  }
+  return invoke("preview_mes_settings_draft", { draft_id: JSON.parse(draft.value).draft_id });
 });
 function changeDetails() {
   return {
