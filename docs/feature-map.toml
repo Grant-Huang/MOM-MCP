@@ -1585,3 +1585,19 @@ spec = "acceptance/P17.md"
 features = ["F04", "F15"]
 layers = ["playwright"]
 tests = { playwright = "P17-02 Keep the activation fields aligned with the latest preview" }
+
+[[case]]
+id = "P17-03"
+phase = "P17"
+spec = "acceptance/P17.md"
+features = ["F04", "F15"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p17_03_workshop_assignments_follow_settings_versions" }
+
+[[case]]
+id = "P17-04"
+phase = "P17"
+spec = "acceptance/P17.md"
+features = ["F04", "F15"]
+layers = ["playwright"]
+tests = { playwright = "P17-04 Preview and activate a work center workshop change" }

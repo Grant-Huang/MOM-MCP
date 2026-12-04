@@ -148,3 +148,39 @@ test("P17-02 Keep the activation fields aligned with the latest preview", async 
     releaseFirst();
   }
 });
+
+test("P17-04 Preview and activate a work center workshop change", async ({ page }) => {
+  await page.goto("/settings");
+  const status = page.getByRole("status");
+  const read = page.getByRole("button", { name: "读取工作中心与班次" });
+  await read.click();
+  await expect(status).toContainText('"site_structure"');
+  const before = JSON.parse(await status.textContent());
+  const active = page.getByRole("region", { name: "组织与工厂结构", exact: true });
+  const shop = (region, name) => region.locator("#workshops > li").filter({ hasText: name });
+  await expect(shop(active, "机加工车间")).toContainText("MACH-01");
+  const draft = {
+    draft_id: `MOVE-${before.active_version}`,
+    base_version: before.active_version,
+    idempotency_key: `workshop-draft-${before.active_version}`,
+    work_centers: before.work_centers,
+    shifts: before.shifts,
+    workshop_assignments: { "MACH-01": "SHOP-A-ASSEMBLY" },
+  };
+  await page.getByLabel("草稿参数").fill(JSON.stringify(draft));
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(status).toContainText(`"draft_id": "${draft.draft_id}"`);
+  await page.getByRole("button", { name: "预览影响" }).click();
+  const proposed = page.getByRole("region", { name: "候选组织与工厂结构", exact: true });
+  await expect(shop(proposed, "装配车间")).toContainText("MACH-01");
+  await expect(shop(proposed, "机加工车间")).not.toContainText("MACH-01");
+  await expect(active).toBeHidden();
+
+  await page.getByLabel("变更原因").fill("调整工作中心归属");
+  await page.getByLabel("幂等键").fill(`workshop-activate-${before.active_version}`);
+  await page.getByRole("button", { name: "启用已预览设置" }).click();
+  await expect(status).toContainText(`"active_version": ${before.active_version + 1}`);
+  await read.click();
+  await expect(shop(active, "装配车间")).toContainText("MACH-01");
+  await expect(shop(active, "机加工车间")).not.toContainText("MACH-01");
+});

@@ -10260,3 +10260,198 @@ async fn p17_01_settings_show_the_bound_site_structure() {
         "UNKNOWN_TOOL"
     );
 }
+
+#[tokio::test]
+async fn p17_03_workshop_assignments_follow_settings_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("settings.sqlite3");
+    let connect = |site: &str| {
+        let mut command = Command::new(acceptance_binary());
+        command
+            .args(["settings-stdio", "--site", site, "--db"])
+            .arg(&db)
+            .args(["--draft-tools", "--activation-actor", "planner"]);
+        ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+    };
+    let settings = connect("SITE-A").await.unwrap();
+    let create = "create_mes_settings_draft";
+    let validate = "validate_mes_settings_draft";
+    let preview = "preview_mes_settings_draft";
+    let activate = "activate_mes_settings_draft";
+    let get = "get_mes_settings";
+    let draft = |id, base| {
+        json!({"draft_id":id,"base_version":base,"idempotency_key":id,
+        "work_centers":[{"work_center":"MACH-01","active":true}],
+        "shifts":[{"shift_id":"SHIFT-1","work_center":"MACH-01","start_local":"08:00","end_local":"16:00"}]})
+    };
+    let mut invalid = draft("BAD", 1);
+    invalid["workshop_assignments"] =
+        json!({"MACH-01":"SHOP-B-ASSEMBLY","MISSING":"SHOP-A-QUALITY"});
+    assert_eq!(call(&settings, create, invalid).await["ok"], true);
+    let errors = call(&settings, validate, json!({"draft_id":"BAD"})).await;
+    assert_eq!(
+        errors["issues"],
+        json!([
+            {"code":"WORKSHOP_NOT_FOUND","work_center":"MACH-01","workshop_id":"SHOP-B-ASSEMBLY"},
+            {"code":"WORK_CENTER_NOT_FOUND","work_center":"MISSING"}
+        ])
+    );
+    assert_eq!(
+        call(&settings, preview, json!({"draft_id":"BAD"})).await["code"],
+        "DRAFT_INVALID"
+    );
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            json!({"draft_id":"BAD","candidate_fingerprint":"0".repeat(64),
+            "idempotency_key":"bad","reason":"校验无效归属"})
+        )
+        .await["code"],
+        "DRAFT_INVALID"
+    );
+
+    let original = call(&settings, get, json!({})).await;
+    assert_eq!(
+        call(&settings, create, draft("LEGACY", 1)).await["ok"],
+        true
+    );
+    let legacy = call(&settings, preview, json!({"draft_id":"LEGACY"})).await;
+    assert!(legacy["proposed"].get("workshop_assignments").is_none());
+    let mut move_center = draft("MOVE", 1);
+    move_center["workshop_assignments"] = json!({"MACH-01":"SHOP-A-ASSEMBLY"});
+    let created = call(&settings, create, move_center.clone()).await;
+    assert_eq!(created["ok"], true);
+    let changed = call(&settings, preview, json!({"draft_id":"MOVE"})).await;
+    assert_eq!(changed["changed"], json!(["workshop_assignments"]));
+    let tree = &changed["site_structure"]["plant"];
+    assert_eq!(tree["workshops"][0]["work_centers"], json!([]));
+    assert_eq!(
+        tree["workshops"][1]["work_centers"][0]["work_center"],
+        "MACH-01"
+    );
+    assert_ne!(
+        changed["candidate_fingerprint"],
+        legacy["candidate_fingerprint"]
+    );
+    assert_eq!(call(&settings, get, json!({})).await, original);
+    let activation = |draft_id, key, fingerprint: &Value| {
+        json!({"draft_id":draft_id,"idempotency_key":key,
+        "candidate_fingerprint":fingerprint,"reason":"调整车间"})
+    };
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            activation("MOVE", "wrong", &legacy["candidate_fingerprint"])
+        )
+        .await["code"],
+        "CANDIDATE_MISMATCH"
+    );
+    let first_request = activation("MOVE", "move", &changed["candidate_fingerprint"]);
+    let first = call(&settings, activate, first_request.clone()).await;
+    assert_eq!(first["active_version"], 2);
+    settings.cancel().await.unwrap();
+    let settings = connect("SITE-A").await.unwrap();
+    assert_eq!(call(&settings, create, move_center).await, created);
+    assert_eq!(call(&settings, activate, first_request).await, first);
+    assert_eq!(
+        call(&settings, get, json!({})).await["site_structure"],
+        changed["site_structure"]
+    );
+
+    let retain = draft("RETAIN", 2);
+    assert_eq!(call(&settings, create, retain).await["ok"], true);
+    let retained = call(&settings, preview, json!({"draft_id":"RETAIN"})).await;
+    assert_eq!(
+        retained["proposed"]["workshop_assignments"],
+        json!({"MACH-01":"SHOP-A-ASSEMBLY"})
+    );
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            activation("RETAIN", "retain", &retained["candidate_fingerprint"])
+        )
+        .await["active_version"],
+        3
+    );
+    let mut unlink = draft("UNLINK", 3);
+    unlink["workshop_assignments"] = json!({"MACH-01":null});
+    assert_eq!(call(&settings, create, unlink).await["ok"], true);
+    let unassigned = call(&settings, preview, json!({"draft_id":"UNLINK"})).await;
+    assert_eq!(
+        unassigned["site_structure"]["plant"]["unassigned_work_centers"][0]["work_center"],
+        "MACH-01"
+    );
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            activation("UNLINK", "unlink", &unassigned["candidate_fingerprint"])
+        )
+        .await["active_version"],
+        4
+    );
+    assert_eq!(
+        call(&settings, get, json!({})).await["site_structure"],
+        unassigned["site_structure"]
+    );
+
+    let restored = call(
+        &settings,
+        "restore_mes_settings_version",
+        json!({"version":2,"expected_version":4,
+        "idempotency_key":"restore","reason":"恢复历史归属"}),
+    )
+    .await;
+    assert_eq!(restored["active_version"], 5);
+    assert_eq!(
+        call(&settings, get, json!({})).await["site_structure"],
+        changed["site_structure"]
+    );
+    let mut removed = draft("REMOVE", 5);
+    removed["work_centers"] = json!([{"work_center":"MACH-02","active":true}]);
+    removed["shifts"] = json!([]);
+    assert_eq!(call(&settings, create, removed).await["ok"], true);
+    let removed = call(&settings, preview, json!({"draft_id":"REMOVE"})).await;
+    assert!(removed["proposed"].get("workshop_assignments").is_none());
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            activation("REMOVE", "remove", &removed["candidate_fingerprint"])
+        )
+        .await["active_version"],
+        6
+    );
+    assert_eq!(
+        call(&settings, create, draft("REINTRODUCE", 6)).await["ok"],
+        true
+    );
+    let reintroduced = call(&settings, preview, json!({"draft_id":"REINTRODUCE"})).await;
+    assert_eq!(reintroduced["site_structure"], original["site_structure"]);
+    assert_eq!(
+        call(
+            &settings,
+            activate,
+            activation(
+                "REINTRODUCE",
+                "reintroduce",
+                &reintroduced["candidate_fingerprint"]
+            )
+        )
+        .await["active_version"],
+        7
+    );
+    assert_eq!(
+        call(&settings, get, json!({})).await["site_structure"],
+        original["site_structure"]
+    );
+    let other = connect("SITE-B").await.unwrap();
+    assert_eq!(call(&other, get, json!({})).await["active_version"], 1);
+    assert_eq!(
+        call(&other, preview, json!({"draft_id":"MOVE"})).await["code"],
+        "DRAFT_NOT_FOUND"
+    );
+}
