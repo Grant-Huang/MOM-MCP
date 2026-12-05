@@ -1817,3 +1817,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F15"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_03_world_write_requires_trusted_channel_and_approval_reference" }
+
+[[case]]
+id = "P25-04"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F08", "F09", "F10", "F11"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_04_smt_concurrent_lot_hold_preserves_genealogy" }
