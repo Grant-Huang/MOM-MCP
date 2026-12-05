@@ -1406,6 +1406,11 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        if let (Some(setup), Some(topology)) =
+            (&mut definition.manufacturing, &definition.production_flow)
+        {
+            setup.devices_by_center = topology.device_pool();
+        }
         let mut created = BTreeMap::new();
         if definition.capabilities.contains(&Action::CreateWorkOrder)
             || definition.order_arrival_template.is_some()
