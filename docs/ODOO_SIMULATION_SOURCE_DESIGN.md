@@ -1,6 +1,6 @@
 # 隔离 Odoo 模拟来源方案（SW-06）
 
-状态为候选方案，待第 0 线会签。第 8 线负责来源适配与灌数，第 7 线维护场景及 DES，第 3 线维护宿主绑定、审批与公开响应。方案可先审查，产品实现和串联验收依赖 S1 链路及 F2 演示与快照证据。真实 Odoo 首站走单独的部署审批。 [派工 #751](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/751) · [方案会签 #798](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/798) · [两仓对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8f132e40/docs/mom/MOM_MCP_ALIGNMENT.md) · [模拟世界总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/311e761cb69264b27f7640f394dafe0ea20c078a/docs/mom/SIM_WORLD_FRAMEWORK.md)
+第 0 线已按 O-01～O-06 有条件会签。第 8 线负责来源适配与灌数，第 7 线维护场景及 DES，第 3 线维护宿主绑定、审批与公开响应。方案可先审查，产品实现和串联验收依赖 S1 链路及 F2 演示与快照证据。真实 Odoo 首站走单独的部署审批。 [派工 #751](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/751) · [方案会签 #798](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/798) · [两仓对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/MOM_MCP_ALIGNMENT.md) · [模拟世界总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md)
 
 ## 版本、隔离和连接
 
@@ -37,7 +37,7 @@ Odoo 自动规则产生的预留和库存变化以 Odoo 读回复核，驱动对
 
 ## GAP-02 虚拟时间
 
-首期演示以 `2030-01-01T00:00:00Z` 对应虚拟分钟 0，工厂时区固定 UTC。内部保留原点、绝对虚拟分钟、来源时区及映射版本。预热历史由来源映射记录保存虚拟分钟及派生 UTC 时间；支持且不会被业务动作覆盖的计划字段可附带该时间。Odoo `create_date` 和 `write_date` 只用于来源审计，开工、完工、库存等原生动作的壁钟时间与模拟业务时间分开核对。使用 Odoo 展示页时仍需明确哪一列为虚拟业务时间。
+虚拟时间原点为场景参数，默认 `2030-01-01T00:00:00Z`，对应虚拟分钟 0 与第 1 天 00:00。首期工厂时区固定 UTC。内部保留原点、绝对虚拟分钟、来源时区及映射版本。预热历史由来源映射记录保存虚拟分钟及派生 UTC 时间；支持且不会被业务动作覆盖的计划字段可附带该时间。Odoo `create_date` 和 `write_date` 只用于来源审计，开工、完工、库存等原生动作的壁钟时间与模拟业务时间分开核对。使用 Odoo 展示页时仍需明确哪一列为虚拟业务时间。
 
 在上述实例实测，创建制造单时传入的 `date_start` 被保留，但原生启动工序后该值被覆盖。随创建传入的 `create_date`、`write_date` 未被保留，普通写入后的 `write_date` 也与给定虚拟时点不同。此结果限于固定版本的已测 ORM 操作。
 
@@ -53,11 +53,13 @@ Odoo 自动规则产生的预留和库存变化以 Odoo 读回复核，驱动对
 
 驱动维护运行内的双向对照。键含运行世代、对象类型及场景业务键；夹具主数据用稳定的场景对象键，运行中新建对象从形成该对象的已提交事件或已批准动作取得稳定键。映射和来源业务记录在同一 Odoo 事务保存对应关系。物料、BOM、工序、设备工作中心、工单、批次和库存移动分别登记。Odoo 内部主键只在受信侧使用。AgentDeck 不透明引用由宿主按绑定生成，回放读取记录当时的映射版本。跨运行、跨对象类型或未知对象的映射都须拒绝扩展或写回。
 
-灌数驱动只使用 MOM-MCP 冻结场景版本及其映射清单，按现有规范取得 `scenario_fingerprint`。灌数后回读 Odoo 的设备、班次、工艺、BOM、物料及编号规则；重建规范化的映射投影值，与场景生成的预期投影比较，验证无缺项与不一致。Odoo 侧只在回读一致后写入证明，包含场景指纹、来源映射版本和核对结果；不能把预先复制的指纹当作回读验证。启动或恢复前比对 DES、Odoo 回读证明及 AgentDeck 绑定记录。任一缺失或不一致按总体框架停止。工厂配置变更通过新场景版本及新绑定处理，旧运行和快照保留原版本。 [指纹及启动约定](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/311e761cb69264b27f7640f394dafe0ea20c078a/docs/mom/SIM_WORLD_FRAMEWORK.md#5-跨线核心约定)
+灌数驱动只使用 MOM-MCP 冻结场景版本及其映射清单，按现有规范取得 `scenario_fingerprint`。灌数后回读 Odoo 的设备、班次、工艺、BOM、物料及编号规则；重建规范化的映射投影值，与场景生成的预期投影比较，验证无缺项与不一致。Odoo 侧只在回读一致后写入证明，包含场景指纹、来源映射版本和核对结果；不能把预先复制的指纹当作回读验证。启动或恢复前比对 DES、Odoo 回读证明及 AgentDeck 绑定记录。任一缺失或不一致按总体框架停止。工厂配置变更通过新场景版本及新绑定处理，旧运行和快照保留原版本。 [指纹及启动约定](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md#5-跨线核心约定)
 
 ## 实施顺序与验收
 
-1. 会签本方案及最小链，确认宿主现有公开契约能承载模拟来源、阻塞及复查。需要扩展时单独会签。等待 S1 与 F2 依赖签收后开实现单。
+按 D-165，隔离实例由第 6 线在用户 Mac 上部署。薄模块仅可安装在模拟实例，并在回读证明记录其版本；删库方案须另经用户批准；进入 W-B 前会签并行设备映射。第 2 步实测 1,440 分钟与每分钟 p95。 [本机脚本与取证清单](acceptance/ODOO_SIMULATION_LOCAL.md)
+
+1. 会签本方案及最小链，确认宿主现有公开契约能承载模拟来源、阻塞及复查。需要扩展时单独会签。本机部署与第 2 步取证可先准备，第 3 步起的实现单等待 S1 与 F2 签收。
 2. 固定一个 CNC 场景和 Odoo 实例，先验主数据回读、三方指纹和越范围拒绝。复跑失效来源与无写权限的负例。
 3. 接入受信驱动及事务回执，验停机、复开、库存和批准回传。通过重复提交、乱序、两库部分成功、Odoo 自动预留、跨午夜及快照分支的正反例。
 4. 由第 2 线按固定提交复跑桌面模拟链，核对模式标识及来源台账。停用一条模拟绑定可回滚；原有 Mock 和正式来源的绑定各自使用既有权威配置。
