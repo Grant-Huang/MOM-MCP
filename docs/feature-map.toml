@@ -1833,3 +1833,19 @@ spec = "acceptance/P25.md"
 features = ["F08", "F09", "F10"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_05_partial_receipt_disposition_conserves_stock" }
+
+[[case]]
+id = "P25-06"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F05", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_06_trusted_minute_advance_retries_after_restart" }
+
+[[case]]
+id = "P25-07"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F08", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_07_cnc_replay_matches_events_and_business_ledger" }
