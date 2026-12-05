@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    entrypoint: ["/bin/bash", "/opt/sw06/postgres.sh"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      SW06_DATABASE: ${SW06_DATABASE:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres.sh:/opt/sw06/postgres.sh:ro
+      - ${SW06_SECRET_DIR:?}/postgres:/run/local-secrets/postgres:ro
+      - ${SW06_SECRET_DIR:?}/odoo-db:/run/local-secrets/odoo-db:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  odoo:
+    image: odoo@sha256:03a47921f9eef2c225ded1167fe7828465d2b3177883f30d173bb1c3c792949b
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/opt/sw06/odoo.sh"]
+    command: ["serve"]
+    environment:
+      SW06_DATABASE: ${SW06_DATABASE:?}
+    ports:
+      - "127.0.0.1:${SW06_PORT:?}:8069"
+    volumes:
+      - odoo-data:/var/lib/odoo
+      - ./odoo.sh:/opt/sw06/odoo.sh:ro
+      - ${SW06_SECRET_DIR:?}/odoo-db:/run/local-secrets/odoo-db:ro
+      - ${SW06_SECRET_DIR:?}/odoo-admin:/run/local-secrets/odoo-admin:ro
+      - ${SW06_SECRET_DIR:?}/odoo-master:/run/local-secrets/odoo-master:ro
+volumes:
+  postgres-data:
+  odoo-data:
