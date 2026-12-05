@@ -13258,3 +13258,137 @@ async fn p25_06_trusted_minute_advance_retries_after_restart() {
     assert_eq!(after["clock"], 0);
     assert_eq!(after["event_cursor"], 0);
 }
+
+#[tokio::test]
+async fn p25_07_cnc_replay_matches_events_and_business_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("replay.sqlite3");
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let play = async |run: &Value| {
+        let status = async || call(&reader, "get_run", json!({"run_id":run})).await;
+        let write = async |name: &str, key: &str, mut args: Value| {
+            args["idempotency_key"] = json!(key);
+            let mut result = call(&host, "call_tool", json!({
+                "run_id":run,"name":name,"authorization_ref":format!("decision-{key}"),"arguments":args
+            })).await;
+            assert_eq!(result["ok"], true, "{name}: {result}");
+            assert_eq!(result["authorization_ref"], format!("decision-{key}"));
+            if let Some(id) = result.as_object_mut().unwrap().remove("run_id") {
+                assert_eq!(&id, run);
+            }
+            result
+        };
+        let advance = async |minute| {
+            let result = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(result["committed_minute"], minute, "{result}");
+        };
+        for (name, args) in [
+            (
+                "release_work_order",
+                json!({"work_order":"WO-1","expected_cursor":0}),
+            ),
+            (
+                "dispatch_operation",
+                json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01","expected_cursor":1}),
+            ),
+            (
+                "issue_material",
+                json!({"work_order":"WO-1","batch":"LOT-1"}),
+            ),
+            (
+                "start_operation",
+                json!({"work_order":"WO-1","operation":"machining","expected_cursor":3}),
+            ),
+        ] {
+            write(name, name, args).await;
+        }
+        for minute in 1..=3 {
+            advance(minute).await;
+        }
+        assert_eq!(
+            mes_status(&reader, run).await["blocking"],
+            "EQUIPMENT_UNAVAILABLE"
+        );
+        let paused = write(
+            "pause_operation",
+            "pause",
+            json!({"work_order":"WO-1","operation":"machining",
+            "reason":"equipment stopped","expected_cursor":status().await["cursor"]}),
+        )
+        .await;
+        let repair_request = json!({"asset":"CNC-1","expected_cursor":status().await["cursor"]});
+        let repair = write("request_maintenance", "repair", repair_request.clone()).await;
+        assert_eq!(
+            write("request_maintenance", "repair", repair_request).await,
+            repair
+        );
+
+        let mut minute = 3;
+        loop {
+            minute += 1;
+            assert!(minute <= 20, "CNC repair did not complete");
+            advance(minute).await;
+            if mes_status(&reader, run).await["equipment_down"] == false {
+                break;
+            }
+        }
+        let resumed = write(
+            "resume_operation",
+            "resume",
+            json!({"work_order":"WO-1","operation":"machining",
+            "expected_cursor":status().await["cursor"]}),
+        )
+        .await;
+        let report = write(
+            "post_operation_report",
+            "report",
+            json!({"work_order":"WO-1","operation":"machining",
+            "quantity":1,"expected_cursor":status().await["cursor"]}),
+        )
+        .await;
+        assert_eq!(report["remaining"], 9, "{report}");
+
+        let events = call(&reader, "read_events", json!({"run_id":run})).await;
+        for (kind, expected_minute) in [
+            ("cnc_equipment_stopped", 3),
+            ("cnc_repair_completed", minute),
+        ] {
+            assert!(
+                events["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == kind && event["minute"] == expected_minute),
+                "{events}"
+            );
+        }
+        let mut ledger = mes_status(&reader, run).await;
+        if let Some(id) = ledger.as_object_mut().unwrap().remove("run_id") {
+            assert_eq!(&id, run);
+        }
+        assert_eq!(ledger["ok"], true, "{ledger}");
+        assert!(
+            ledger["ledger"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["kind"] == "consumption")
+        );
+        json!({"repair_minute":minute,"events":events,"ledger":ledger,
+            "business_cursor":status().await["cursor"],"receipts":[paused,repair,resumed,report]})
+    };
+
+    let scenario = json!({"scenario_id":"cnc","version":15});
+    let first = call(&host, "open_scenario", scenario.clone()).await;
+    let second = call(&host, "open_scenario", scenario).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(second["ok"], true, "{second}");
+    assert_ne!(first["run_id"], second["run_id"]);
+    assert_eq!(play(&first["run_id"]).await, play(&second["run_id"]).await);
+}
