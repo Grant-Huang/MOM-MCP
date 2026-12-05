@@ -7,12 +7,23 @@ pub const MAX_STEP_EVENTS: usize = 100;
 pub const MAX_STEP_MINUTES: u64 = 10_080;
 const MAX_EVENTS: usize = 10_000;
 const MAX_SAME_TICK: usize = 16;
+const MAX_NORMAL_ATTEMPTS: usize = 64;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "distribution", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delay {
-    Exponential { mean_minutes: f64 },
-    Uniform { min_minutes: f64, max_minutes: f64 },
+    Exponential {
+        mean_minutes: f64,
+    },
+    Uniform {
+        min_minutes: f64,
+        max_minutes: f64,
+    },
+    TruncatedNormal {
+        mean_minutes: f64,
+        standard_deviation_minutes: f64,
+        min_minutes: f64,
+    },
 }
 
 impl Delay {
@@ -25,19 +36,49 @@ impl Delay {
                 min_minutes,
                 max_minutes,
             } => positive(min_minutes) && positive(max_minutes) && min_minutes < max_minutes,
+            Self::TruncatedNormal {
+                mean_minutes,
+                standard_deviation_minutes,
+                min_minutes,
+            } => {
+                positive(mean_minutes)
+                    && positive(standard_deviation_minutes)
+                    && positive(min_minutes)
+                    && min_minutes <= mean_minutes
+            }
         }
     }
 
-    fn sample(&self, uniform: f64) -> u64 {
+    fn sample(&self, mut uniform: impl FnMut() -> f64) -> Result<u64, &'static str> {
         let minutes = match *self {
-            Self::Exponential { mean_minutes } => -uniform.ln() * mean_minutes,
+            Self::Exponential { mean_minutes } => -uniform().ln() * mean_minutes,
             Self::Uniform {
                 min_minutes,
                 max_minutes,
-            } => min_minutes + uniform * (max_minutes - min_minutes),
+            } => min_minutes + uniform() * (max_minutes - min_minutes),
+            Self::TruncatedNormal {
+                mean_minutes,
+                standard_deviation_minutes,
+                min_minutes,
+            } => {
+                let lower = min_minutes.max(mean_minutes - 3.0 * standard_deviation_minutes);
+                let mut accepted = None;
+                // Each attempt, including a rejection, advances the stream twice.
+                for _ in 0..MAX_NORMAL_ATTEMPTS {
+                    let radius = (-2.0 * uniform().ln()).sqrt();
+                    let angle = std::f64::consts::TAU * uniform();
+                    let candidate =
+                        mean_minutes + standard_deviation_minutes * (radius * angle.cos());
+                    if candidate >= lower {
+                        accepted = Some(candidate);
+                        break;
+                    }
+                }
+                accepted.ok_or("DELAY_SAMPLE_LIMIT")?
+            }
         };
         // Positive delays round upward to whole minutes.
-        minutes.ceil().clamp(1.0, u64::MAX as f64) as u64
+        Ok(minutes.ceil().clamp(1.0, u64::MAX as f64) as u64)
     }
 }
 
@@ -107,7 +148,7 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn new(seed: u64, rules: &[Rule], model: &dyn Model) -> Self {
+    pub fn new(seed: u64, rules: &[Rule], model: &dyn Model) -> Result<Self, &'static str> {
         let mut timeline = Self {
             clock: 0,
             seed,
@@ -117,10 +158,10 @@ impl Timeline {
             events: vec![],
         };
         for (index, rule) in rules.iter().enumerate() {
-            timeline.schedule_rule(index, rule);
+            timeline.schedule_rule(index, rule)?;
         }
-        timeline.schedule_all(model.initial());
-        timeline
+        timeline.schedule_all(model.initial())?;
+        Ok(timeline)
     }
 
     fn random(&mut self, stream: &str) -> f64 {
@@ -147,14 +188,14 @@ impl Timeline {
         });
     }
 
-    fn schedule_rule(&mut self, index: usize, rule: &Rule) {
-        let delay = rule
-            .delay
-            .sample(self.random(&format!("rule:{index}:{}", rule.event)));
+    fn schedule_rule(&mut self, index: usize, rule: &Rule) -> Result<(), &'static str> {
+        let stream = format!("rule:{index}:{}", rule.event);
+        let delay = rule.delay.sample(|| self.random(&stream))?;
         self.push(delay, rule.event.clone(), Value::Null, Some(index));
+        Ok(())
     }
 
-    fn schedule_all(&mut self, candidates: Vec<Candidate>) {
+    fn schedule_all(&mut self, candidates: Vec<Candidate>) -> Result<(), &'static str> {
         for item in candidates {
             match item {
                 Candidate::Immediate { kind, payload } => self.push(0, kind, payload, None),
@@ -164,17 +205,19 @@ impl Timeline {
                     delay,
                     payload,
                 } => {
-                    let minutes = delay.sample(self.random(&format!("model:{stream}")));
+                    let stream = format!("model:{stream}");
+                    let minutes = delay.sample(|| self.random(&stream))?;
                     self.push(minutes, kind, payload, None);
                 }
             }
         }
+        Ok(())
     }
 
-    pub fn apply(&mut self, intervention: Intervention) {
+    pub fn apply(&mut self, intervention: Intervention) -> Result<(), &'static str> {
         self.pending
             .retain(|event| event.rule.is_some() || !intervention.cancel.contains(&event.kind));
-        self.schedule_all(intervention.schedule);
+        self.schedule_all(intervention.schedule)
     }
 
     pub fn advance(
@@ -183,11 +226,11 @@ impl Timeline {
         minutes: Option<u64>,
         rules: &[Rule],
         model: &dyn Model,
-    ) -> &'static str {
+    ) -> Result<&'static str, &'static str> {
         let until = minutes.map(|minutes| self.clock.saturating_add(minutes));
         for _ in 0..event_budget {
             if self.events.len() >= MAX_EVENTS {
-                return "history_limit";
+                return Ok("history_limit");
             }
             let next = self
                 .pending
@@ -195,11 +238,11 @@ impl Timeline {
                 .enumerate()
                 .min_by_key(|(_, event)| (event.due, event.sequence));
             let Some((index, pending)) = next else {
-                return "queue_empty";
+                return Ok("queue_empty");
             };
             if let Some(until) = until.filter(|until| pending.due > *until) {
                 self.clock = until;
-                return "time_budget";
+                return Ok("time_budget");
             }
             if self
                 .events
@@ -209,7 +252,7 @@ impl Timeline {
                 .count()
                 >= MAX_SAME_TICK
             {
-                return "same_tick_limit";
+                return Ok("same_tick_limit");
             }
             let pending = self.pending.swap_remove(index);
             self.clock = pending.due;
@@ -221,13 +264,47 @@ impl Timeline {
             };
             if let Some(index) = pending.rule {
                 if rules[index].repeat {
-                    self.schedule_rule(index, &rules[index]);
+                    self.schedule_rule(index, &rules[index])?;
                 }
             } else {
-                self.schedule_all(model.on_event(&mut event));
+                self.schedule_all(model.on_event(&mut event))?;
             }
             self.events.push(event);
         }
-        "event_budget"
+        Ok("event_budget")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_delay_rejects_below_the_three_sigma_floor_before_rounding() {
+        let delay = Delay::TruncatedNormal {
+            mean_minutes: 10.0,
+            standard_deviation_minutes: 1.0,
+            min_minutes: 1.0,
+        };
+        // The first pair is four standard deviations below the mean.
+        let mut draws = [(-8.0_f64).exp(), 0.5, 0.5, 0.5].into_iter();
+        assert_eq!(delay.sample(|| draws.next().unwrap()), Ok(9));
+        assert_eq!(draws.len(), 0);
+    }
+
+    #[test]
+    fn normal_delay_returns_an_error_when_its_sampling_budget_is_exhausted() {
+        let delay = Delay::TruncatedNormal {
+            mean_minutes: 10.0,
+            standard_deviation_minutes: 1.0,
+            min_minutes: 10.0,
+        };
+        let mut draws = 0;
+        let result = delay.sample(|| {
+            draws += 1;
+            0.5
+        });
+        assert_eq!(result, Err("DELAY_SAMPLE_LIMIT"));
+        assert_eq!(draws, 128);
     }
 }

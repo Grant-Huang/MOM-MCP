@@ -1857,3 +1857,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F05", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_08_factory_fingerprint_uses_frozen_effective_inputs" }
+
+[[case]]
+id = "P25-09"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F03", "F06", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_09_truncated_normal_delay_replays_after_restart" }

@@ -1369,13 +1369,12 @@ impl Scenarios {
                 &definition.model_parameters,
             )
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-            let mut state = stored.unwrap_or_else(|| {
-                Simulation::new(
-                    seed.parse().expect("stored seed"),
-                    &definition.event_rules,
-                    model.as_ref(),
-                )
-            });
+            let mut state = Simulation::restore_or_start(
+                stored,
+                &seed,
+                &definition.event_rules,
+                model.as_ref(),
+            )?;
             if name == "inspect_run" {
                 let replay_verified =
                     state.verify_replay(seed.parse()?, &definition.event_rules, model.as_ref())?;
@@ -1971,13 +1970,12 @@ impl Scenarios {
                 &definition.model_parameters,
             )
             .map_err(anyhow::Error::msg)?;
-            let mut state = stored.unwrap_or_else(|| {
-                Simulation::new(
-                    seed.parse().expect("stored seed"),
-                    &definition.event_rules,
-                    model.as_ref(),
-                )
-            });
+            let mut state = Simulation::restore_or_start(
+                stored,
+                &seed,
+                &definition.event_rules,
+                model.as_ref(),
+            )?;
             if let Err(code) = state.execute(
                 Command::Intervene {
                     action: "maintenance".into(),
@@ -2161,13 +2159,12 @@ impl Scenarios {
                     &definition.model_parameters,
                 )
                 .map_err(anyhow::Error::msg)?;
-                let mut simulation = stored.unwrap_or_else(|| {
-                    Simulation::new(
-                        seed.parse().expect("stored seed"),
-                        &definition.event_rules,
-                        model.as_ref(),
-                    )
-                });
+                let mut simulation = Simulation::restore_or_start(
+                    stored,
+                    &seed,
+                    &definition.event_rules,
+                    model.as_ref(),
+                )?;
                 let tx = &tx;
                 let rules = &definition.event_rules;
                 Box::new(move |args, version| {
@@ -2320,13 +2317,12 @@ impl Scenarios {
                 &definition.model_parameters,
             )
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-            let mut simulation = stored.unwrap_or_else(|| {
-                Simulation::new(
-                    seed.parse().expect("stored seed"),
-                    &definition.event_rules,
-                    model.as_ref(),
-                )
-            });
+            let mut simulation = Simulation::restore_or_start(
+                stored,
+                &seed,
+                &definition.event_rules,
+                model.as_ref(),
+            )?;
             let (mut response, changed) = crate::assembly::invoke(
                 &tx,
                 run,
