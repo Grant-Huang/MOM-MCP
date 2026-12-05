@@ -18,6 +18,7 @@ pub enum Action {
     PickMaterial,
     UnpickMaterial,
     ReleaseReceiptInspection,
+    RecordReceiptDisposition,
     GetMaterialAvailability,
     GetMaterialRequirements,
     TraceLotForward,
@@ -247,6 +248,7 @@ impl Action {
             Self::PickMaterial,
             Self::UnpickMaterial,
             Self::ReleaseReceiptInspection,
+            Self::RecordReceiptDisposition,
             Self::GetMaterialAvailability,
             Self::GetMaterialRequirements,
             Self::TraceLotForward,
@@ -338,6 +340,7 @@ impl Action {
             Self::PickMaterial => "pick_material",
             Self::UnpickMaterial => "unpick_material",
             Self::ReleaseReceiptInspection => "release_receipt_inspection",
+            Self::RecordReceiptDisposition => "record_receipt_disposition",
             Self::GetMaterialAvailability => "get_material_availability",
             Self::ReconcileWorkOrder => "reconcile_work_order",
             Self::ReceiveWorkOrderOutput => "receive_work_order_output",
@@ -499,6 +502,7 @@ impl Action {
         matches!(
             self,
             Self::ReleaseReceiptInspection
+                | Self::RecordReceiptDisposition
                 | Self::GetMaterialAvailability
                 | Self::GetMaterialRequirements
                 | Self::ListStockLocations

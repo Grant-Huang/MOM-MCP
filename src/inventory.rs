@@ -43,7 +43,9 @@ pub(crate) fn receipt_schema() -> Value {
             "status":{"enum":["draft","tracked","posted"]},"lot_id":{"type":["string","null"]},
             "supplier_lot":{"type":["string","null"]},"location":{"type":["string","null"]},
             "posted_cursor":{"type":["integer","null"],"minimum":1},
-            "availability":{"enum":[null,"pending_inspection","available","held"]},
+            "availability":{"enum":[null,"pending_inspection","available","partially_available","rejected","held"]},
+            "inspection_quantities":object(&["accepted","pending","rejected"],
+                json!({"accepted":quantity_schema(),"pending":quantity_schema(),"rejected":quantity_schema()})),
             "released_inspection_id":id_schema(),"released_cursor":{"type":"integer","minimum":1},"parent_lot_id":id_schema(),"work_order":id_schema(),"serial_numbers":{"type":"array","items":id_schema()}}),
     )
 }
@@ -57,6 +59,7 @@ pub(crate) fn spec(action: Action) -> Spec {
             | Action::AssignReceiptTracking
             | Action::PostReceipt
             | Action::ReleaseReceiptInspection
+            | Action::RecordReceiptDisposition
     );
     if write {
         required.extend(["receipt_id", "expected_cursor", "idempotency_key"]);
@@ -153,6 +156,16 @@ pub(crate) fn spec(action: Action) -> Spec {
                 json!({"receipt":receipt_schema()}),
             )
         }
+        Action::RecordReceiptDisposition => {
+            required.extend(["inspection_id", "decision", "quantity"]);
+            fields["inspection_id"] = id_schema();
+            fields["decision"] = json!({"type":"string","enum":["accept","reject"]});
+            fields["quantity"] = quantity_schema();
+            (
+                "按来料检验结果放行或拒收指定数量",
+                json!({"receipt":receipt_schema()}),
+            )
+        }
         Action::PostReceipt => ("收货过账并登记库存", json!({"receipt":receipt_schema()})),
         _ => unreachable!("receipt action"),
     };
@@ -239,6 +252,9 @@ pub(crate) fn spec(action: Action) -> Spec {
             "IDEMPOTENCY_CONFLICT",
             "RECEIPT_INSPECTION_NOT_PENDING",
             "RECEIPT_INSPECTION_NOT_PASSED",
+            "RECEIPT_INSPECTION_RESULT_MISMATCH",
+            "RECEIPT_INSPECTION_ALREADY_USED",
+            "RECEIPT_PENDING_QUANTITY_EXCEEDED",
             "ORDER_SNAPSHOT_NOT_FOUND",
             "BOM_QUANTITY_UNSUPPORTED",
             "BOM_EXPANSION_LIMIT",
@@ -289,6 +305,7 @@ fn record(row: &Row<'_>) -> rusqlite::Result<Value> {
         "draft"
     };
     let released: Option<String> = row.get(10)?;
+    let amount: i64 = row.get(4)?;
     let availability = posted.map(|_| {
         if inspection && released.is_none() {
             "pending_inspection"
@@ -297,7 +314,7 @@ fn record(row: &Row<'_>) -> rusqlite::Result<Value> {
         }
     });
     let mut response = json!({"receipt_id":row.get::<_,String>(0)?,"item_id":row.get::<_,String>(1)?,
-        "revision":row.get::<_,i64>(2)?,"unit":row.get::<_,String>(3)?,"quantity":quantity(row.get(4)?),
+        "revision":row.get::<_,i64>(2)?,"unit":row.get::<_,String>(3)?,"quantity":quantity(amount),
         "requires_inspection":inspection,"lot_id":lot,"supplier_lot":row.get::<_,Option<String>>(7)?,
         "location":row.get::<_,Option<String>>(8)?,"posted_cursor":posted,"status":status,
         "availability":availability});
@@ -316,6 +333,17 @@ fn record(row: &Row<'_>) -> rusqlite::Result<Value> {
             )
         })?;
     }
+    if let Some(pending) = row.get::<_, Option<i64>>(14)? {
+        let rejected: i64 = row.get(15)?;
+        let accepted = amount - pending - rejected;
+        response["inspection_quantities"] = json!({"accepted":quantity(accepted),"pending":quantity(pending),"rejected":quantity(rejected)});
+        response["availability"] = json!(match (accepted > 0, pending > 0) {
+            (true, true) => "partially_available",
+            (false, true) => "pending_inspection",
+            (false, false) if rejected > 0 => "rejected",
+            _ => "available",
+        });
+    }
     Ok(response)
 }
 
@@ -325,9 +353,15 @@ const RECEIPT_COLUMNS: &str = "receipt,item,revision,unit,quantity,requires_insp
     (SELECT work_order FROM stock_work_order_output o WHERE o.run=stock_receipts.run AND o.receipt=stock_receipts.receipt),
     (SELECT serial_numbers FROM stock_work_order_output o WHERE o.run=stock_receipts.run AND o.receipt=stock_receipts.receipt)";
 
+const DISPOSITION_JOIN: &str = "LEFT JOIN stock_receipt_disposition_summary d
+    ON d.disposition_run=stock_receipts.run AND d.disposition_receipt=stock_receipts.receipt";
+
 pub(crate) fn read(tx: &Transaction<'_>, run: &str, id: &str) -> rusqlite::Result<Option<Value>> {
     tx.query_row(
-        &format!("SELECT {RECEIPT_COLUMNS} FROM stock_receipts WHERE run=?1 AND receipt=?2"),
+        &format!(
+            "SELECT {RECEIPT_COLUMNS},d.pending,d.rejected FROM stock_receipts
+            {DISPOSITION_JOIN} WHERE stock_receipts.run=?1 AND stock_receipts.receipt=?2"
+        ),
         params![run, id],
         record,
     )
@@ -339,10 +373,10 @@ const LOT_HELD_COLUMN: &str = "EXISTS(SELECT 1 FROM stock_scoped_lot_holds h
 
 fn lot_record(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut lot = record(row)?;
-    if let Some(parent) = row.get::<_, Option<String>>(14)? {
+    if let Some(parent) = row.get::<_, Option<String>>(16)? {
         lot["parent_lot_id"] = json!(parent);
     }
-    if row.get::<_, bool>(15)? {
+    if row.get::<_, bool>(17)? {
         lot["availability"] = json!("held");
     }
     Ok(lot)
@@ -387,7 +421,8 @@ fn query(
             let lot = tx
                 .query_row(
                     &format!(
-                        "SELECT {RECEIPT_COLUMNS},parent_lot,{LOT_HELD_COLUMN} FROM stock_available_lots AS stock_receipts
+                        "SELECT {RECEIPT_COLUMNS},CASE WHEN parent_lot IS NULL THEN d.pending END,d.rejected,
+                            parent_lot,{LOT_HELD_COLUMN} FROM stock_available_lots AS stock_receipts {DISPOSITION_JOIN}
                 WHERE run=?1 AND lot=?2 AND posted_cursor IS NOT NULL"
                     ),
                     params![run, args["lot_id"].as_str().unwrap()],
@@ -463,7 +498,8 @@ fn query(
                 "0"
             };
             let mut statement = tx.prepare(&format!(
-                "SELECT {RECEIPT_COLUMNS},{parent},{held} FROM {source} AS stock_receipts
+                "SELECT {RECEIPT_COLUMNS},CASE WHEN {parent} IS NULL THEN d.pending END,d.rejected,
+                    {parent},{held} FROM {source} AS stock_receipts {DISPOSITION_JOIN}
                 WHERE run=?1 AND {sort_column}>?2 AND posted_cursor IS NOT NULL
                 AND (?3 IS NULL OR item=?3) AND (?4 IS NULL OR revision=?4)
                 AND (?5 IS NULL OR location=?5) AND (?7 OR {parent} IS NULL)
@@ -541,6 +577,7 @@ pub(crate) fn invoke(
             | Action::AssignReceiptTracking
             | Action::PostReceipt
             | Action::ReleaseReceiptInspection
+            | Action::RecordReceiptDisposition
     ) {
         return query(&tx, run, action, args);
     }
@@ -565,11 +602,21 @@ pub(crate) fn invoke(
         return Ok(Err(reject("VERSION_CONFLICT", "expected_cursor")));
     }
     let receipt = args["receipt_id"].as_str().unwrap();
-    if action == Action::ReleaseReceiptInspection {
+    if action == Action::RecordReceiptDisposition {
+        if let Err(error) = record_disposition(&tx, run, receipt, args, cursor)? {
+            return Ok(Err(error));
+        }
+    } else if action == Action::ReleaseReceiptInspection {
         if !pending_receipt(&tx, run, receipt)? {
             return Ok(Err(reject("RECEIPT_INSPECTION_NOT_PENDING", "receipt_id")));
         }
         let inspection = args["inspection_id"].as_str().unwrap();
+        if inspection_used(&tx, run, receipt, inspection)? {
+            return Ok(Err(reject(
+                "RECEIPT_INSPECTION_ALREADY_USED",
+                "inspection_id",
+            )));
+        }
         let passed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM stock_receipt_inspections link
              JOIN quality_inspection_results q ON q.run=link.run AND q.inspection=link.inspection
@@ -647,16 +694,80 @@ pub(crate) fn invoke(
     }
     let response =
         json!({"ok":true,"run_id":run,"cursor":cursor+1,"receipt":read(&tx,run,receipt)?});
-    tx.execute(
-        "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
-        [run],
+    crate::reservations::finish_write(tx, run, key, &request, response)
+}
+
+fn inspection_used(
+    tx: &Transaction<'_>,
+    run: &str,
+    receipt: &str,
+    inspection: &str,
+) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stock_receipt_dispositions WHERE run=?1 AND receipt=?2 AND inspection=?3)",
+        params![run, receipt, inspection],
+        |row| row.get(0),
+    )
+}
+
+fn record_disposition(
+    tx: &Transaction<'_>,
+    run: &str,
+    receipt: &str,
+    args: &Map<String, Value>,
+    cursor: i64,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let pending = tx
+        .query_row(
+            "SELECT pending,unit FROM stock_inspected_lots
+         WHERE run=?1 AND receipt=?2 AND parent_lot IS NULL AND posted_cursor IS NOT NULL",
+            params![run, receipt],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((pending, unit)) = pending.filter(|(pending, _)| *pending > 0) else {
+        return Ok(Err(reject("RECEIPT_INSPECTION_NOT_PENDING", "receipt_id")));
+    };
+    let Some(amount) = parse_quantity(args["quantity"].as_str().unwrap())
+        .filter(|amount| unit != "each" || amount % QUANTITY_SCALE == 0)
+    else {
+        return Ok(Err(Rejection::invalid("quantity")));
+    };
+    if amount > pending {
+        return Ok(Err(reject("RECEIPT_PENDING_QUANTITY_EXCEEDED", "quantity")));
+    }
+    let inspection = args["inspection_id"].as_str().unwrap();
+    if inspection_used(tx, run, receipt, inspection)? {
+        return Ok(Err(reject(
+            "RECEIPT_INSPECTION_ALREADY_USED",
+            "inspection_id",
+        )));
+    }
+    let decision = args["decision"].as_str().unwrap();
+    let required_status = if decision == "accept" {
+        "passed"
+    } else {
+        "failed"
+    };
+    let matches: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stock_receipt_inspections link
+         JOIN quality_inspection_results q ON q.run=link.run AND q.inspection=link.inspection
+         WHERE link.run=?1 AND link.receipt=?2 AND link.inspection=?3 AND q.status=?4)",
+        params![run, receipt, inspection, required_status],
+        |row| row.get(0),
     )?;
+    if !matches {
+        return Ok(Err(reject(
+            "RECEIPT_INSPECTION_RESULT_MISMATCH",
+            "inspection_id",
+        )));
+    }
     tx.execute(
-        "INSERT INTO scenario_requests VALUES (?1,?2,?3,?4)",
-        params![run, key, request, response.to_string()],
+        "INSERT INTO stock_receipt_dispositions(run,receipt,inspection,decision,quantity,cursor)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![run, receipt, inspection, decision, amount, cursor + 1],
     )?;
-    tx.commit()?;
-    Ok(Ok(response))
+    Ok(Ok(()))
 }
 
 pub(crate) fn pending_receipt(
@@ -665,10 +776,10 @@ pub(crate) fn pending_receipt(
     receipt: &str,
 ) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM stock_available_lots s WHERE s.run=?1 AND s.receipt=?2
-         AND s.posted_cursor IS NOT NULL AND s.requires_inspection
-         AND NOT EXISTS(SELECT 1 FROM stock_receipt_releases r WHERE r.run=s.run AND r.receipt=s.receipt))",
-        params![run,receipt],|row|row.get(0),
+        "SELECT EXISTS(SELECT 1 FROM stock_inspected_lots s WHERE s.run=?1 AND s.receipt=?2
+         AND s.posted_cursor IS NOT NULL AND s.pending>0)",
+        params![run, receipt],
+        |row| row.get(0),
     )
 }
 
@@ -682,14 +793,14 @@ pub(crate) fn balance(
 ) -> rusqlite::Result<(i64, i64, i64, i64)> {
     tx.query_row(
         "WITH positions AS (
-            SELECT s.quantity-COALESCE((SELECT SUM(x.quantity-COALESCE(t.quantity,0)) FROM stock_reservations x
+            SELECT s.quantity-s.rejected-COALESCE((SELECT SUM(x.quantity-COALESCE(t.quantity,0)) FROM stock_reservations x
              LEFT JOIN stock_effective_return_totals t ON t.run=x.run AND t.reservation=x.reservation
              WHERE x.run=s.run AND x.lot=s.lot AND x.status='issued'),0) AS on_hand,
-            CASE WHEN s.requires_inspection AND r.receipt IS NULL THEN s.quantity ELSE 0 END AS pending,
+            s.pending,
             COALESCE((SELECT SUM(x.quantity) FROM stock_reservations x
              WHERE x.run=s.run AND x.lot=s.lot AND x.status IN ('reserved','picked')),0) AS reserved,
             EXISTS(SELECT 1 FROM stock_scoped_lot_holds h WHERE h.run=s.run AND h.batch=s.lot) AS held
-            FROM stock_available_lots s LEFT JOIN stock_receipt_releases r ON r.run=s.run AND r.receipt=s.receipt
+            FROM stock_inspected_lots s
             WHERE s.run=?1 AND s.item=?2 AND s.posted_cursor IS NOT NULL
             AND (?3 IS NULL OR s.revision=?3) AND (?4 IS NULL OR s.location=?4)
             AND (?5 IS NULL OR s.lot=?5))

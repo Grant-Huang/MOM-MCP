@@ -455,19 +455,30 @@ pub(crate) fn invoke(
         }
         let lot = args["lot_id"].as_str().unwrap();
         let order = args["work_order"].as_str().unwrap();
-        let stock=tx.query_row(
-        "SELECT s.item,s.revision,s.unit,s.quantity,s.requires_inspection AND q.receipt IS NULL
-         FROM stock_available_lots s LEFT JOIN stock_receipt_releases q ON q.run=s.run AND q.receipt=s.receipt
-         WHERE s.run=?1 AND s.lot=?2 AND s.posted_cursor IS NOT NULL",params![run,lot],
-        |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,
-                r.get::<_,i64>(3)?,r.get::<_,bool>(4)?))).optional()?;
+        let stock = tx
+            .query_row(
+                "SELECT s.item,s.revision,s.unit,s.quantity-s.pending-s.rejected,s.pending>0
+         FROM stock_inspected_lots s
+         WHERE s.run=?1 AND s.lot=?2 AND s.posted_cursor IS NOT NULL",
+                params![run, lot],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, bool>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
         let Some((item, revision, unit, on_hand, pending)) = stock else {
             return Ok(Err(reject("LOT_NOT_FOUND", "lot_id")));
         };
         if crate::lot_quality::held(&tx, run, lot)? {
             return Ok(Err(reject("MATERIAL_HELD", "lot_id")));
         }
-        if pending {
+        if pending && on_hand == 0 {
             return Ok(Err(reject("LOT_PENDING_INSPECTION", "lot_id")));
         }
         let Some(amount) = parse_quantity(args["quantity"].as_str().unwrap())

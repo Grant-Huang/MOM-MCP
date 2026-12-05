@@ -470,16 +470,16 @@ fn transferable_quantity(
     requested: Option<i64>,
 ) -> rusqlite::Result<Result<i64, Rejection>> {
     let lot_stock = tx.query_row(
-        "SELECT s.location,s.quantity,s.requires_inspection AND q.receipt IS NULL,
+        "SELECT s.location,s.quantity,s.pending>0,
             EXISTS(SELECT 1 FROM stock_effective_lot_holds h WHERE h.run=s.run AND h.batch=s.lot),
             EXISTS(SELECT 1 FROM stock_reservations r LEFT JOIN stock_effective_return_totals t ON t.run=r.run AND t.reservation=r.reservation
                 WHERE r.run=s.run AND r.lot=s.lot AND (r.status IN ('reserved','picked')
-                    OR (r.status='issued' AND r.quantity>COALESCE(t.quantity,0))))
-        FROM stock_available_lots s LEFT JOIN stock_receipt_releases q ON q.run=s.run AND q.receipt=s.receipt
+                    OR (r.status='issued' AND r.quantity>COALESCE(t.quantity,0)))),s.rejected
+        FROM stock_inspected_lots s
         WHERE s.run=?1 AND s.lot=?2",
         params![run,lot],|row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,
-            row.get::<_,bool>(2)?,row.get::<_,bool>(3)?,row.get::<_,bool>(4)?))).optional()?;
-    let Some((location, amount, pending, held, committed)) = lot_stock else {
+            row.get::<_,bool>(2)?,row.get::<_,bool>(3)?,row.get::<_,bool>(4)?,row.get::<_,i64>(5)?))).optional()?;
+    let Some((location, amount, pending, held, committed, rejected)) = lot_stock else {
         return Ok(Err(reject("LOT_NOT_FOUND", "lot_id")));
     };
     if location != source {
@@ -488,6 +488,7 @@ fn transferable_quantity(
     for (blocked, code) in [
         (pending, "LOT_PENDING_INSPECTION"),
         (held, "MATERIAL_HELD"),
+        (rejected > 0 && requested.is_none(), "LOT_SPLIT_NOT_ALLOWED"),
         (committed && requested.is_none(), "LOT_COMMITTED"),
     ] {
         if blocked {
@@ -498,7 +499,9 @@ fn transferable_quantity(
         if requested >= amount {
             return Ok(Err(reject("LOT_SPLIT_NOT_ALLOWED", "quantity")));
         }
-        if requested > amount - crate::reservations::lot_committed_quantity(tx, run, lot)? {
+        if requested
+            > amount - rejected - crate::reservations::lot_committed_quantity(tx, run, lot)?
+        {
             return Ok(Err(reject("LOT_AVAILABLE_QUANTITY_EXCEEDED", "quantity")));
         }
         return Ok(Ok(requested));
