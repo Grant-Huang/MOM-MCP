@@ -13392,3 +13392,126 @@ async fn p25_07_cnc_replay_matches_events_and_business_ledger() {
     assert_ne!(first["run_id"], second["run_id"]);
     assert_eq!(play(&first["run_id"]).await, play(&second["run_id"]).await);
 }
+
+#[tokio::test]
+async fn p25_08_factory_fingerprint_uses_frozen_effective_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite3");
+    let settings_db = dir.path().join("settings.sqlite3");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let connect = async |mode: &str, start: &str| {
+        let mut cmd = Command::new(acceptance_binary());
+        cmd.args(["stdio", mode, "--db"])
+            .arg(&db)
+            .args(["--production-site", "SITE-A", "--production-settings-db"])
+            .arg(&settings_db)
+            .args(["--production-start", start]);
+        ().serve(rmcp::transport::TokioChildProcess::new(cmd).unwrap())
+            .await
+            .unwrap()
+    };
+    for (scenario, parameters) in [
+        ("fp-default", json!({})),
+        (
+            "fp-explicit",
+            json!({"alarm_mean_minutes":24,"repair_mean_minutes":5.0,"wear_per_minute":0.03,
+            "stop_on_alarm":false,"alarm_enabled":true}),
+        ),
+        ("fp-changed", json!({"repair_mean_minutes":6})),
+    ] {
+        let definition = json!({"scenario_id":scenario,"version":1,"title":scenario,"model":"cnc_wear",
+            "model_parameters":parameters,"work_orders":["WO"],"materials":{},"capabilities":["get_work_order"]});
+        assert!(register_definition(&db, definition).status.success());
+    }
+    for (scenario, events) in [
+        ("fp-ordered", ["arrival", "inspection"]),
+        ("fp-reordered", ["inspection", "arrival"]),
+    ] {
+        let rules = events.map(|event| {
+            json!({"event":event,
+            "delay":{"distribution":"uniform","min_minutes":1,"max_minutes":2}})
+        });
+        let definition = json!({"scenario_id":scenario,"version":1,"title":scenario,"model":"cnc_wear",
+            "event_rules":rules,"work_orders":["WO"],"materials":{},"capabilities":["get_work_order"]});
+        assert!(register_definition(&db, definition).status.success());
+    }
+    let host = connect("--world-execute", "2026-01-15T16:00:00Z").await;
+    let reader = connect("--world-read-only", "2026-01-16T16:00:00Z").await;
+    let request = |scenario| json!({"scenario_id":scenario,"version":1});
+    let first = call(&host, "open_scenario", request("fp-default")).await;
+    let fp = first["scenario_fingerprint"].as_str().unwrap();
+    assert!(fp.starts_with("factory-v1:sha256:"));
+    assert_eq!(fp.len(), "factory-v1:sha256:".len() + 64);
+    let different_time = connect("--world-execute", "2026-01-17T16:00:00Z").await;
+    assert_eq!(
+        call(&different_time, "open_scenario", request("fp-explicit")).await["scenario_fingerprint"],
+        fp
+    );
+    assert_ne!(
+        call(&host, "open_scenario", request("fp-changed")).await["scenario_fingerprint"],
+        fp
+    );
+    let ordered = call(&host, "open_scenario", request("fp-ordered")).await;
+    let reordered = call(&host, "open_scenario", request("fp-reordered")).await;
+    assert_ne!(
+        ordered["scenario_fingerprint"].as_str().unwrap(),
+        reordered["scenario_fingerprint"].as_str().unwrap(),
+    );
+    let public_run = call(&reader, "get_run", json!({"run_id":first["run_id"]})).await;
+    assert_eq!(public_run["ok"], true, "{public_run}");
+    assert!(public_run.get("scenario_fingerprint").is_none());
+
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    let draft = call(
+        &settings,
+        "create_mes_settings_draft",
+        json!({"draft_id":"FINGERPRINT","base_version":1,
+        "idempotency_key":"draft","work_centers":active["work_centers"],
+        "shifts":active["shifts"],"default_item_unit":"kg"}),
+    )
+    .await;
+    assert_eq!(draft["ok"], true, "{draft}");
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"FINGERPRINT"}),
+    )
+    .await;
+    let activated = call(&settings,"activate_mes_settings_draft",json!({"draft_id":"FINGERPRINT",
+        "idempotency_key":"activate","candidate_fingerprint":preview["candidate_fingerprint"],"reason":"Fingerprint test"})).await;
+    assert_eq!(activated["active_version"], 2, "{activated}");
+    let new = call(&host, "open_scenario", request("fp-default")).await;
+    assert_ne!(new["scenario_fingerprint"].as_str().unwrap(), fp);
+    let reopened = connect("--world-execute", "2026-01-16T16:00:00Z").await;
+    assert_eq!(
+        call(&reopened, "get_run", json!({"run_id":first["run_id"]})).await["scenario_fingerprint"],
+        fp
+    );
+    // Reconstruct a legacy run from its pinned definition and settings after activation.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "DELETE FROM scenario_factory_fingerprints WHERE run=?1",
+            [first["run_id"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        call(&reopened, "get_run", json!({"run_id":first["run_id"]})).await["scenario_fingerprint"],
+        fp
+    );
+}

@@ -7,6 +7,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::{self, Action, ScenarioAccess},
@@ -47,6 +48,26 @@ pub struct Definition {
 }
 
 impl Definition {
+    fn factory_fingerprint(
+        &self,
+        parameters: Value,
+        settings: Option<&RunSettings>,
+    ) -> anyhow::Result<String> {
+        let Value::Object(mut definition) = serde_json::to_value(self)? else {
+            unreachable!("scenario definition serializes as an object");
+        };
+        for key in ["scenario_id", "version", "title"] {
+            definition.remove(key);
+        }
+        definition.insert("model_parameters".into(), parameters);
+        let mut factory =
+            json!({"definition":definition,"settings":settings.map(RunSettings::factory_settings)});
+        factory.sort_all_objects();
+        let digest = Sha256::digest(serde_json::to_vec(&factory)?);
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(format!("factory-v1:sha256:{hex}"))
+    }
+
     fn issued_report_inputs(&self) -> bool {
         self.manufacturing
             .as_ref()
@@ -677,6 +698,10 @@ impl Scenarios {
                  run TEXT PRIMARY KEY REFERENCES scenario_runs(id),
                  snapshot TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS scenario_factory_fingerprints (
+                 run TEXT PRIMARY KEY REFERENCES scenario_runs(id),
+                 fingerprint TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS scenario_holds (
                  run TEXT NOT NULL, batch TEXT NOT NULL, reason TEXT NOT NULL,
                  PRIMARY KEY (run, batch)
@@ -1151,15 +1176,13 @@ impl Scenarios {
             };
             // P1 allowed definitions before the versioned registry was available.
             let definition: Definition = serde_json::from_str(&source)?;
-            if simulation::load_model(
+            let Ok(parameters) = simulation::effective_model_parameters(
                 &definition.model,
                 definition.model_version,
                 &definition.model_parameters,
-            )
-            .is_err()
-            {
+            ) else {
                 return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
-            }
+            };
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let snapshot = match self.production.as_ref().map(Source::snapshot).transpose() {
                 Ok(snapshot) => snapshot,
@@ -1182,16 +1205,17 @@ impl Scenarios {
                     params![id, serde_json::to_string(snapshot)?],
                 )?;
             }
+            let fingerprint = definition.factory_fingerprint(parameters, snapshot.as_ref())?;
+            tx.execute(
+                "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
+                params![id, fingerprint],
+            )?;
             tx.commit()?;
-            return Ok(Ok(run_view(
-                &id,
-                scenario,
-                version,
-                false,
-                0,
-                None,
-                snapshot.as_ref(),
-            )));
+            let mut view = run_view(&id, scenario, version, false, 0, None, snapshot.as_ref());
+            if access == ScenarioAccess::Execute {
+                view["scenario_fingerprint"] = fingerprint.into();
+            }
+            return Ok(Ok(view));
         }
 
         let run = args["run_id"].as_str().unwrap();
@@ -1262,7 +1286,7 @@ impl Scenarios {
             None
         };
         if name == "get_run" {
-            return Ok(Ok(run_view(
+            let mut view = run_view(
                 run,
                 &scenario,
                 version,
@@ -1270,7 +1294,14 @@ impl Scenarios {
                 cursor,
                 stored.as_ref(),
                 snapshot.as_ref(),
-            )));
+            );
+            if access == ScenarioAccess::Execute
+                && let Some(fingerprint) =
+                    read_factory_fingerprint(&tx, run, &scenario, version, snapshot.as_ref())?
+            {
+                view["scenario_fingerprint"] = fingerprint.into();
+            }
+            return Ok(Ok(view));
         }
         if name == "close_run" {
             tx.execute("UPDATE scenario_runs SET closed=1 WHERE id=?1", [run])?;
@@ -2663,6 +2694,47 @@ fn bind_write_authorization(
         params![run, key, reference],
     )?;
     Ok(inserted == 1)
+}
+
+fn read_factory_fingerprint(
+    tx: &Transaction<'_>,
+    run: &str,
+    scenario: &str,
+    version: i64,
+    settings: Option<&RunSettings>,
+) -> anyhow::Result<Option<String>> {
+    let saved: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint FROM scenario_factory_fingerprints WHERE run=?1",
+            [run],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if saved.is_some() {
+        return Ok(saved);
+    }
+
+    // Older runs already pinned the definition version and effective site settings.
+    let source: Option<String> = tx
+        .query_row(
+            "SELECT definition FROM scenario_definitions WHERE id=?1 AND version=?2",
+            params![scenario, version],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(definition) =
+        source.and_then(|source| serde_json::from_str::<Definition>(&source).ok())
+    else {
+        return Ok(None);
+    };
+    let Ok(parameters) = simulation::effective_model_parameters(
+        &definition.model,
+        definition.model_version,
+        &definition.model_parameters,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(definition.factory_fingerprint(parameters, settings)?))
 }
 
 fn run_view(
