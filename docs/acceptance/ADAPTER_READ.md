@@ -77,6 +77,8 @@ Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥�
 
 Odoo 来源探针在发出请求前校验范围内和范围外工单编号。非法编号（包括零、前导零、显式正号及超过读取器有符号 64 位整数范围的值）会终止本次验收，两个身份的来源调用数均为零。使用 `cargo build --locked --example external_order_smoke && node --test docs/references/mcp/odoo-adapter-smoke.test.mjs` 复跑，同时核对有效配置下主身份两次读取和见证身份一次读取。
 
+首站的来源侧双身份取证在 Odoo 探针命令末尾加 `--require-odoo-witness`。缺少见证凭据、凭据为空或与主凭据相同均会在任何来源请求前失败。见证身份读不到范围外工单时也会失败。普通探针仍可核对主身份读取，为另行取证保留入口。
+
 候选 Adapter `0b451c0663f61a7a52f5ec152dde19bc280fbd6a` 与宿主 `dcdf9fb300a6b2de02b742b78ec7704b84c4130f` 通过本地 Git 固定依赖复跑。临时宿主中通过 36 项 Adapter 回归和 9 项正式路由夹具测试。1 项真实 Odoo 关联测试需要独立实例和两公司身份，按配置跳过。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh) · [固定宿主提交](https://github.com/Grant-Huang/multi-agent-conv-mvp/tree/dcdf9fb300a6b2de02b742b78ec7704b84c4130f)
 
 依据 [AgentNexus 系列 首站审批](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/2432e4b8c4bf1175c78ebee3effc4e15ce4a497f/docs/mom/WA_M3_ODOO_PILOT_REVIEW.md)，首站使用 Odoo Community 19 的 JSON-2 单工单查询。Adapter 按绑定读取 `mrp.production/search_read`，保留 Odoo 源状态和映射版本。该审批使用的宿主固定依赖为 `5aa312939df2110ff3dda401b9021a0c1ad5a67f`。后续候选提交的兼容复跑可供宿主评审更新依赖时参考。该宿主提交的正式路由仍通过测试注入读取工单，返回 `provenance=fixture`。真实服务接线获批并部署后，单站探针要求成功响应为 `provenance=production`。
