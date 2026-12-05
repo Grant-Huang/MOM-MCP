@@ -1897,3 +1897,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F09"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_13_cnc_dispatch_uses_device_capacity_and_preserves_material_blocking" }
+
+[[case]]
+id = "P25-14"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F05", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_14_preheat_snapshot_saves_watermarks_and_retries_atomically" }

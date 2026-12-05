@@ -194,7 +194,7 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn available(&self, access: ScenarioAccess) -> bool {
-        if self.name == "advance_to" {
+        if matches!(self.name, "advance_to" | "save_snapshot") {
             return access == ScenarioAccess::Execute;
         }
         access.control() || !self.control
@@ -1114,7 +1114,7 @@ pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Val
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 13] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1124,6 +1124,7 @@ pub const NAMES: [&str; 12] = [
     "call_tool",
     "read_events",
     "advance_to",
+    "save_snapshot",
     "advance_run",
     "intervene_run",
     "inspect_run",
@@ -1207,6 +1208,25 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             object(
                 &["run_id", "target_minute"],
                 json!({"run_id":text(),"target_minute":{"type":"integer","minimum":1,"maximum":i64::MAX}}),
+            ),
+        ),
+        "save_snapshot" => (
+            "save_snapshot",
+            "Save the current committed manufacturing runtime for the host",
+            false,
+            object(
+                &[
+                    "run_id",
+                    "expected_committed_minute",
+                    "expected_event_cursor",
+                    "expected_business_cursor",
+                    "idempotency_key",
+                ],
+                json!({"run_id":text(),
+                    "expected_committed_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "expected_event_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "expected_business_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "idempotency_key":{"type":"string","minLength":1,"maxLength":128}}),
             ),
         ),
         "advance_run" => (
