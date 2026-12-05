@@ -50,6 +50,26 @@ pub struct Definition {
 }
 
 impl Definition {
+    fn dispatch_rejection(
+        &self,
+        settings: Option<&RunSettings>,
+        action: Action,
+        args: &Map<String, Value>,
+        clock: u64,
+    ) -> anyhow::Result<Option<Value>> {
+        if let Some(topology) = &self.production_flow
+            && let Some(field) = production_settings::dispatch_field(action)
+            && let Some(center) = args.get(field).and_then(Value::as_str)
+            && !topology.contains_work_center(center)
+        {
+            return Ok(Some(reject("WORK_CENTER_UNAVAILABLE", field).json()));
+        }
+        match settings {
+            Some(settings) => settings.dispatch_rejection(action, args, clock),
+            None => Ok(None),
+        }
+    }
+
     fn factory_fingerprint(
         &self,
         parameters: Value,
@@ -1617,11 +1637,16 @@ impl Scenarios {
                     .expect("serialized tool errors")
                     .push(json!("ITEM_NUMBER_EXHAUSTED"));
             }
-            if snapshot.is_some() && production_settings::dispatch_field(action).is_some() {
+            if (snapshot.is_some() || definition.production_flow.is_some())
+                && production_settings::dispatch_field(action).is_some()
+            {
                 let errors = tool["errors"]
                     .as_array_mut()
                     .expect("serialized tool errors");
                 for code in production_settings::DISPATCH_ERRORS {
+                    if *code == "WORK_CENTER_OFF_SHIFT" && snapshot.is_none() {
+                        continue;
+                    }
                     let code = json!(code);
                     if !errors.contains(&code) {
                         errors.push(code);
@@ -1654,6 +1679,7 @@ impl Scenarios {
                 run,
                 action,
                 parameters["work_order"].as_str().unwrap(),
+                definition.production_flow.as_ref(),
             );
         }
         let mut definition_snapshot = None;
@@ -1700,7 +1726,13 @@ impl Scenarios {
                 };
                 selection.configuration = Some(configuration.to_owned());
             }
-            let resolved = crate::snapshots::resolve(&tx, run, order, &selection)?;
+            let resolved = crate::snapshots::resolve(
+                &tx,
+                run,
+                order,
+                &selection,
+                definition.production_flow.as_ref(),
+            )?;
             match (action, resolved) {
                 (Action::ReleaseWorkOrder, Ok(snapshot))
                     if snapshot["fingerprint"] == parameters["snapshot_fingerprint"] =>
@@ -1869,6 +1901,7 @@ impl Scenarios {
                 parameters,
                 cursor,
                 default_route_work_center,
+                definition.production_flow.as_ref(),
             );
         }
         if action.is_bom_action()
@@ -2349,9 +2382,8 @@ impl Scenarios {
                 model.as_ref(),
             )?;
             if changed {
-                if let Some(snapshot) = &snapshot
-                    && let Some(rejection) =
-                        snapshot.dispatch_rejection(action, parameters, clock)?
+                if let Some(rejection) =
+                    definition.dispatch_rejection(snapshot.as_ref(), action, parameters, clock)?
                 {
                     return Ok(Ok(rejection));
                 }
@@ -2453,8 +2485,8 @@ impl Scenarios {
                 cursor,
             )?;
             if changed
-                && let Some(snapshot) = &snapshot
-                && let Some(rejection) = snapshot.dispatch_rejection(action, parameters, clock)?
+                && let Some(rejection) =
+                    definition.dispatch_rejection(snapshot.as_ref(), action, parameters, clock)?
             {
                 return Ok(Ok(rejection));
             }

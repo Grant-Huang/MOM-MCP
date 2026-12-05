@@ -13774,3 +13774,176 @@ async fn p25_10_production_flow_validates_topology_and_frozen_site() {
     assert!(view.get("scenario_fingerprint").is_none());
     assert!(!scenarios.to_string().contains("production_flow"));
 }
+
+#[tokio::test]
+async fn p25_11_route_and_dispatch_respect_production_topology() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("topology-dispatch.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("wa-dispatch");
+    definition["version"] = json!(1);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],
+        "work_centers":[{"id":"MACH-01","workshop":"W-A"},
+            {"id":"ASM-01","workshop":"W-A"},{"id":"QA-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"},
+            {"id":"LATHE-1","work_center":"ASM-01"},{"id":"GAUGE-1","work_center":"QA-01"}]
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let (host, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let run = open(&host, "wa-dispatch").await;
+    let cursor = async || call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let write = async |name: &str, key: &str, mut args: Value| {
+        args["idempotency_key"] = json!(key);
+        if args.get("expected_cursor").is_none() {
+            args["expected_cursor"] = cursor().await;
+        }
+        call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":name,"arguments":args,
+            "authorization_ref":format!("approval-{key}")}),
+        )
+        .await
+    };
+    let revision = json!({"item_id":"FRAME","revision":1});
+    let publish = |kind: &str| json!({"revision_type":kind,"item_id":"FRAME","revision":1});
+    for (tool, key, args) in [
+        (
+            "create_item",
+            "item",
+            json!({"item_id":"FRAME","base_unit":"each"}),
+        ),
+        (
+            "create_item_revision",
+            "item-rev",
+            json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+        ),
+        ("activate_revision", "item-publish", publish("item")),
+        ("create_route_revision", "route", revision.clone()),
+    ] {
+        let result = write(tool, key, args).await;
+        assert_eq!(result["ok"], true, "{tool}: {result}");
+    }
+    let set_route = |center| {
+        json!({"item_id":"FRAME","revision":1,"operations":{
+            "machine":{"work_center":center,"predecessors":[]},
+            "inspect":{"work_center":"QA-01","predecessors":["machine"]}
+        }})
+    };
+    let before = cursor().await;
+    let rejected = write("set_route_operations", "set-route", set_route("MACH-02")).await;
+    assert_eq!(
+        rejected,
+        json!({"ok":false,"code":"INVALID_ARGUMENT","field":"operations"})
+    );
+    assert_eq!(cursor().await, before);
+    // Populate a draft that a topology-aware scenario could save before these checks.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE master_routes SET operations=?1 WHERE run=?2 AND item='FRAME' AND revision=1",
+            rusqlite::params![
+                set_route("MACH-02")["operations"].to_string(),
+                run.as_str().unwrap()
+            ],
+        )
+        .unwrap();
+    let validation = business(&host, &run, "validate_revision", publish("route")).await;
+    assert_eq!(validation, rejected);
+    assert_eq!(
+        write("activate_revision", "route-publish", publish("route")).await,
+        rejected
+    );
+    assert_eq!(cursor().await, before);
+    let valid = write("set_route_operations", "set-route", set_route("MACH-01")).await;
+    assert_eq!(
+        valid["route_revision"]["execution_order"],
+        json!(["machine", "inspect"]),
+        "{valid}"
+    );
+    let active = write("activate_revision", "route-publish", publish("route")).await;
+    assert_eq!(active["route_revision"]["status"], "active", "{active}");
+
+    let released = write(
+        "release_work_orders",
+        "release",
+        json!({"work_orders":["WO-1","WO-2"]}),
+    )
+    .await;
+    assert_eq!(released["ok"], true, "{released}");
+    let before = cursor().await;
+    let dispatch = |order, center| {
+        json!({"work_order":order,"operation":"machining",
+        "work_center":center,"expected_cursor":before})
+    };
+    let description = call(
+        &host,
+        "describe_tool",
+        json!({"run_id":run,"name":"dispatch_operation"}),
+    )
+    .await;
+    assert!(
+        description["tool"]["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("WORK_CENTER_UNAVAILABLE"))
+    );
+    let outside = write(
+        "dispatch_operation",
+        "dispatch-first",
+        dispatch("WO-1", "MACH-02"),
+    )
+    .await;
+    assert_eq!(
+        outside,
+        json!({"ok":false,"code":"WORK_CENTER_UNAVAILABLE","field":"work_center"})
+    );
+    assert_eq!(cursor().await, before);
+    let accepted = write(
+        "dispatch_operation",
+        "dispatch-first",
+        dispatch("WO-1", "MACH-01"),
+    )
+    .await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let blocked = write(
+        "dispatch_operation",
+        "dispatch-second",
+        json!({"work_order":"WO-2",
+        "operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    assert_eq!(blocked["code"], "RESOURCE_BUSY", "{blocked}");
+    assert_eq!(blocked["occupied_by"], "WO-1");
+    let issued = write(
+        "issue_material",
+        "issue",
+        json!({"work_order":"WO-1","batch":"LOT-1"}),
+    )
+    .await;
+    assert_eq!(issued["ok"], true, "{issued}");
+    let started = write(
+        "start_operation",
+        "start",
+        json!({"work_order":"WO-1","operation":"machining"}),
+    )
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(
+        write(
+            "dispatch_operation",
+            "dispatch-first",
+            dispatch("WO-1", "MACH-01")
+        )
+        .await,
+        accepted
+    );
+}

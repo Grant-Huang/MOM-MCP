@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     bom::item_revision,
     catalog::{Action, Spec, object, text},
+    production_flow::Topology,
     scenario::{Rejection, identifier, reject},
 };
 
@@ -26,6 +27,20 @@ pub(crate) struct Route {
     status: String,
     operations: BTreeMap<String, Operation>,
     execution_order: Vec<String>,
+}
+
+impl Route {
+    pub(crate) fn matches_topology(&self, topology: Option<&Topology>) -> bool {
+        matches_topology(&self.operations, topology)
+    }
+}
+
+fn matches_topology(operations: &BTreeMap<String, Operation>, topology: Option<&Topology>) -> bool {
+    topology.is_none_or(|topology| {
+        operations
+            .values()
+            .all(|operation| topology.contains_work_center(&operation.work_center))
+    })
 }
 
 fn id_schema() -> Value {
@@ -189,9 +204,13 @@ fn check_publish(
     tx: &Transaction<'_>,
     run: &str,
     route: &Route,
+    topology: Option<&Topology>,
 ) -> rusqlite::Result<Result<(), Rejection>> {
     if route.operations.is_empty() {
         return Ok(Err(reject("ROUTE_OPERATIONS_REQUIRED", "operations")));
+    }
+    if !route.matches_topology(topology) {
+        return Ok(Err(Rejection::invalid("operations")));
     }
     if item_revision(tx, run, &route.item_id, route.revision)?
         .is_none_or(|(_, status)| status == "draft")
@@ -217,6 +236,7 @@ pub(crate) fn invoke(
     args: &Map<String, Value>,
     cursor: i64,
     default_work_center: Option<&str>,
+    topology: Option<&Topology>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     let item = args["item_id"].as_str().unwrap();
     if !identifier(item) {
@@ -230,9 +250,8 @@ pub(crate) fn invoke(
         if action == Action::GetRouteRevision {
             return Ok(Ok(json!({"ok":true,"run_id":run,"route_revision":route})));
         }
-        return Ok(
-            check_publish(&tx, run, &route)?.map(|()| json!({"ok":true,"run_id":run,"valid":true}))
-        );
+        return Ok(check_publish(&tx, run, &route, topology)?
+            .map(|()| json!({"ok":true,"run_id":run,"valid":true})));
     }
 
     let key = args["idempotency_key"].as_str().unwrap();
@@ -293,12 +312,15 @@ pub(crate) fn invoke(
             if let Err(error) = execution_order(&operations) {
                 return Ok(Err(error));
             }
+            if !matches_topology(&operations, topology) {
+                return Ok(Err(Rejection::invalid("operations")));
+            }
             tx.execute(
                 "UPDATE master_routes SET operations=?4 WHERE run=?1 AND item=?2 AND revision=?3",
                 params![run, item, number, serde_json::to_string(&operations)?],
             )?;
         } else {
-            if let Err(error) = check_publish(&tx, run, &route)? {
+            if let Err(error) = check_publish(&tx, run, &route, topology)? {
                 return Ok(Err(error));
             }
             tx.execute("UPDATE master_routes SET status='superseded' WHERE run=?1 AND item=?2 AND status='active'",

@@ -1873,3 +1873,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F03"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_10_production_flow_validates_topology_and_frozen_site" }
+
+[[case]]
+id = "P25-11"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F03", "F05", "F09"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_11_route_and_dispatch_respect_production_topology" }
