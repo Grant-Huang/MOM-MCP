@@ -7,18 +7,47 @@ pub fn load_model(
     version: u32,
     parameters: &Map<String, Value>,
 ) -> Result<Box<dyn Model>, String> {
+    resolve_model(id, version, parameters, false).map(|(model, _)| model)
+}
+
+pub fn effective_model_parameters(
+    id: &str,
+    version: u32,
+    parameters: &Map<String, Value>,
+) -> Result<Value, String> {
+    resolve_model(id, version, parameters, true).map(|(_, parameters)| parameters)
+}
+
+fn resolve_model(
+    id: &str,
+    version: u32,
+    parameters: &Map<String, Value>,
+    resolve_parameters: bool,
+) -> Result<(Box<dyn Model>, Value), String> {
+    fn boxed<T: Model + Serialize + 'static>(
+        model: T,
+        resolve_parameters: bool,
+    ) -> Result<(Box<dyn Model>, Value), String> {
+        let parameters = if resolve_parameters {
+            serde_json::to_value(&model).map_err(|err| err.to_string())?
+        } else {
+            Value::Null
+        };
+        Ok((Box::new(model), parameters))
+    }
+
     match id {
         mom_model_cnc::ID if version == mom_model_cnc::VERSION => {
             mom_model_cnc::Cnc::load(Value::Object(parameters.clone()))
-                .map(|model| Box::new(model) as Box<dyn Model>)
+                .and_then(|model| boxed(model, resolve_parameters))
         }
         mom_model_smt::ID if version == mom_model_smt::VERSION => {
             mom_model_smt::Smt::load(Value::Object(parameters.clone()))
-                .map(|model| Box::new(model) as Box<dyn Model>)
+                .and_then(|model| boxed(model, resolve_parameters))
         }
         mom_model_assembly::ID if version == mom_model_assembly::VERSION => {
             mom_model_assembly::Assembly::load(Value::Object(parameters.clone()))
-                .map(|model| Box::new(model) as Box<dyn Model>)
+                .and_then(|model| boxed(model, resolve_parameters))
         }
         id if matches!(
             id,
@@ -26,13 +55,13 @@ pub fn load_model(
         ) && version == mom_model_fabrication::VERSION =>
         {
             mom_model_fabrication::Fabrication::load(id, Value::Object(parameters.clone()))
-                .map(|model| Box::new(model) as Box<dyn Model>)
+                .and_then(|model| boxed(model, resolve_parameters))
         }
         id if mom_model_fixture::IDS.contains(&id) && version == mom_model_fixture::VERSION => {
             if !parameters.is_empty() {
                 return Err("fixture does not accept model parameters".into());
             }
-            Ok(Box::new(mom_model_fixture::Fixture))
+            Ok((Box::new(mom_model_fixture::Fixture), json!({})))
         }
         _ => Err(format!("unknown model or model_version: {id}@{version}")),
     }

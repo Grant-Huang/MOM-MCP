@@ -107,6 +107,10 @@ pub(crate) struct WorkCenterShift<'a> {
 }
 
 impl RunSettings {
+    pub(crate) fn factory_settings(&self) -> impl Serialize + '_ {
+        &self.calendar
+    }
+
     pub(crate) fn site(&self) -> &str {
         &self.calendar.site_id
     }
