@@ -189,10 +189,17 @@ pub struct Gateway {
     description: &'static str,
     read_only: bool,
     pub input: Value,
-    pub control: bool,
+    control: bool,
 }
 
 impl Gateway {
+    pub fn available(&self, access: ScenarioAccess) -> bool {
+        if self.name == "advance_to" {
+            return access == ScenarioAccess::Execute;
+        }
+        access.control() || !self.control
+    }
+
     pub fn read_only(&self, access: ScenarioAccess) -> bool {
         self.read_only || (access == ScenarioAccess::ReadOnly && self.name == "call_tool")
     }
@@ -1107,7 +1114,7 @@ pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Val
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 11] = [
+pub const NAMES: [&str; 12] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1116,6 +1123,7 @@ pub const NAMES: [&str; 11] = [
     "describe_tool",
     "call_tool",
     "read_events",
+    "advance_to",
     "advance_run",
     "intervene_run",
     "inspect_run",
@@ -1192,6 +1200,15 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 }),
             ),
         ),
+        "advance_to" => (
+            "advance_to",
+            "Commit the next virtual minute on the host execution channel",
+            false,
+            object(
+                &["run_id", "target_minute"],
+                json!({"run_id":text(),"target_minute":{"type":"integer","minimum":1,"maximum":i64::MAX}}),
+            ),
+        ),
         "advance_run" => (
             "advance_run",
             "Advance a trusted simulation within a work budget",
@@ -1235,7 +1252,7 @@ pub fn tools(access: ScenarioAccess) -> Vec<Tool> {
         .iter()
         .filter_map(|name| {
             let spec = gateway(name).filter(|spec| {
-                (access.control() || !spec.control)
+                spec.available(access)
                     && (access != ScenarioAccess::ReadOnly || spec.read_only(access))
             })?;
             let mut tool = Tool::new(

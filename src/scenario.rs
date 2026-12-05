@@ -903,6 +903,10 @@ impl Scenarios {
              CREATE TABLE IF NOT EXISTS scenario_write_authorizations (
                  run TEXT NOT NULL, key TEXT NOT NULL, authorization_ref TEXT NOT NULL,
                  PRIMARY KEY (run, key)
+             );
+             CREATE TABLE IF NOT EXISTS scenario_advance_receipts (
+                 run TEXT NOT NULL, minute INTEGER NOT NULL, response TEXT NOT NULL,
+                 PRIMARY KEY (run, minute)
              );"
         )?;
         for source in [
@@ -1052,8 +1056,7 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
-        let Some(tool) = catalog::gateway(name).filter(|tool| access.control() || !tool.control)
-        else {
+        let Some(tool) = catalog::gateway(name).filter(|tool| tool.available(access)) else {
             return Ok(reject("UNKNOWN_TOOL", "name").json());
         };
         let write = !matches!(access, ScenarioAccess::Test { .. })
@@ -1239,6 +1242,25 @@ impl Scenarios {
             .map(serde_json::from_str)
             .transpose()?;
         let clock = stored.as_ref().map_or(0, |state| state.timeline.clock);
+        let target_minute = if name == "advance_to" {
+            let target = args["target_minute"].as_i64().expect("validated minute");
+            let receipt: Option<String> = tx
+                .query_row(
+                    "SELECT response FROM scenario_advance_receipts WHERE run=?1 AND minute=?2",
+                    params![run, target],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(receipt) = receipt {
+                return Ok(Ok(serde_json::from_str(&receipt)?));
+            }
+            if u64::try_from(target).ok() != clock.checked_add(1) {
+                return Ok(Err(reject("TARGET_MINUTE_CONFLICT", "target_minute")));
+            }
+            Some(target)
+        } else {
+            None
+        };
         if name == "get_run" {
             return Ok(Ok(run_view(
                 run,
@@ -1306,7 +1328,10 @@ impl Scenarios {
                 created.insert(id, (template, demand));
             }
         }
-        if matches!(name, "advance_run" | "intervene_run" | "inspect_run") {
+        if matches!(
+            name,
+            "advance_to" | "advance_run" | "intervene_run" | "inspect_run"
+        ) {
             let model = simulation::load_model(
                 &definition.model,
                 definition.model_version,
@@ -1330,7 +1355,13 @@ impl Scenarios {
                 ));
             }
 
-            let command = if name == "advance_run" {
+            let command = if target_minute.is_some() {
+                Command::Advance {
+                    event_budget: mom_des::MAX_STEP_EVENTS,
+                    minutes: Some(1),
+                    advance_idle: true,
+                }
+            } else if name == "advance_run" {
                 Command::Advance {
                     event_budget: args.get("max_events").and_then(Value::as_u64).unwrap_or(1)
                         as usize,
@@ -1351,7 +1382,7 @@ impl Scenarios {
                 Err(code) => {
                     return Ok(Err(reject(
                         code,
-                        if name == "advance_run" {
+                        if matches!(name, "advance_to" | "advance_run") {
                             "run_id"
                         } else {
                             "action"
@@ -1359,8 +1390,14 @@ impl Scenarios {
                     )));
                 }
             };
-            let response = json!({"ok":true,"clock":state.timeline.clock,
-                "event_cursor":state.timeline.events.len(),"stop":stop});
+            if let Some(target) = target_minute
+                && (state.timeline.clock != target as u64
+                    || !matches!(stop, "time_budget" | "queue_empty"))
+            {
+                return Ok(Ok(
+                    json!({"ok":false,"code":"ADVANCE_LIMIT_REACHED","field":"target_minute","stop":stop}),
+                ));
+            }
             tx.execute(
                 "INSERT INTO des_runs (run,state) VALUES (?1,?2)
                 ON CONFLICT(run) DO UPDATE SET state=excluded.state",
@@ -1385,6 +1422,23 @@ impl Scenarios {
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
             }
+            let response = if let Some(target) = target_minute {
+                let business_cursor: i64 = tx.query_row(
+                    "SELECT cursor FROM scenario_runs WHERE id=?1",
+                    [run],
+                    |row| row.get(0),
+                )?;
+                let receipt = json!({"ok":true,"run_id":run,"committed_minute":target,
+                    "event_cursor":state.timeline.events.len(),"business_cursor":business_cursor});
+                tx.execute(
+                    "INSERT INTO scenario_advance_receipts (run,minute,response) VALUES (?1,?2,?3)",
+                    params![run, target, receipt.to_string()],
+                )?;
+                receipt
+            } else {
+                json!({"ok":true,"clock":state.timeline.clock,
+                    "event_cursor":state.timeline.events.len(),"stop":stop})
+            };
             tx.commit()?;
             return Ok(Ok(response));
         }
