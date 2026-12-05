@@ -90,8 +90,10 @@ def read_source_time(record_id, token, context):
     assert row['id'] == record_id
     return row['write_date']
 
-def check_adapter(command, credentials, source_time):
+def check_adapter(command, credentials, source_time, *, require_witness=True):
     utc = source_time.replace(' ', 'T') + 'Z'
+    if require_witness:
+        command = [*command, '--require-odoo-witness']
     subprocess.run(command, env=dict(credentials, MOM_SAMPLE_SOURCE_UPDATED_AT=utc), check=True)
 
 before = sample['expected_utc']
@@ -139,16 +141,16 @@ else:
     raise AssertionError('Revoked API key still reads its former work order')
 
 revoked = subprocess.run(
-    [*cmd[:3], str(sample['visible']), str(sample['hidden']), 'confirmed'],
+    [*cmd[:3], str(sample['visible']), str(sample['hidden']), 'confirmed', '--require-odoo-witness'],
     env=dict(env, MOM_SAMPLE_TOKEN=sample['token'], MOM_ODOO_WITNESS_TOKEN=sample['witness']),
     text=True, capture_output=True,
 )
 assert (revoked.returncode, revoked.stdout, revoked.stderr.strip()) == (
     1, '', 'Visible record: source unavailable',
 ), 'Adapter did not return the expected sanitized source error'
-# The revoked key had served as the witness for the other company's read.
+# After revocation, the surviving identity's read is a liveness check.
 del env['MOM_ODOO_WITNESS_TOKEN']
-check_adapter(cmd, env, witness_time)
+check_adapter(cmd, env, witness_time, require_witness=False)
 print("Odoo revocation: HTTP 401, sanitized Adapter error, independent reader unaffected")
 print("Odoo source time: Adapter matched all three JSON-2 source observations")
 print("Odoo lifecycle: draft -> confirmed verified through the read-only adapter")
