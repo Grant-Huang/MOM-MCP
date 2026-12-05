@@ -13947,3 +13947,155 @@ async fn p25_11_route_and_dispatch_respect_production_topology() {
         accepted
     );
 }
+
+#[tokio::test]
+async fn p25_12_work_order_arrivals_commit_with_the_virtual_minute() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("arrivals.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("wa-arrivals");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],"work_centers":[{"id":"MACH-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"}]
+    });
+    definition["order_arrival_template"] = json!("WO-1");
+    let delay = json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition["event_rules"] = json!([{"event":"work_order_arrival","delay":delay}]);
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    for invalid in [
+        json!({"order_arrival_template":"UNKNOWN"}),
+        json!({"event_rules":[]}),
+        json!({"production_flow":null}),
+        json!({"work_orders":["WO-1","ARRIVAL-1"]}),
+    ] {
+        let mut invalid_definition = definition.clone();
+        invalid_definition["version"] = json!(3);
+        invalid_definition
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        assert!(
+            !register_definition(&db, invalid_definition)
+                .status
+                .success(),
+            "{invalid}"
+        );
+    }
+
+    let mut crowded = definition;
+    crowded["version"] = json!(2);
+    let rules = crowded["event_rules"].as_array_mut().unwrap();
+    rules.extend(
+        (0..16).map(|index| json!({"event":format!("busy-{index}"),"delay":delay,"repeat":false})),
+    );
+    assert!(register_definition(&db, crowded).status.success());
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let run = open(&host, "wa-arrivals").await;
+    let advance_args = |run: &Value, minute| json!({"run_id":run,"target_minute":minute});
+    let order = |id| json!({"work_order":id});
+    let first = call(&host, "advance_to", advance_args(&run, 1)).await;
+    assert_eq!(first["business_cursor"], 0, "{first}");
+    assert_eq!(
+        business(&reader, &run, "get_work_order", order("ARRIVAL-1")).await["code"],
+        "WORK_ORDER_NOT_FOUND"
+    );
+
+    let (receipt, duplicate) = tokio::join!(
+        call(&host, "advance_to", advance_args(&run, 2)),
+        call(&peer, "advance_to", advance_args(&run, 2))
+    );
+    assert_eq!(receipt, duplicate);
+    assert_eq!(receipt["committed_minute"], 2, "{receipt}");
+    assert_eq!(receipt["event_cursor"], 1, "{receipt}");
+    assert_eq!(receipt["business_cursor"], 1, "{receipt}");
+    let planned = business(&reader, &run, "get_work_order", order("ARRIVAL-1")).await;
+    assert_eq!(planned["status"], "planned", "{planned}");
+    assert_eq!(planned["template_work_order"], "WO-1", "{planned}");
+    assert_eq!(planned["source_demand"], "DEMAND-1", "{planned}");
+    let events = call(&reader, "read_events", json!({"run_id":run})).await;
+    assert_eq!(events["events"][0]["kind"], "work_order_arrival");
+    assert_eq!(events["events"][0]["minute"], 2);
+    let listed = business(&reader, &run, "list_work_orders", json!({})).await;
+    assert_eq!(
+        listed["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["work_order"] == "ARRIVAL-1")
+            .count(),
+        1,
+        "{listed}"
+    );
+
+    let rejected_id = call(&host,"call_tool",json!({"run_id":run,"name":"create_work_order",
+        "authorization_ref":"test-arrival-id","arguments":{"work_order":"ARRIVAL-2",
+        "source_demand":"manual","template_work_order":"WO-1","expected_cursor":1,"idempotency_key":"reserved"}})).await;
+    assert_eq!(rejected_id["code"], "INVALID_ARGUMENT", "{rejected_id}");
+
+    host.cancel().await.unwrap();
+    peer.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(
+        call(&reopened, "advance_to", advance_args(&run, 2)).await,
+        receipt
+    );
+    assert_eq!(
+        call(&reopened, "advance_to", advance_args(&run, 3)).await["business_cursor"],
+        1
+    );
+    let next = call(&reopened, "advance_to", advance_args(&run, 4)).await;
+    assert_eq!(next["business_cursor"], 2, "{next}");
+    assert_eq!(
+        business(&reader, &run, "get_work_order", order("ARRIVAL-2")).await["status"],
+        "planned"
+    );
+    assert_eq!(
+        business(&reader, &run, "get_work_order", order("ARRIVAL-1")).await,
+        planned
+    );
+    let released = call(
+        &reopened,
+        "call_tool",
+        json!({"run_id":run,"name":"release_work_order",
+        "authorization_ref":"release-arrival","arguments":{"work_order":"ARRIVAL-1",
+        "expected_cursor":2,"idempotency_key":"release-arrival"}}),
+    )
+    .await;
+    assert_eq!(released["status"], "released", "{released}");
+
+    let overflow = call(
+        &reopened,
+        "open_scenario",
+        json!({"scenario_id":"wa-arrivals","version":2}),
+    )
+    .await;
+    let crowded_run = &overflow["run_id"];
+    assert_eq!(
+        call(&reopened, "advance_to", advance_args(crowded_run, 1)).await["committed_minute"],
+        1
+    );
+    let rolled_back = call(&reopened, "advance_to", advance_args(crowded_run, 2)).await;
+    assert_eq!(
+        rolled_back["code"], "ADVANCE_LIMIT_REACHED",
+        "{rolled_back}"
+    );
+    assert_eq!(
+        business(&reader, crowded_run, "get_work_order", order("ARRIVAL-1")).await["code"],
+        "WORK_ORDER_NOT_FOUND"
+    );
+    let after = call(&reopened, "get_run", json!({"run_id":crowded_run})).await;
+    assert_eq!(after["clock"], 1, "{after}");
+    assert_eq!(after["cursor"], 0, "{after}");
+    assert_eq!(after["event_cursor"], 0, "{after}");
+}

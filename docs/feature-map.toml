@@ -1881,3 +1881,11 @@ spec = "acceptance/P25.md"
 features = ["F03", "F05", "F09"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_11_route_and_dispatch_respect_production_topology" }
+
+[[case]]
+id = "P25-12"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F03", "F05", "F06", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_12_work_order_arrivals_commit_with_the_virtual_minute" }

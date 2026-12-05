@@ -15,6 +15,11 @@ use crate::{
     simulation::{self, Command, Simulation},
 };
 
+const ORDER_ARRIVAL_EVENT: &str = "work_order_arrival";
+const ARRIVAL_ORDER_PREFIX: &str = "ARRIVAL-";
+const INSERT_CREATED_ORDER: &str =
+    "INSERT INTO scenario_created_orders (run,id,template,demand,serial) VALUES (?1,?2,?3,?4,?5)";
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -24,6 +29,8 @@ pub struct Definition {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     production_flow: Option<crate::production_flow::Topology>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order_arrival_template: Option<String>,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
     #[serde(default)]
@@ -212,6 +219,33 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             == orders.len(),
         "duplicate work_orders"
     );
+    if let Some(template) = &definition.order_arrival_template {
+        anyhow::ensure!(
+            definition.production_flow.is_some()
+                && definition.model == mom_model_cnc::ID
+                && definition.manufacturing.is_some()
+                && definition.assembly.is_none()
+                && definition.smt.is_none()
+                && definition.fabrication.is_none(),
+            "order arrival requires a CNC manufacturing topology"
+        );
+        anyhow::ensure!(orders.contains(template), "unknown order arrival template");
+        anyhow::ensure!(
+            orders
+                .iter()
+                .all(|order| !order.starts_with(ARRIVAL_ORDER_PREFIX)),
+            "reserved arrival work order identifier"
+        );
+        anyhow::ensure!(
+            definition
+                .event_rules
+                .iter()
+                .filter(|rule| rule.event == ORDER_ARRIVAL_EVENT)
+                .count()
+                == 1,
+            "order arrival requires one {ORDER_ARRIVAL_EVENT} rule"
+        );
+    }
     for (batch, order) in &definition.materials {
         anyhow::ensure!(identifier(batch), "invalid materials batch {batch}");
         anyhow::ensure!(
@@ -1373,7 +1407,9 @@ impl Scenarios {
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
         let mut created = BTreeMap::new();
-        if definition.capabilities.contains(&Action::CreateWorkOrder) {
+        if definition.capabilities.contains(&Action::CreateWorkOrder)
+            || definition.order_arrival_template.is_some()
+        {
             let mut statement = tx.prepare(
                 "SELECT id,template,demand,serial FROM scenario_created_orders WHERE run=?1",
             )?;
@@ -1408,6 +1444,7 @@ impl Scenarios {
                 &definition.event_rules,
                 model.as_ref(),
             )?;
+            let committed_events = state.timeline.events.len();
             if name == "inspect_run" {
                 let replay_verified =
                     state.verify_replay(seed.parse()?, &definition.event_rules, model.as_ref())?;
@@ -1460,6 +1497,15 @@ impl Scenarios {
                 return Ok(Ok(
                     json!({"ok":false,"code":"ADVANCE_LIMIT_REACHED","field":"target_minute","stop":stop}),
                 ));
+            }
+            if let Some(template) = &definition.order_arrival_template {
+                project_order_arrivals(
+                    &tx,
+                    run,
+                    template,
+                    &mut definition.work_orders,
+                    &state.timeline.events[committed_events..],
+                )?;
             }
             tx.execute(
                 "INSERT INTO des_runs (run,state) VALUES (?1,?2)
@@ -2123,6 +2169,11 @@ impl Scenarios {
                 return Ok(Err(reject("VERSION_CONFLICT", "expected_cursor")));
             }
             let template = if action == Action::CreateWorkOrder {
+                if definition.order_arrival_template.is_some()
+                    && id.starts_with(ARRIVAL_ORDER_PREFIX)
+                {
+                    return Ok(Err(Rejection::invalid("work_order")));
+                }
                 if definition.work_orders.iter().any(|order| order == id) {
                     return Ok(Err(reject("WORK_ORDER_EXISTS", "work_order")));
                 }
@@ -2144,8 +2195,8 @@ impl Scenarios {
                     return Ok(Err(reject("INVALID_ARGUMENT", "serial")));
                 }
                 tx.execute(
-                    "INSERT INTO scenario_created_orders (run,id,template,demand,serial) VALUES (?1,?2,?3,?4,?5)",
-                    params![run,id,template,demand,serial],
+                    INSERT_CREATED_ORDER,
+                    params![run, id, template, demand, serial],
                 )?;
                 template
             } else {
@@ -2709,6 +2760,36 @@ impl Scenarios {
         tx.commit()?;
         Ok(Ok(response))
     }
+}
+
+fn project_order_arrivals(
+    tx: &Transaction<'_>,
+    run: &str,
+    template: &str,
+    orders: &mut Vec<String>,
+    events: &[mom_des::Event],
+) -> anyhow::Result<()> {
+    let mut count = 0_i64;
+    for event in events
+        .iter()
+        .filter(|event| event.kind == ORDER_ARRIVAL_EVENT)
+    {
+        let id = format!("{ARRIVAL_ORDER_PREFIX}{}", event.cursor);
+        let demand = format!("DEMAND-{}", event.cursor);
+        tx.execute(
+            INSERT_CREATED_ORDER,
+            params![run, id, template, demand, Option::<String>::None],
+        )?;
+        orders.push(id);
+        count += 1;
+    }
+    if count > 0 {
+        tx.execute(
+            "UPDATE scenario_runs SET cursor=cursor+?2 WHERE id=?1",
+            params![run, count],
+        )?;
+    }
+    Ok(())
 }
 
 fn bind_write_authorization(
