@@ -88,11 +88,23 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    pub fn new(seed: u64, rules: &[Rule], model: &dyn Model) -> Self {
-        Self {
-            timeline: Timeline::new(seed, rules, model),
-            commands: vec![],
+    pub fn restore_or_start(
+        stored: Option<Self>,
+        seed: &str,
+        rules: &[Rule],
+        model: &dyn Model,
+    ) -> anyhow::Result<Self> {
+        if let Some(stored) = stored {
+            return Ok(stored);
         }
+        Self::new(seed.parse()?, rules, model).map_err(anyhow::Error::msg)
+    }
+
+    fn new(seed: u64, rules: &[Rule], model: &dyn Model) -> Result<Self, &'static str> {
+        Ok(Self {
+            timeline: Timeline::new(seed, rules, model)?,
+            commands: vec![],
+        })
     }
 
     pub fn execute(
@@ -111,7 +123,9 @@ impl Simulation {
                 advance_idle,
             } => {
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
-                let stop = self.timeline.advance(*event_budget, *minutes, rules, model);
+                let stop = self
+                    .timeline
+                    .advance(*event_budget, *minutes, rules, model)?;
                 if *advance_idle
                     && stop == "queue_empty"
                     && let Some(horizon) = horizon
@@ -128,7 +142,7 @@ impl Simulation {
                     model
                         .intervention(action)
                         .ok_or("INTERVENTION_UNSUPPORTED")?,
-                );
+                )?;
                 "intervention_scheduled"
             }
         };
@@ -142,7 +156,7 @@ impl Simulation {
         rules: &[Rule],
         model: &dyn Model,
     ) -> anyhow::Result<bool> {
-        let mut replay = Self::new(seed, rules, model);
+        let mut replay = Self::new(seed, rules, model).map_err(anyhow::Error::msg)?;
         for command in self.commands.iter().cloned() {
             replay
                 .execute(command, rules, model)

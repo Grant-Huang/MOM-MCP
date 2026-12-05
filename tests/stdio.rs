@@ -13515,3 +13515,67 @@ async fn p25_08_factory_fingerprint_uses_frozen_effective_inputs() {
         fp
     );
 }
+
+#[tokio::test]
+async fn p25_09_truncated_normal_delay_replays_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("normal-delay.sqlite");
+    let definition = json!({
+        "scenario_id":"normal-delay","version":1,"title":"Normal delay","model":"smt",
+        "work_orders":["WO"],"materials":{},"capabilities":[],
+        "event_rules":[{"event":"service_due","delay":{
+            "distribution":"truncated_normal","mean_minutes":10.0,
+            "standard_deviation_minutes":3.0,"min_minutes":10.0
+        }}]
+    });
+    let result = register_definition(&db, definition.clone());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    for (field, invalid) in [
+        ("mean_minutes", 0.0),
+        ("standard_deviation_minutes", 0.0),
+        ("min_minutes", 11.0),
+    ] {
+        let mut invalid_definition = definition.clone();
+        invalid_definition["version"] = json!(2);
+        invalid_definition["event_rules"][0]["delay"][field] = json!(invalid);
+        let result = register_definition(&db, invalid_definition);
+        assert!(!result.status.success(), "{field} accepted {invalid}");
+    }
+
+    let (controller, _child) = connect_options(&db, "0", true, true).await;
+    let uninterrupted = open(&controller, "normal-delay").await;
+    let resumed = open(&controller, "normal-delay").await;
+    assert_eq!(
+        advance(&controller, &uninterrupted, 26).await["event_cursor"],
+        26
+    );
+    assert_eq!(advance(&controller, &resumed, 9).await["event_cursor"], 9);
+    let expected = delivered(&controller, &uninterrupted).await;
+    let events = expected["events"].as_array().unwrap();
+    assert_eq!(events.len(), 26);
+    let mut previous = 0;
+    for event in events.iter().filter(|event| event["kind"] == "service_due") {
+        let minute = event["minute"].as_u64().unwrap();
+        assert!(minute - previous >= 10, "{event}");
+        previous = minute;
+    }
+
+    controller.cancel().await.unwrap();
+    let (reopened, _child) = connect_options(&db, "0", true, true).await;
+    assert_eq!(advance(&reopened, &resumed, 17).await["event_cursor"], 26);
+    assert_eq!(delivered(&reopened, &resumed).await, expected);
+    let inspection = call(&reopened, "inspect_run", json!({"run_id":resumed})).await;
+    assert_eq!(inspection["replay_verified"], true, "{inspection}");
+    let uniforms = inspection["replay"]["timeline"]["draws"]["rule:0:service_due"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        uniforms > 2 * 25,
+        "expected rejected samples in the stored stream"
+    );
+}
