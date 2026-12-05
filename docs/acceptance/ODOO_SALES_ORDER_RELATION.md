@@ -48,3 +48,5 @@
 运行 `cargo test --locked --test external_observe publishes_only_host_authorized_odoo_relation_references`。回环用例验证工单拒绝时零来源调用、销售单拒绝及空引用、跨公司目标、无关联与成功输出。绑定来源返回 503 时为来源不可用，返回其他制造单记录时为响应无效。两种故障均验证目标授权零调用及备用站点零调用。宿主身份和引用签发、公开路由及错误包络仍需联审，签收按短期验收计划推进。
 
 真实后端复验沿用双公司测试命令，可在样本文件附加 `nested_denied`，填入同公司可读制造单及另一位销售员独占的销售订单行、销售订单 ID。固定版本 Odoo Community 19 和 PostgreSQL 16 上，该用例使用真实 JSON-2 响应调用 `ExternalObserve`，宿主授权及引用签发由测试回调提供。成功结果只含关系类型和两个不透明引用。宿主拒绝销售单时返回 `NotVisible`。带 `nested_denied` 的样本先确认制造单可直读，再验证 Odoo 拒绝展开时仍返回 `NotVisible` 且从未调用目标授权回调。此用例已通过，正式宿主部署按现有短期台账验收。
+
+`--sales-relation` 复验自动创建上述同公司样本，并以额外的临时销售单所有者凭据 `nested_owner_token` 确认完整关联存在。随后以原凭据读取同一制造单，确认直接读取成功、展开关联被拒、宿主的销售单授权回调调用数为零。

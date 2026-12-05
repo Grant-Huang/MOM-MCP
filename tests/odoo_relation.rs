@@ -183,6 +183,7 @@ async fn reads_live_odoo_relations_with_two_company_identities() {
         hidden: [i64; 3],
         unlinked: [i64; 3],
         nested_denied: Option<[i64; 3]>,
+        nested_owner_token: Option<String>,
     }
 
     let origin = std::env::var("MOM_ODOO_RELATION_ORIGIN").expect("missing Odoo fixture origin");
@@ -190,6 +191,10 @@ async fn reads_live_odoo_relations_with_two_company_identities() {
     let data = std::fs::read(file).expect("could not read Odoo fixture");
     let fixture: Fixture =
         serde_json::from_slice(&data).unwrap_or_else(|_| panic!("invalid Odoo fixture"));
+    assert!(
+        fixture.nested_owner_token.is_none() || fixture.nested_denied.is_some(),
+        "sales owner credential requires a nested-denial fixture"
+    );
     assert!(
         fixture.token != fixture.witness_token,
         "expected distinct Odoo readers"
@@ -333,6 +338,27 @@ async fn reads_live_odoo_relations_with_two_company_identities() {
         assert_ne!(nested_denied[0], fixture.visible[0]);
         assert_ne!(nested_denied[0], fixture.hidden[0]);
         assert_ne!(nested_denied[0], fixture.unlinked[0]);
+        if let Some(owner_token) = fixture.nested_owner_token.as_deref() {
+            assert!(
+                owner_token != fixture.token && owner_token != fixture.witness_token,
+                "expected an independent sales owner"
+            );
+            let owner = reader(owner_token);
+            let relation = owner
+                .read_odoo_sales_relation_atomic(nested_denied[0], fixture.company)
+                .await
+                .expect("sales owner must be able to expand the relation")
+                .expect("sales owner did not find the fixture relation");
+            assert_eq!(relation.company_id, fixture.company);
+            assert!(
+                [
+                    relation.work_order_id,
+                    relation.sales_line_id,
+                    relation.sales_order_id
+                ] == nested_denied,
+                "sales owner did not read the expected relation"
+            );
+        }
         primary
             .read_order(&nested_denied[0].to_string())
             .await
