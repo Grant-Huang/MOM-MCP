@@ -55,8 +55,10 @@ first_company = env.company
 second_company = env["res.company"].create({"name": "Relation Other Company"})
 primary = create_reader(first_company, "relation-primary")
 witness = create_reader(second_company, "relation-witness")
+other_seller = create_reader(first_company, "relation-other-seller")
 visible, unlinked = records(first_company, primary, include_unlinked=True)
 hidden = records(second_company, witness)
+nested_denied = records(first_company, other_seller)
 fixture = {
     "database": env.cr.dbname,
     "token": token_for(primary),
@@ -66,6 +68,8 @@ fixture = {
     "visible": visible,
     "hidden": hidden,
     "unlinked": unlinked,
+    "nested_denied": nested_denied,
+    "nested_owner_token": token_for(other_seller),
 }
 env.cr.commit()
 print("M3_SAMPLE=" + json.dumps(fixture))
