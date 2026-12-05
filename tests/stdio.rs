@@ -12865,3 +12865,262 @@ async fn p25_04_smt_concurrent_lot_hold_preserves_genealogy() {
         assert_eq!(backward["edges"][0]["quantity"], "2", "{backward}");
     }
 }
+
+#[tokio::test]
+async fn p25_05_partial_receipt_disposition_conserves_stock() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("receipts.sqlite3");
+    let (client, _child) = connect_mode(&db, "0", true).await;
+    let (peer, _peer_child) = connect_mode(&db, "0", true).await;
+    let opened = call(
+        &client,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":50}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = &opened["run_id"];
+    let invoke = async |name: &str, args| business(&client, run, name, args).await;
+    let cursor = async || call(&client, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let write = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] = cursor().await;
+        args["idempotency_key"] = json!(key);
+        invoke(name, args).await
+    };
+    let apply = async |name: &str, key: &str, args| {
+        let result = write(name, key, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+
+    let found = call(
+        &client,
+        "search_tools",
+        json!({"run_id":run,"query":"record_receipt_disposition","effect":"write"}),
+    )
+    .await;
+    assert_eq!(found["tools"][0]["name"], "record_receipt_disposition");
+    let contract = call(
+        &client,
+        "describe_tool",
+        json!({"run_id":run,"name":"record_receipt_disposition"}),
+    )
+    .await;
+    assert_eq!(
+        contract["tool"]["input"]["properties"]["decision"]["enum"],
+        json!(["accept", "reject"])
+    );
+
+    for (id, unit) in [("FRAME", "each"), ("WIRE", "m")] {
+        apply("create_item", id, json!({"item_id":id,"base_unit":unit})).await;
+        apply(
+            "create_item_revision",
+            &format!("{id}-create"),
+            json!({"item_id":id,"revision":1,"name":id}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            &format!("{id}-activate"),
+            json!({"revision_type":"item","item_id":id,"revision":1}),
+        )
+        .await;
+    }
+    for (index, (name, args)) in [
+        ("create_bom_revision",json!({"item_id":"FRAME","revision":1})),
+        ("set_bom_components",json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":1,"unit":"m"}}})),
+        ("activate_revision", json!({"revision_type":"bom","item_id":"FRAME","revision":1})),
+        ("create_route_revision",json!({"item_id":"FRAME","revision":1})),
+        ("set_route_operations",json!({"item_id":"FRAME","revision":1,"operations":{"machining":{"work_center":"MACH-01","predecessors":[]}}})),
+        ("activate_revision",json!({"revision_type":"route","item_id":"FRAME","revision":1})),
+        ("create_inspection_plan_revision",json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}})),
+        ("activate_inspection_plan_revision",json!({"plan_id":"QA","revision":1})),
+        ("create_receipt",json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"10","requires_inspection":true})),
+        ("assign_receipt_tracking",json!({"receipt_id":"RC-1","lot_id":"WIRE-1","supplier_lot":"SUP-1","location":"RAW-01"})),
+        ("post_receipt", json!({"receipt_id":"RC-1"})),
+    ].into_iter().enumerate() {
+        apply(name, &format!("setup-{index}"),args).await;
+    }
+    let mut release = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let readiness = invoke("get_release_readiness", release.clone()).await;
+    assert_eq!(readiness["ready"], true, "{readiness}");
+    release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    apply("release_work_order", "release-order", release).await;
+
+    for (id, value) in [("PASS-A", 2), ("FAIL-B", 3), ("PASS-C", 1)] {
+        apply("create_inspection", id, json!({"work_order":"WO-1","receipt_id":"RC-1","inspection_id":id,"specification_version":"QA@1"})).await;
+        apply("record_measurement", &format!("{id}-measure"), json!({"inspection_id":id,"characteristic":"width","unit":"mm","value":value,"lower_limit":1,"upper_limit":2})).await;
+        apply(
+            "complete_inspection",
+            &format!("{id}-complete"),
+            json!({"inspection_id":id}),
+        )
+        .await;
+    }
+    let disposition = |id, decision, amount| json!({"receipt_id":"RC-1","inspection_id":id,"decision":decision,"quantity":amount});
+    let stock = async || {
+        invoke(
+            "get_stock_balance",
+            json!({"item_id":"WIRE","location":"RAW-01"}),
+        )
+        .await["balance"]
+            .clone()
+    };
+    let before = cursor().await;
+    assert_eq!(
+        write(
+            "record_receipt_disposition",
+            "wrong-quality",
+            disposition("FAIL-B", "accept", "2")
+        )
+        .await["code"],
+        "RECEIPT_INSPECTION_RESULT_MISMATCH"
+    );
+    assert_eq!(cursor().await, before);
+
+    let mut accept = disposition("PASS-A", "accept", "4");
+    let mut reject = disposition("FAIL-B", "reject", "2");
+    for (request, key) in [(&mut accept, "accept"), (&mut reject, "reject")] {
+        request["expected_cursor"] = before.clone();
+        request["idempotency_key"] = json!(key);
+    }
+    let (accepted, rejected) = tokio::join!(
+        invoke("record_receipt_disposition", accept.clone()),
+        business(&peer, run, "record_receipt_disposition", reject.clone()),
+    );
+    assert_eq!(
+        cursor().await.as_i64().unwrap(),
+        before.as_i64().unwrap() + 1
+    );
+    let accepted = if accepted["ok"] == true {
+        assert_eq!(rejected["code"], "VERSION_CONFLICT", "{rejected}");
+        reject["expected_cursor"] = cursor().await;
+        let result = invoke("record_receipt_disposition", reject).await;
+        assert_eq!(result["ok"], true, "{result}");
+        accepted
+    } else {
+        assert_eq!(accepted["code"], "VERSION_CONFLICT", "{accepted}");
+        assert_eq!(rejected["ok"], true, "{rejected}");
+        accept["expected_cursor"] = cursor().await;
+        let result = invoke("record_receipt_disposition", accept.clone()).await;
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    };
+
+    let lot = invoke("get_lot", json!({"lot_id":"WIRE-1"})).await;
+    assert_eq!(
+        lot["lot"]["inspection_quantities"],
+        json!({"accepted":"4","pending":"4","rejected":"2"})
+    );
+    assert_eq!(lot["lot"]["availability"], "partially_available");
+    let balance = stock().await;
+    assert_eq!(balance["on_hand"], "8");
+    assert_eq!(balance["available"], "4");
+    assert_eq!(balance["pending_inspection"], "4");
+    let stable = cursor().await;
+    assert_eq!(
+        business(&peer, run, "record_receipt_disposition", accept.clone()).await,
+        accepted
+    );
+    let mut changed = accept;
+    changed["quantity"] = json!("3");
+    assert_eq!(
+        invoke("record_receipt_disposition", changed).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(
+        write(
+            "record_receipt_disposition",
+            "reuse",
+            disposition("PASS-A", "accept", "1")
+        )
+        .await["code"],
+        "RECEIPT_INSPECTION_ALREADY_USED"
+    );
+    assert_eq!(
+        write(
+            "record_receipt_disposition",
+            "over",
+            disposition("PASS-C", "accept", "5")
+        )
+        .await["code"],
+        "RECEIPT_PENDING_QUANTITY_EXCEEDED"
+    );
+    let reserve = |amount| json!({"work_order":"WO-1","lot_id":"WIRE-1","reservation_id":"RES-1","quantity":amount});
+    assert_eq!(
+        write("reserve_material", "reserve", reserve("5")).await["code"],
+        "LOT_AVAILABLE_QUANTITY_EXCEEDED"
+    );
+    assert_eq!(cursor().await, stable);
+    apply("reserve_material", "reserve", reserve("4")).await;
+
+    let released = apply(
+        "release_receipt_inspection",
+        "rest",
+        json!({"receipt_id":"RC-1","inspection_id":"PASS-C"}),
+    )
+    .await;
+    assert_eq!(
+        released["receipt"]["inspection_quantities"],
+        json!({"accepted":"8","pending":"0","rejected":"2"})
+    );
+    assert_eq!(stock().await["available"], "4");
+    apply(
+        "create_stock_transfer",
+        "whole-lot",
+        json!({"transfer_id":"TR-WHOLE","lot_id":"WIRE-1","source_location":"RAW-01",
+            "destination_location":"RAW-02","reason":"replenish"}),
+    )
+    .await;
+    assert_eq!(
+        write(
+            "post_stock_transfer",
+            "whole-post",
+            json!({"transfer_id":"TR-WHOLE"})
+        )
+        .await["code"],
+        "LOT_SPLIT_NOT_ALLOWED"
+    );
+    let transfer = |id, child, quantity| {
+        json!({"transfer_id":id,"child_lot_id":child,"quantity":quantity,
+        "lot_id":"WIRE-1","source_location":"RAW-01","destination_location":"RAW-02","reason":"replenish"})
+    };
+    apply(
+        "create_stock_transfer",
+        "large",
+        transfer("TR-LARGE", "WIRE-LARGE", "5"),
+    )
+    .await;
+    assert_eq!(
+        write(
+            "post_stock_transfer",
+            "large-post",
+            json!({"transfer_id":"TR-LARGE"})
+        )
+        .await["code"],
+        "LOT_AVAILABLE_QUANTITY_EXCEEDED"
+    );
+    apply(
+        "create_stock_transfer",
+        "accepted",
+        transfer("TR-ACCEPTED", "WIRE-CHILD", "4"),
+    )
+    .await;
+    apply(
+        "post_stock_transfer",
+        "accepted-post",
+        json!({"transfer_id":"TR-ACCEPTED"}),
+    )
+    .await;
+    let child = invoke("get_lot", json!({"lot_id":"WIRE-CHILD"})).await;
+    assert_eq!(child["lot"]["availability"], "available");
+    assert_eq!(child["lot"]["quantity"], "4");
+    assert_eq!(stock().await["on_hand"], "4");
+    apply("reverse_inventory_movement","reverse-transfer",json!({"movement_type":"transfer","movement_id":"TR-ACCEPTED","reversal_id":"REV-TR","reason":"misrouted"})).await;
+    assert_eq!(stock().await["on_hand"], "8");
+    assert_eq!(stock().await["available"], "4");
+    assert_eq!(
+        invoke("get_lot", json!({"lot_id":"WIRE-1"})).await["lot"]["inspection_quantities"],
+        released["receipt"]["inspection_quantities"]
+    );
+}

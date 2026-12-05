@@ -700,6 +700,20 @@ impl Scenarios {
                  released_cursor INTEGER NOT NULL,
                  PRIMARY KEY (run,receipt)
              );
+             CREATE TABLE IF NOT EXISTS stock_receipt_dispositions (
+                 run TEXT NOT NULL, receipt TEXT NOT NULL, inspection TEXT NOT NULL,
+                 decision TEXT NOT NULL CHECK(decision IN ('accept','reject')),
+                 quantity INTEGER NOT NULL CHECK(quantity>0), cursor INTEGER NOT NULL,
+                 PRIMARY KEY(run,receipt,inspection)
+             );
+             CREATE VIEW IF NOT EXISTS stock_receipt_disposition_summary AS
+                 SELECT d.run AS disposition_run,d.receipt AS disposition_receipt,
+                     CASE WHEN q.receipt IS NOT NULL THEN 0 ELSE s.quantity-SUM(d.quantity) END AS pending,
+                     SUM(CASE WHEN d.decision='reject' THEN d.quantity ELSE 0 END) AS rejected
+                 FROM stock_receipt_dispositions d
+                 JOIN stock_receipts s ON s.run=d.run AND s.receipt=d.receipt
+                 LEFT JOIN stock_receipt_releases q ON q.run=d.run AND q.receipt=d.receipt
+                 GROUP BY d.run,d.receipt;
              CREATE TABLE IF NOT EXISTS stock_operation_issues (
                  run TEXT NOT NULL, reservation TEXT NOT NULL,
                  operation TEXT NOT NULL, work_center TEXT NOT NULL, issued_cursor INTEGER NOT NULL,
@@ -739,6 +753,15 @@ impl Scenarios {
                      SELECT 1 FROM stock_receipt_reversals r WHERE r.run=s.run AND r.receipt=s.receipt)
                  AND NOT EXISTS(SELECT 1 FROM stock_lot_splits p JOIN stock_transfer_reversals r
                      ON r.run=p.run AND r.original=p.transfer WHERE p.run=s.run AND p.child=s.lot);
+             CREATE VIEW IF NOT EXISTS stock_inspected_lots AS
+                 SELECT s.*,
+                     CASE WHEN s.parent_lot IS NOT NULL THEN 0
+                          WHEN d.disposition_receipt IS NOT NULL THEN d.pending
+                          WHEN s.requires_inspection AND q.receipt IS NULL THEN s.quantity ELSE 0 END AS pending,
+                     CASE WHEN s.parent_lot IS NOT NULL THEN 0 ELSE COALESCE(d.rejected,0) END AS rejected
+                 FROM stock_available_lots s
+                 LEFT JOIN stock_receipt_disposition_summary d ON d.disposition_run=s.run AND d.disposition_receipt=s.receipt
+                 LEFT JOIN stock_receipt_releases q ON q.run=s.run AND q.receipt=s.receipt;
              CREATE VIEW IF NOT EXISTS stock_whole_transfers AS
                  SELECT t.* FROM stock_transfers t WHERE NOT EXISTS(SELECT 1 FROM stock_lot_splits p
                    WHERE p.run=t.run AND (p.transfer=t.transfer OR EXISTS(SELECT 1 FROM stock_transfer_reversals r
@@ -942,6 +965,7 @@ impl Scenarios {
             include_str!("../fixtures/cnc-tool-setup.json"),
             include_str!("../fixtures/cnc-machining-inspections.json"),
             include_str!("../fixtures/cnc-device-recovery.json"),
+            include_str!("../fixtures/cnc-receipt-disposition.json"),
             include_str!("../fixtures/cnc-operation-genealogy.json"),
             include_str!("../fixtures/assembly-operation-issues.json"),
             include_str!("../fixtures/assembly-materials.json"),
@@ -1415,9 +1439,12 @@ impl Scenarios {
             _ => action.spec(),
         };
         if action == Action::CreateInspection
-            && definition
+            && (definition
                 .capabilities
                 .contains(&Action::ReleaseReceiptInspection)
+                || definition
+                    .capabilities
+                    .contains(&Action::RecordReceiptDisposition))
         {
             spec.input["properties"]["receipt_id"] = catalog::text();
         }

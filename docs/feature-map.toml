@@ -1825,3 +1825,11 @@ spec = "acceptance/P25.md"
 features = ["F08", "F09", "F10", "F11"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_04_smt_concurrent_lot_hold_preserves_genealogy" }
+
+[[case]]
+id = "P25-05"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F08", "F09", "F10"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_05_partial_receipt_disposition_conserves_stock" }
