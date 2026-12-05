@@ -7403,34 +7403,7 @@ async fn smt_shared_material(version: u64) {
             assert_eq!(value["ok"],true,"{name}: {value}");
             value
         };
-        for (index,(name,args)) in [
-            ("create_item",json!({"item_id":"BOARD","base_unit":"each"})),
-            ("create_item",json!({"item_id":"COMPONENT","base_unit":"each"})),
-            ("create_item_revision",json!({"item_id":"BOARD","revision":1,"name":"Board"})),
-            ("create_item_revision",json!({"item_id":"COMPONENT","revision":1,"name":"Component"})),
-            ("activate_revision",json!({"revision_type":"item","item_id":"BOARD","revision":1})),
-            ("activate_revision",json!({"revision_type":"item","item_id":"COMPONENT","revision":1})),
-            ("create_bom_revision",json!({"item_id":"BOARD","revision":1})),
-            ("set_bom_components",json!({"item_id":"BOARD","revision":1,"components":{"COMPONENT":{"revision":1,"quantity":1,"unit":"each"}}})),
-            ("activate_revision",json!({"revision_type":"bom","item_id":"BOARD","revision":1})),
-            ("create_route_revision",json!({"item_id":"BOARD","revision":1})),
-            ("set_route_operations",json!({"item_id":"BOARD","revision":1,"operations":{"placement":{"work_center":"SMT-1","predecessors":[]}}})),
-            ("activate_revision",json!({"revision_type":"route","item_id":"BOARD","revision":1})),
-            ("create_inspection_plan_revision",json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}})),
-            ("activate_inspection_plan_revision",json!({"plan_id":"QA","revision":1})),
-        ].into_iter().enumerate() {
-            apply(name,&format!("setup-{index}"),args).await;
-        }
-        let mut release=json!({"work_order":"WO-A","definition_selection":{"item_id":"BOARD","inspection_plan_id":"QA"}});
-        let readiness=invoke("get_release_readiness",release.clone()).await;
-        assert_eq!(readiness["ready"],true,"{readiness}");
-        release["snapshot_fingerprint"]=readiness["definition_snapshot"]["fingerprint"].clone();
-        assert_eq!(apply("release_work_order","release",release).await["definition_snapshot"],readiness["definition_snapshot"]);
-        let required=invoke("get_material_requirements",json!({"work_order":"WO-A"})).await;
-        assert_eq!(required["requirements"][0]["required"],"2");
-        apply("create_receipt","reel-receipt",json!({"receipt_id":"RC-1","item_id":"COMPONENT","revision":1,"quantity":"3","requires_inspection":false})).await;
-        apply("assign_receipt_tracking","reel-tracking",json!({"receipt_id":"RC-1","lot_id":"REEL-C","supplier_lot":"SUP-C","location":"RAW-01"})).await;
-        apply("post_receipt","reel-post",json!({"receipt_id":"RC-1"})).await;
+        Box::pin(prepare_smt_shared_material(&client,run)).await;
         if matches!(version,6..=9) {
             Box::pin(smt_spliced_panel(&client,run,version)).await;
             return;
@@ -7540,6 +7513,54 @@ async fn smt_shared_material(version: u64) {
             assert_eq!(smt["tool"],cnc["tool"],"{name}");
         }
     }).await.unwrap();
+}
+
+async fn prepare_smt_shared_material(client: &RunningService<RoleClient, ()>, run: &Value) {
+    let invoke = async |name: &str, args| business(client, run, name, args).await;
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["idempotency_key"] = json!(key);
+        args["expected_cursor"] =
+            call(client, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        let result = invoke(name, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    for (index,(name,args)) in [
+        ("create_item",json!({"item_id":"BOARD","base_unit":"each"})),
+        ("create_item",json!({"item_id":"COMPONENT","base_unit":"each"})),
+        ("create_item_revision",json!({"item_id":"BOARD","revision":1,"name":"Board"})),
+        ("create_item_revision",json!({"item_id":"COMPONENT","revision":1,"name":"Component"})),
+        ("activate_revision",json!({"revision_type":"item","item_id":"BOARD","revision":1})),
+        ("activate_revision",json!({"revision_type":"item","item_id":"COMPONENT","revision":1})),
+        ("create_bom_revision",json!({"item_id":"BOARD","revision":1})),
+        ("set_bom_components",json!({"item_id":"BOARD","revision":1,"components":{"COMPONENT":{"revision":1,"quantity":1,"unit":"each"}}})),
+        ("activate_revision",json!({"revision_type":"bom","item_id":"BOARD","revision":1})),
+        ("create_route_revision",json!({"item_id":"BOARD","revision":1})),
+        ("set_route_operations",json!({"item_id":"BOARD","revision":1,"operations":{"placement":{"work_center":"SMT-1","predecessors":[]}}})),
+        ("activate_revision",json!({"revision_type":"route","item_id":"BOARD","revision":1})),
+        ("create_inspection_plan_revision",json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}})),
+        ("activate_inspection_plan_revision",json!({"plan_id":"QA","revision":1})),
+    ].into_iter().enumerate() {
+        apply(name,&format!("setup-{index}"),args).await;
+    }
+    let mut release = json!({"work_order":"WO-A","definition_selection":{"item_id":"BOARD","inspection_plan_id":"QA"}});
+    let readiness = invoke("get_release_readiness", release.clone()).await;
+    assert_eq!(readiness["ready"], true, "{readiness}");
+    release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    assert_eq!(
+        apply("release_work_order", "release", release).await["definition_snapshot"],
+        readiness["definition_snapshot"]
+    );
+    let required = invoke("get_material_requirements", json!({"work_order":"WO-A"})).await;
+    assert_eq!(required["requirements"][0]["required"], "2");
+    apply("create_receipt","reel-receipt",json!({"receipt_id":"RC-1","item_id":"COMPONENT","revision":1,"quantity":"3","requires_inspection":false})).await;
+    apply(
+        "assign_receipt_tracking",
+        "reel-tracking",
+        json!({"receipt_id":"RC-1","lot_id":"REEL-C","supplier_lot":"SUP-C","location":"RAW-01"}),
+    )
+    .await;
+    apply("post_receipt", "reel-post", json!({"receipt_id":"RC-1"})).await;
 }
 
 async fn smt_spliced_panel(client: &RunningService<RoleClient, ()>, run: &Value, version: u64) {
@@ -12707,4 +12728,140 @@ async fn p25_03_world_write_requires_trusted_channel_and_approval_reference() {
         call(&restarted, "call_tool", relabel).await["code"],
         "IDEMPOTENCY_CONFLICT"
     );
+}
+
+#[tokio::test]
+async fn p25_04_smt_concurrent_lot_hold_preserves_genealogy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("smt-concurrency.sqlite3");
+    let (production, _production_child) = connect_mode(&db, "0", true).await;
+    let (quality, _quality_child) = connect_mode(&db, "0", true).await;
+    let opened = call(
+        &production,
+        "open_scenario",
+        json!({"scenario_id":"smt","version":4}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = &opened["run_id"];
+    prepare_smt_shared_material(&production, run).await;
+
+    let invoke = async |name, args| business(&production, run, name, args).await;
+    let cursor = async || {
+        call(&production, "get_run", json!({"run_id":run})).await["cursor"]
+            .as_u64()
+            .unwrap()
+    };
+    for (name, mut args) in [
+        (
+            "reserve_material",
+            json!({"reservation_id":"RS-1","work_order":"WO-A","lot_id":"REEL-C","quantity":"2"}),
+        ),
+        ("pick_material", json!({"reservation_id":"RS-1"})),
+        (
+            "issue_material_to_operation",
+            json!({"reservation_id":"RS-1","operation":"placement"}),
+        ),
+        ("smt_load", json!({"slot":"F1","reel":"REEL-C"})),
+    ] {
+        args["idempotency_key"] = json!(name);
+        if name != "smt_load" {
+            args["expected_cursor"] = json!(cursor().await);
+        }
+        let result = invoke(name, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+    }
+
+    let at_race = cursor().await;
+    let mut placement = json!({"panel":"P-A","slot":"F1","reservation_id":"RS-1",
+        "expected_cursor":at_race,"idempotency_key":"place"});
+    let mut hold = json!({"hold_id":"H-1","lot_id":"REEL-C","reason":"supplier review",
+        "expected_cursor":at_race,"idempotency_key":"hold"});
+    let (mut placed, mut frozen) = tokio::join!(
+        invoke("smt_place", placement.clone()),
+        business(&quality, run, "hold_stock_lot", hold.clone()),
+    );
+    assert_eq!(cursor().await, at_race + 1);
+    let placed_first = placed["ok"] == true;
+    if placed_first {
+        assert_eq!(frozen["code"], "VERSION_CONFLICT", "{frozen}");
+        hold["expected_cursor"] = json!(at_race + 1);
+        frozen = business(&quality, run, "hold_stock_lot", hold.clone()).await;
+    } else {
+        assert_eq!(placed["code"], "VERSION_CONFLICT", "{placed}");
+    }
+    assert_eq!(frozen["held"], true, "{frozen}");
+
+    let aoi = json!({"panel":"P-A","result":"pass","idempotency_key":"aoi"});
+    let lot = json!({"lot_id":"REEL-C"});
+    let stock = json!({"item_id":"COMPONENT","location":"RAW-01"});
+    let frozen_cursor = cursor().await;
+    let before = invoke("trace_lot_forward", lot.clone()).await;
+    let balance = invoke("get_stock_balance", stock.clone()).await;
+    if placed_first {
+        assert_eq!(
+            invoke("smt_aoi", aoi.clone()).await["code"],
+            "MATERIAL_HELD"
+        );
+        assert_eq!(invoke("smt_place", placement.clone()).await, placed);
+    } else {
+        placement["expected_cursor"] = json!(frozen_cursor);
+        assert_eq!(
+            invoke("smt_place", placement.clone()).await["code"],
+            "MATERIAL_HELD"
+        );
+        assert_eq!(before["edges"], json!([]));
+    }
+    assert_eq!(invoke("trace_lot_forward", lot.clone()).await, before);
+    assert_eq!(invoke("get_stock_balance", stock.clone()).await, balance);
+    assert_eq!(cursor().await, frozen_cursor);
+
+    production.cancel().await.unwrap();
+    quality.cancel().await.unwrap();
+    let (incoming, _incoming_child) = connect_mode(&db, "0", true).await;
+    let invoke = async |name, args| business(&incoming, run, name, args).await;
+    assert_eq!(invoke("hold_stock_lot", hold).await, frozen);
+    assert_eq!(invoke("trace_lot_forward", lot.clone()).await, before);
+    let cleared = invoke(
+        "release_stock_lot_hold",
+        json!({
+            "hold_id":"H-1","reason":"review cleared","expected_cursor":frozen_cursor,
+            "idempotency_key":"release-hold"
+        }),
+    )
+    .await;
+    assert_eq!(cleared["held"], false, "{cleared}");
+    if !placed_first {
+        placement["expected_cursor"] = cleared["cursor"].clone();
+        placed = invoke("smt_place", placement.clone()).await;
+        assert_eq!(placed["ok"], true, "{placed}");
+    }
+    assert_eq!(invoke("smt_place", placement).await, placed);
+    assert_eq!(invoke("smt_aoi", aoi).await["ok"], true);
+    let split = invoke(
+        "smt_split",
+        json!({"panel":"P-A","idempotency_key":"split"}),
+    )
+    .await;
+    assert_eq!(split["serial_numbers"], json!(["A-01", "A-02"]), "{split}");
+    assert_eq!(
+        invoke("get_stock_balance", stock).await["balance"]["on_hand"],
+        "1"
+    );
+
+    let forward = invoke("trace_lot_forward", lot).await;
+    let edges = forward["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3, "{forward}");
+    assert_eq!(
+        edges
+            .iter()
+            .filter(|edge| edge["reservation_id"] == "RS-1")
+            .count(),
+        1
+    );
+    for serial in ["A-01", "A-02"] {
+        let backward = invoke("trace_serial_backward", json!({"serial_number":serial})).await;
+        assert_eq!(backward["edges"][0]["source"]["id"], "REEL-C", "{backward}");
+        assert_eq!(backward["edges"][0]["quantity"], "2", "{backward}");
+    }
 }
