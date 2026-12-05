@@ -13579,3 +13579,198 @@ async fn p25_09_truncated_normal_delay_replays_after_restart() {
         "expected rejected samples in the stored stream"
     );
 }
+
+#[tokio::test]
+async fn p25_10_production_flow_validates_topology_and_frozen_site() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("production-flow.sqlite");
+    let settings_db = directory.path().join("flow-settings.sqlite");
+    let definition = json!({
+        "scenario_id":"wa-topology","version":1,"title":"W-A topology","model":"cnc_wear",
+        "work_orders":["WO"],"materials":{},"capabilities":["get_work_order"],
+        "production_flow":{
+            "workshops":["W-A"],
+            "lines":[{"id":"LINE-1","workshop":"W-A"}],
+            "work_centers":[{"id":"MACH-01","workshop":"W-A","line":"LINE-1"},
+                {"id":"QC-01","workshop":"W-A","line":"LINE-1"}],
+            "buffers":[{"id":"BUFFER-1","workshop":"W-A","capacity":10}],
+            "devices":[{"id":"MACHINE-A","work_center":"MACH-01"},
+                {"id":"MACHINE-B","work_center":"MACH-01"},{"id":"GAUGE-A","work_center":"QC-01"}],
+            "links":[{"from":"MACH-01","to":"BUFFER-1"},{"from":"BUFFER-1","to":"QC-01"}]
+        }
+    });
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    for (pointer, invalid, reason) in [
+        (
+            "/work_centers/0/workshop",
+            json!("UNKNOWN"),
+            "unknown workshop",
+        ),
+        ("/lines/0/workshop", json!("UNKNOWN"), "unknown workshop"),
+        ("/work_centers/1/line", json!("UNKNOWN"), "unknown line"),
+        (
+            "/devices/2/work_center",
+            json!("UNKNOWN"),
+            "unknown work center",
+        ),
+        ("/devices/2/id", json!("MACHINE-A"), "duplicate device"),
+        ("/buffers/0/id", json!("QC-01"), "duplicate topology node"),
+        ("/buffers/0/capacity", json!(0), "positive capacity"),
+        ("/links/1/to", json!("UNKNOWN"), "unknown topology node"),
+        ("/links/1/to", json!("BUFFER-1"), "links itself"),
+        (
+            "/links/1",
+            json!({"from":"MACH-01","to":"BUFFER-1"}),
+            "duplicate link",
+        ),
+    ] {
+        let mut invalid_definition = definition.clone();
+        invalid_definition["version"] = json!(2);
+        *invalid_definition["production_flow"]
+            .pointer_mut(pointer)
+            .unwrap() = invalid;
+        let rejected = register_definition(&db, invalid_definition);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && stderr.contains(reason),
+            "{pointer}: {stderr}"
+        );
+    }
+    let mut wrong_workshop = definition.clone();
+    wrong_workshop["version"] = json!(2);
+    wrong_workshop["production_flow"]["workshops"] = json!(["W-A", "W-B"]);
+    wrong_workshop["production_flow"]["work_centers"][1]["workshop"] = json!("W-B");
+    let rejected = register_definition(&db, wrong_workshop);
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && stderr.contains("line belongs to workshop"),
+        "{stderr}"
+    );
+
+    let mut renamed = definition.clone();
+    renamed["version"] = json!(2);
+    let flow = &mut renamed["production_flow"];
+    flow["lines"] = json!([]);
+    flow["work_centers"] =
+        json!([{"id":"CELL-A","workshop":"W-A"},{"id":"CELL-Q","workshop":"W-A"}]);
+    flow["devices"][0]["id"] = json!("CELL-DEVICE");
+    flow["devices"][0]["work_center"] = json!("CELL-A");
+    flow["devices"][1]["work_center"] = json!("CELL-A");
+    flow["devices"][2]["work_center"] = json!("CELL-Q");
+    flow["links"][0]["from"] = json!("CELL-A");
+    flow["links"][1]["to"] = json!("CELL-Q");
+    assert!(register_definition(&db, renamed).status.success());
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let request = |version| json!({"scenario_id":"wa-topology","version":version});
+    let first = call(&host, "open_scenario", request(1)).await;
+    let second = call(&host, "open_scenario", request(2)).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(second["ok"], true, "{second}");
+    assert_ne!(
+        first["scenario_fingerprint"].as_str().unwrap(),
+        second["scenario_fingerprint"].as_str().unwrap()
+    );
+
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let mut production = Command::new(acceptance_binary());
+    production
+        .args(["stdio", "--world-execute", "--db"])
+        .arg(&db)
+        .args(["--production-site", "SITE-A", "--production-settings-db"])
+        .arg(&settings_db);
+    let bound =
+        ().serve(rmcp::transport::TokioChildProcess::new(production).unwrap())
+            .await
+            .unwrap();
+    let missing = call(&bound, "open_scenario", request(1)).await;
+    assert_eq!(
+        missing,
+        json!({"ok":false,"code":"SCENARIO_CONFIGURATION_INVALID","field":"scenario_id"})
+    );
+    let runs: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM scenario_runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 2, "rejected bindings must not create a run");
+
+    let active = call(&settings, "get_mes_settings", json!({})).await;
+    let mut centers = active["work_centers"].as_array().unwrap().clone();
+    centers.push(json!({"work_center":"QC-01","active":true}));
+    let mut shifts = active["shifts"].as_array().unwrap().clone();
+    shifts.push(json!({"shift_id":"QC-DAY","work_center":"QC-01","start_local":"08:00","end_local":"16:00"}));
+    let draft = call(
+        &settings,
+        "create_mes_settings_draft",
+        json!({"draft_id":"WA","base_version":1,
+        "idempotency_key":"draft","work_centers":centers,"shifts":shifts}),
+    )
+    .await;
+    assert_eq!(draft["ok"], true, "{draft}");
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"WA"}),
+    )
+    .await;
+    let activated = call(
+        &settings,
+        "activate_mes_settings_draft",
+        json!({"draft_id":"WA",
+        "idempotency_key":"activate","candidate_fingerprint":preview["candidate_fingerprint"],
+        "reason":"Configure the inspection center"}),
+    )
+    .await;
+    assert_eq!(activated["active_version"], 2, "{activated}");
+    let compatible = call(&bound, "open_scenario", request(1)).await;
+    assert_eq!(compatible["ok"], true, "{compatible}");
+    assert_eq!(compatible["settings_version"], 2, "{compatible}");
+
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings_db.to_str().unwrap(),
+        ],
+    )
+    .await;
+    let scenarios = call(&reader, "list_scenarios", json!({})).await;
+    assert!(
+        scenarios["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|scenario| scenario["scenario_id"] == "wa-topology")
+    );
+    let view = call(&reader, "get_run", json!({"run_id":compatible["run_id"]})).await;
+    assert_eq!(view["ok"], true, "{view}");
+    assert_eq!(view["settings_version"], 2, "{view}");
+    assert!(view.get("production_flow").is_none());
+    assert!(view.get("scenario_fingerprint").is_none());
+    assert!(!scenarios.to_string().contains("production_flow"));
+}

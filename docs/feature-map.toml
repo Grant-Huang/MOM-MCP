@@ -1865,3 +1865,11 @@ spec = "acceptance/P25.md"
 features = ["F03", "F06", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_09_truncated_normal_delay_replays_after_restart" }
+
+[[case]]
+id = "P25-10"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F03"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_10_production_flow_validates_topology_and_frozen_site" }
