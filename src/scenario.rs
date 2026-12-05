@@ -22,6 +22,8 @@ pub struct Definition {
     version: u32,
     title: String,
     model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    production_flow: Option<crate::production_flow::Topology>,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
     #[serde(default)]
@@ -166,6 +168,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         "invalid title"
     );
     anyhow::ensure!(identifier(&definition.model), "invalid model");
+    if let Some(topology) = &definition.production_flow {
+        topology.validate()?;
+    }
     anyhow::ensure!(definition.event_rules.len() <= 64, "too many event_rules");
     for (index, rule) in definition.event_rules.iter().enumerate() {
         anyhow::ensure!(
@@ -1193,6 +1198,14 @@ impl Scenarios {
                     )));
                 }
             };
+            if let Some(topology) = &definition.production_flow
+                && (topology.validate().is_err()
+                    || snapshot
+                        .as_ref()
+                        .is_some_and(|settings| !topology.matches_site(settings)))
+            {
+                return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
+            }
             let id: String = tx.query_row(
                 "INSERT INTO scenario_runs (id,scenario,version,seed)
                  VALUES (lower(hex(randomblob(16))),?1,?2,?3) RETURNING id",

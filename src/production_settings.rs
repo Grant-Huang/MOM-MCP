@@ -119,6 +119,10 @@ impl RunSettings {
         self.calendar.active_version
     }
 
+    pub(crate) fn has_work_center(&self, center: &str) -> bool {
+        self.work_center(center).is_some()
+    }
+
     pub(crate) fn default_item_unit(&self) -> Option<&str> {
         self.calendar.default_item_unit.as_deref()
     }
