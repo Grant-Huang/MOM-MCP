@@ -4,16 +4,30 @@ use mom_mcp::external_http::{HttpOrderReader, HttpSource, HttpSourceKind, ReadEr
 use std::{env, process::ExitCode};
 
 async fn check() -> Result<(), &'static str> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let require_witness = args
+        .last()
+        .is_some_and(|arg| arg == "--require-odoo-witness");
+    if require_witness {
+        args.pop();
+    }
     let [vendor, endpoint, visible, hidden, expected_status] = args.as_slice() else {
-        return Err("Expected: vendor endpoint visible_id hidden_id expected_source_status");
+        return Err(
+            "Expected: vendor endpoint visible_id hidden_id expected_source_status [--require-odoo-witness]",
+        );
     };
+    if require_witness && vendor != "odoo" {
+        return Err("--require-odoo-witness requires the odoo vendor");
+    }
     if visible == hidden {
         return Err("Sample IDs must differ");
     }
     let token = env::var("MOM_SAMPLE_TOKEN").map_err(|_| "Missing MOM_SAMPLE_TOKEN")?;
     let witness_token = match env::var("MOM_ODOO_WITNESS_TOKEN") {
         Ok(value) if vendor == "odoo" && !value.trim().is_empty() && value != token => Some(value),
+        Err(env::VarError::NotPresent) if require_witness => {
+            return Err("Missing MOM_ODOO_WITNESS_TOKEN for required Odoo witness");
+        }
         Err(env::VarError::NotPresent) => None,
         _ => return Err("Odoo witness requires a distinct, nonempty read-only token"),
     };

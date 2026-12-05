@@ -126,7 +126,7 @@ cargo run --locked --example external_order_smoke -- VENDOR HTTPS_OR_LOOPBACK_OR
 
 使用获授权测试环境中的合成工单。通过环境传入 `MOM_SAMPLE_TOKEN`。Odoo 还需要 `MOM_ODOO_DATABASE`。第二条工单应已由受信侧确认存在，但超出该身份的公司或产线范围。示例复用正式候选读取器，断言首条记录的源 ID和源状态正确、规范状态为空，且第二条返回不可见。输出仅含来源和通过结果。
 
-Odoo 首站可额外通过环境提供 `MOM_ODOO_WITNESS_TOKEN`。使用同一数据库内另一获授权公司的独立只读身份。探针先核对主身份对第二条工单返回不可见，再用第二身份按同一 ID 读取并确认该记录存在。证据输出省略工单标识、数据库和凭据。省略第二凭据时，继续由受信人员独立确认该样本。
+Odoo 首站复跑在命令末尾添加 `--require-odoo-witness`，并通过环境提供 `MOM_ODOO_WITNESS_TOKEN`。样本负责人确认两条凭据分别属于同一数据库内不同公司的获授权只读身份。探针核对两条令牌不同，先用主凭据确认第二条工单不可见，再用见证凭据按同一 ID 读取并确认该记录存在。证据输出省略工单标识、数据库和凭据。见证模式缺少凭据时会在请求前失败。普通读取允许省略第二凭据，此时由受信人员另行确认该样本。
 
 探针在发送第一条请求前按所选来源的编号格式校验两条样本，并验证见证凭据能否构造读取器。设置 `MOM_SAMPLE_SOURCE_UPDATED_AT` 时，也会在此时校验 RFC 3339 格式。该变量为空表示预期来源省略时间，未设置时跳过时间断言。运行 `cargo build --locked --example external_order_smoke && node --test docs/references/mcp/odoo-adapter-smoke.test.mjs` 复跑回环验收。
 

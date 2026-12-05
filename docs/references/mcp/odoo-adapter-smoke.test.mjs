@@ -29,8 +29,10 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
 
   const binary = process.env.MOM_ODOO_ADAPTER_SMOKE ?? "target/debug/examples/external_order_smoke";
   const origin = `http://127.0.0.1:${server.address().port}`;
-  function smoke(overrides, visible = "42", hidden = "43") {
-    return execute(binary, ["odoo", origin, visible, hidden, "draft"], {
+  function smoke(overrides, { visible = "42", hidden = "43", vendor = "odoo", status = "draft", flags = [] } = {}) {
+    const args = [vendor, origin, visible, hidden];
+    if (status !== null) args.push(status);
+    return execute(binary, [...args, ...flags], {
       env: {
         ...process.env,
         MOM_SAMPLE_TOKEN: "primary-fixture",
@@ -58,7 +60,7 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
   assert.deepEqual(requests, []);
 
   for (const invalid of ["0", "+43", "043", "9223372036854775808"]) {
-    await assert.rejects(smoke({}, "42", invalid), (error) => {
+    await assert.rejects(smoke({}, { hidden: invalid }), (error) => {
       assert.deepEqual(requests, []);
       assert.equal(error.code, 1);
       assert.equal(error.stderr.trim(), "Invalid out-of-scope sample ID");
@@ -66,18 +68,63 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
     });
   }
 
-  await assert.rejects(smoke({}, "042", "43"), (error) => {
+  await assert.rejects(smoke({}, { visible: "042" }), (error) => {
     assert.deepEqual(requests, []);
     assert.equal(error.code, 1);
     assert.equal(error.stderr.trim(), "Invalid visible sample ID");
     return true;
   });
 
-  const result = await smoke({});
+  const strict = { flags: ["--require-odoo-witness"] };
+  await assert.rejects(smoke({}, { ...strict, status: null }), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /^Expected: vendor /);
+    assert.deepEqual(requests, []);
+    return true;
+  });
+  await assert.rejects(smoke({ MOM_ODOO_WITNESS_TOKEN: undefined }, strict), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stderr.trim(), "Missing MOM_ODOO_WITNESS_TOKEN for required Odoo witness");
+    return true;
+  });
+  for (const invalid of ["", "primary-fixture"]) {
+    await assert.rejects(smoke({ MOM_ODOO_WITNESS_TOKEN: invalid }, strict), (error) => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stderr.trim(), "Odoo witness requires a distinct, nonempty read-only token");
+      return true;
+    });
+  }
+  await assert.rejects(smoke({}, { ...strict, vendor: "openmes" }), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stderr.trim(), "--require-odoo-witness requires the odoo vendor");
+    return true;
+  });
+  assert.deepEqual(requests, []);
+
+  await assert.rejects(smoke({ MOM_ODOO_WITNESS_TOKEN: "unrelated-fixture" }, strict), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    assert.equal(error.stderr.trim(), "Odoo witness could not confirm the out-of-scope record");
+    return true;
+  });
+  assert.deepEqual(requests.splice(0), [
+    ["Bearer primary-fixture", 42],
+    ["Bearer primary-fixture", 43],
+    ["Bearer unrelated-fixture", 43],
+  ]);
+
+  const result = await smoke({}, strict);
   assert.match(result.stdout, /scope isolation independently confirmed/);
-  assert.deepEqual(requests, [
+  assert.deepEqual(requests.splice(0), [
     ["Bearer primary-fixture", 42],
     ["Bearer primary-fixture", 43],
     ["Bearer witness-fixture", 43],
+  ]);
+
+  const basic = await smoke({ MOM_ODOO_WITNESS_TOKEN: undefined });
+  assert.match(basic.stdout, /out-of-scope record not visible/);
+  assert.deepEqual(requests, [
+    ["Bearer primary-fixture", 42],
+    ["Bearer primary-fixture", 43],
   ]);
 });
