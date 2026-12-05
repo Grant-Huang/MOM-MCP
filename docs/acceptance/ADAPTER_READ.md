@@ -94,6 +94,8 @@ MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 在固定镜像的 Odoo `19.0
 
 在 MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 与 AgentNexus 系列 `2432e4b8c4bf1175c78ebee3effc4e15ce4a497f` 上，用 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh) 通过远端 Git 引入候选 Adapter。临时宿主锁文件仅替换 Adapter 版本。正式路由夹具 9 项、Adapter 回归 33 项通过，另 1 项真实 Odoo 销售单关联用例按配置跳过。宿主单站及三站探针的 6 项测试通过。该结果用于宿主兼容评审，正式入口真实来源仍为 0/3。
 
+候选探针 `6e6059f7e3b908673350d0d886c470491fb13d12` 在隔离 Odoo Community `19.0-20261112` 与 PostgreSQL `16.16` 上复跑通过。生命周期脚本的三次取证都强制见证。制造单确认前后和交换公司身份后，主凭据均读取自己的记录，见证凭据确认范围外记录存在。撤销主凭据后，实际来源返回 HTTP 401，Adapter 返回脱敏错误。另一公司凭据仍可读取自己的工单，作为存活检查。这组证据来自独立 Odoo 来源。 [生命周期脚本](../references/mcp/odoo-adapter-lifecycle-smoke.sh)
+
 ### OpenMES 来源令牌撤销
 
 OpenMES 生命周期脚本撤销单产线 Operator 的临时读取令牌。该令牌再读原本可见的工单时返回 401，Rust Adapter 报告来源不可用。另一产线的见证凭据可继续读取自己的工单，且原工单对其仍不可见。证据范围为来源凭据。 [复跑脚本](../references/mcp/openmes-adapter-http-smoke.sh)
