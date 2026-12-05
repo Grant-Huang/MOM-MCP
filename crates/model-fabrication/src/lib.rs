@@ -1,12 +1,12 @@
 use mom_des::{Candidate, Delay, Event, Intervention, Model};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const SHEET: &str = "sheet_metal";
 pub const HARNESS: &str = "wire_harness";
 pub const VERSION: u32 = 1;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameters {
     mean_minutes: f64,
@@ -14,8 +14,11 @@ pub struct Parameters {
     endpoint_sampling: bool,
 }
 
+#[derive(Serialize)]
 pub struct Fabrication {
+    #[serde(skip)]
     id: String,
+    #[serde(flatten)]
     parameters: Parameters,
 }
 

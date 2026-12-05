@@ -1,11 +1,11 @@
 use mom_des::{Candidate, Delay, Event, Intervention, Model};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const ID: &str = "cnc_wear";
 pub const VERSION: u32 = 1;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cnc {
     alarm_mean_minutes: f64,

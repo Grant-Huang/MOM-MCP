@@ -1,11 +1,11 @@
 use mom_des::{Candidate, Delay, Event, Intervention, Model};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const ID: &str = "smt_line";
 pub const VERSION: u32 = 1;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Smt {
     recall_reel: String,
