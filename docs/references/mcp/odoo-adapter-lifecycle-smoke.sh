@@ -2,6 +2,15 @@
 # Run from the MOM-MCP root with an isolated local Docker daemon.
 set -euo pipefail
 umask 077
+case "${1:-}" in
+  '') module=mrp ;;
+  --sales-relation) module=sale_mrp ;;
+  *) echo 'Usage: odoo-adapter-lifecycle-smoke.sh [--sales-relation]' >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo 'Usage: odoo-adapter-lifecycle-smoke.sh [--sales-relation]' >&2
+  exit 2
+fi
 name=mom-odoo-lifecycle-$$
 db=$name-db
 network=$name-network
@@ -15,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 image=${MOM_ODOO_TEST_IMAGE:-odoo@sha256:03a47921f9eef2c225ded1167fe7828465d2b3177883f30d173bb1c3c792949b}
 export MOM_ODOO_ADAPTER_SMOKE="${MOM_ODOO_ADAPTER_SMOKE:-target/debug/examples/external_order_smoke}"
-if [ ! -x "$MOM_ODOO_ADAPTER_SMOKE" ]; then
+if [ "$module" = mrp ] && [ ! -x "$MOM_ODOO_ADAPTER_SMOKE" ]; then
   echo 'Build external_order_smoke or set MOM_ODOO_ADAPTER_SMOKE' >&2
   exit 1
 fi
@@ -25,14 +34,26 @@ for attempt in $(seq 1 30); do
   if docker exec "$db" pg_isready -h 127.0.0.1 -U odoo >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker run -d --name "$name" --network "$network" -e HOST="$db" -e USER=odoo -e PASSWORD=odoo -p 127.0.0.1::8069 "$image" -d m3_sample -i mrp --without-demo=all >/dev/null
+docker run -d --name "$name" --network "$network" -e HOST="$db" -e USER=odoo -e PASSWORD=odoo -p 127.0.0.1::8069 "$image" -d m3_sample -i "$module" --without-demo=all >/dev/null
 address=$(docker port "$name" 8069/tcp)
 for attempt in $(seq 1 180); do
   if docker logs "$name" 2>&1 | grep 'Registry loaded' >/dev/null; then break; fi
   sleep 1
 done
 docker logs "$name" 2>&1 | grep 'Registry loaded' >/dev/null
-docker exec -i "$name" odoo shell -d m3_sample --db_host="$db" --db_user=odoo --db_password=odoo --no-http 2>"$sandbox/seed.log" <<'PY' | sed -n 's/^M3_SAMPLE=//p' > "$sample"
+seed_odoo() {
+  docker exec -i "$name" odoo shell -d m3_sample --db_host="$db" --db_user=odoo --db_password=odoo --no-http 2>"$sandbox/seed.log" |
+    sed -n 's/^M3_SAMPLE=//p' > "$sample"
+}
+
+if [ "$module" = sale_mrp ]; then
+  seed_odoo < docs/references/mcp/odoo-sales-relation-fixture.py
+  MOM_ODOO_RELATION_ORIGIN="http://$address" MOM_ODOO_RELATION_FIXTURE="$sample" \
+    cargo test --locked --test odoo_relation reads_live_odoo_relations_with_two_company_identities -- --ignored --exact
+  exit
+fi
+
+seed_odoo <<'PY'
 from datetime import datetime, timedelta
 import json
 a = env.company
