@@ -58,6 +58,16 @@ struct Link {
 }
 
 impl Topology {
+    pub(crate) fn device_pool(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut pool = BTreeMap::<String, BTreeSet<String>>::new();
+        for device in &self.devices {
+            pool.entry(device.work_center.clone())
+                .or_default()
+                .insert(device.id.clone());
+        }
+        pool
+    }
+
     pub(crate) fn contains_work_center(&self, id: &str) -> bool {
         self.work_centers.iter().any(|center| center.id == id)
     }

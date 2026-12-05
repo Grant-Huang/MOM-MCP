@@ -14099,3 +14099,218 @@ async fn p25_12_work_order_arrivals_commit_with_the_virtual_minute() {
     assert_eq!(after["cursor"], 0, "{after}");
     assert_eq!(after["event_cursor"], 0, "{after}");
 }
+
+#[tokio::test]
+async fn p25_13_cnc_dispatch_uses_device_capacity_and_preserves_material_blocking() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("device-dispatch.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-operation-lifecycle.json")).unwrap();
+    definition["scenario_id"] = json!("wa-machines");
+    definition["version"] = json!(1);
+    definition["work_orders"] = json!(["WO-1", "WO-2", "WO-3"]);
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],
+        "work_centers":[{"id":"MACH-01","workshop":"W-A"},
+            {"id":"ASM-01","workshop":"W-A"},{"id":"QA-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-B","work_center":"MACH-01"},{"id":"MILL-A","work_center":"MACH-01"},
+            {"id":"ASSEMBLY-A","work_center":"ASM-01"},{"id":"GAUGE-A","work_center":"QA-01"}]
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let run = open(&host, "wa-machines").await;
+    let write =
+        async |client: &RunningService<RoleClient, ()>, name: &str, key: &str, mut args: Value| {
+            if args.get("expected_cursor").is_none() {
+                args["expected_cursor"] =
+                    call(client, "get_run", json!({"run_id":run})).await["cursor"].clone();
+            }
+            args["idempotency_key"] = json!(key);
+            call(
+                client,
+                "call_tool",
+                json!({"run_id":run,"name":name,"arguments":args,
+            "authorization_ref":format!("approval-{key}")}),
+            )
+            .await
+        };
+    let dispatch = |order, operation, center| json!({"work_order":order,"operation":operation,"work_center":center});
+    let released = write(
+        &host,
+        "release_work_orders",
+        "release",
+        json!({"work_orders":["WO-1","WO-2","WO-3"]}),
+    )
+    .await;
+    assert_eq!(released["cursor"], 3, "{released}");
+    let mut first_request = dispatch("WO-1", "machining", "MACH-01");
+    first_request["expected_cursor"] = json!(3);
+    let first = write(&host, "dispatch_operation", "one", first_request.clone()).await;
+    assert_eq!(first["ok"], true, "{first}");
+    let available = business(
+        &host,
+        &run,
+        "get_resource_capability",
+        json!({"work_center":"MACH-01"}),
+    )
+    .await;
+    assert_eq!(available["resource"]["available"], true, "{available}");
+
+    let saved_state: String = {
+        let store = rusqlite::Connection::open(&db).unwrap();
+        let data: String = store
+            .query_row(
+                "SELECT state FROM mes_runs WHERE run=?1",
+                [run.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut legacy: Value = serde_json::from_str(&data).unwrap();
+        let earlier_order = legacy["orders"]["WO-1"].as_object_mut().unwrap();
+        earlier_order.remove("assigned_devices");
+        earlier_order.remove("assigned_centers");
+        store
+            .execute(
+                "UPDATE mes_runs SET state=?1 WHERE run=?2",
+                rusqlite::params![legacy.to_string(), run.as_str().unwrap()],
+            )
+            .unwrap();
+        data
+    };
+    let legacy_busy = write(
+        &host,
+        "dispatch_operation",
+        "two",
+        dispatch("WO-2", "machining", "MACH-01"),
+    )
+    .await;
+    assert_eq!(legacy_busy["code"], "RESOURCE_BUSY", "{legacy_busy}");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE mes_runs SET state=?1 WHERE run=?2",
+            rusqlite::params![saved_state, run.as_str().unwrap()],
+        )
+        .unwrap();
+
+    let second = write(
+        &host,
+        "dispatch_operation",
+        "two",
+        dispatch("WO-2", "machining", "MACH-01"),
+    )
+    .await;
+    assert_eq!(second["ok"], true, "{second}");
+    let busy = write(
+        &host,
+        "dispatch_operation",
+        "three",
+        dispatch("WO-3", "machining", "MACH-01"),
+    )
+    .await;
+    assert_eq!(busy["code"], "RESOURCE_BUSY", "{busy}");
+    let state = business(&host, &run, "mes_status", json!({"work_order":"WO-1"})).await;
+    let ledger = state["ledger"].as_array().unwrap();
+    let allocations: Vec<_> = ledger
+        .iter()
+        .filter(|entry| entry["kind"] == "operation_dispatch")
+        .map(|entry| {
+            (
+                entry["work_order"].as_str().unwrap(),
+                entry["device"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(allocations, [("WO-1", "MILL-A"), ("WO-2", "MILL-B")]);
+
+    for order in ["WO-1", "WO-2"] {
+        for (tool, args) in [
+            (
+                "issue_material",
+                json!({"work_order":order,"batch":"LOT-1"}),
+            ),
+            (
+                "start_operation",
+                json!({"work_order":order,"operation":"machining"}),
+            ),
+            (
+                "report_operation",
+                json!({"work_order":order,"operation":"machining","quantity":10}),
+            ),
+        ] {
+            let receipt = write(&host, tool, &format!("{tool}-{order}"), args).await;
+            assert_eq!(receipt["ok"], true, "{tool}: {receipt}");
+            if order == "WO-1" && tool == "report_operation" {
+                let reversal = write(
+                    &host,
+                    "reverse_report",
+                    "reverse-first",
+                    json!({"work_order":order,"report_id":receipt["report"]["id"],
+                        "reason":"Correct machining output"}),
+                )
+                .await;
+                assert_eq!(reversal["ok"], true, "{reversal}");
+                let corrected = write(
+                    &host,
+                    "report_operation",
+                    "correct-first",
+                    json!({"work_order":order,"operation":"machining","quantity":10}),
+                )
+                .await;
+                assert_eq!(corrected["ok"], true, "{corrected}");
+            }
+        }
+    }
+    let missing = write(
+        &host,
+        "dispatch_operation",
+        "three",
+        dispatch("WO-3", "machining", "MACH-01"),
+    )
+    .await;
+    assert_eq!(missing["code"], "MATERIAL_SHORTAGE", "{missing}");
+    let waiting = business(&host, &run, "list_operations", json!({"work_order":"WO-3"})).await;
+    assert_eq!(
+        waiting["operations"][0]["blocking"], "MATERIAL_SHORTAGE",
+        "{waiting}"
+    );
+    let downstream = write(
+        &host,
+        "dispatch_operation",
+        "assembly",
+        dispatch("WO-1", "assembly", "ASM-01"),
+    )
+    .await;
+    assert_eq!(downstream["ok"], true, "{downstream}");
+    let started = write(
+        &host,
+        "start_operation",
+        "start-assembly",
+        json!({"work_order":"WO-1","operation":"assembly"}),
+    )
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    host.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(
+        write(&reopened, "dispatch_operation", "one", first_request).await,
+        first
+    );
+    let state = business(&reopened, &run, "mes_status", json!({"work_order":"WO-1"})).await;
+    assert_eq!(
+        state["ledger"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["device"] == "MILL-A")
+            .count(),
+        1,
+        "{state}"
+    );
+}

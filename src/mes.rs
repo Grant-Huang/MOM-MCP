@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -638,6 +638,8 @@ pub fn spec(action: Action) -> Spec {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
+    #[serde(skip)]
+    pub(crate) devices_by_center: BTreeMap<String, BTreeSet<String>>,
     pub initial_stock: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equipment_events: bool,
@@ -667,6 +669,8 @@ pub struct Setup {
 struct Order {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     assigned_centers: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    assigned_devices: BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_setup: Option<ToolSetup>,
     #[serde(default, skip_serializing_if = "priority_is_default")]
@@ -968,22 +972,62 @@ fn center_down(setup: &Setup, down: bool, center: Option<&str>) -> bool {
         .is_none_or(|affected| center == Some(affected))
 }
 
-fn occupant<'a>(state: &'a State, center: &str, except: &str) -> Option<&'a str> {
+fn occupants<'a>(
+    state: &'a State,
+    setup: &Setup,
+    center: &'a str,
+    except: &'a str,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    let track_devices = setup.devices_by_center.contains_key(center);
     state
         .orders
         .iter()
-        .find(|(id, order)| {
+        .filter(move |(id, order)| {
             id.as_str() != except
                 && matches!(
                     order.phase,
                     Phase::Dispatched | Phase::Running | Phase::Paused
                 )
-                && order
-                    .assigned_centers
-                    .get(&order.step)
-                    .is_some_and(|assigned| assigned == center)
+                && (if track_devices {
+                    operation_center(order, order.step)
+                } else {
+                    order.assigned_centers.get(&order.step).map(String::as_str)
+                }) == Some(center)
         })
-        .map(|(id, _)| id.as_str())
+        .map(|(id, order)| {
+            (
+                id.as_str(),
+                order.assigned_devices.get(&order.step).map(String::as_str),
+            )
+        })
+}
+
+fn device_assignment<'a>(
+    state: &'a State,
+    setup: &'a Setup,
+    center: &'a str,
+    except: &'a str,
+) -> Result<Option<&'a str>, &'a str> {
+    let mut active = occupants(state, setup, center, except).peekable();
+    let Some(devices) = setup.devices_by_center.get(center) else {
+        return active.next().map_or(Ok(None), |(id, _)| Err(id));
+    };
+    let Some((first, _)) = active.peek().copied() else {
+        return Ok(devices.first().map(String::as_str));
+    };
+    let mut occupied = BTreeSet::new();
+    for (id, device) in active {
+        let Some(device) = device else {
+            // A run persisted before device allocation only knows the center.
+            return Err(id);
+        };
+        occupied.insert(device);
+    }
+    devices
+        .iter()
+        .find(|device| !occupied.contains(device.as_str()))
+        .map(|device| Some(device.as_str()))
+        .ok_or(first)
 }
 
 pub(crate) fn eligible_center(setup: &Setup, primary: &str, candidate: &str) -> bool {
@@ -1061,9 +1105,9 @@ pub fn operations(
             });
             let blocking = blocking.or_else(|| {
                 (status == "ready"
-                    && center
-                        .as_deref()
-                        .is_some_and(|center| occupant(&state, center, id).is_some()))
+                    && center.as_deref().is_some_and(|center| {
+                        device_assignment(&state, setup, center, id).is_err()
+                    }))
                 .then_some("RESOURCE_BUSY")
             });
             rows.push(crate::operations::Operation {
@@ -1108,7 +1152,7 @@ pub fn resource_capability(
     if operations.is_empty() {
         return Ok(None);
     }
-    let occupied_by = occupant(&state, center, "");
+    let occupied_by = device_assignment(&state, setup, center, "").err();
     let available = !center_down(setup, state.equipment_down, Some(center))
         || operations
             .iter()
@@ -1895,21 +1939,35 @@ fn apply(
     revision: i64,
 ) -> Value {
     let id = args["work_order"].as_str().unwrap();
-    let busy = args
+    let assignment = args
         .get("work_center")
         .and_then(Value::as_str)
-        .and_then(|center| occupant(state, center, id))
-        .map(str::to_owned);
+        .map_or(Ok(None), |center| {
+            device_assignment(state, setup, center, id)
+                .map(|device| device.map(str::to_owned))
+                .map_err(str::to_owned)
+        });
     let reverse_busy = matches!(
         action,
         Action::ReverseReport | Action::ReverseOperationReport
     ) && state.orders.get(id).is_some_and(|order| {
         order.phase == Phase::Ready
-            && order
-                .step
-                .checked_sub(1)
-                .and_then(|step| order.assigned_centers.get(&step))
-                .is_some_and(|center| occupant(state, center, id).is_some())
+            && order.step.checked_sub(1).is_some_and(|step| {
+                let center = order
+                    .assigned_centers
+                    .get(&step)
+                    .map(String::as_str)
+                    .or_else(|| {
+                        operation_center(order, step)
+                            .filter(|center| setup.devices_by_center.contains_key(*center))
+                    });
+                center.is_some_and(|center| {
+                    let previous = order.assigned_devices.get(&step).map(String::as_str);
+                    occupants(state, setup, center, id).any(|(_, occupied)| {
+                        previous.is_none() || occupied.is_none() || occupied == previous
+                    })
+                })
+            })
     });
     let Some(order) = state.orders.get_mut(id) else {
         return error("WORK_ORDER_NOT_FOUND");
@@ -2069,9 +2127,15 @@ fn apply(
                     }
                 }
                 let previous_center = operation_center(order, order.step).map(str::to_owned);
-                if !setup.alternate_centers.is_empty() {
-                    if let Some(owner) = busy {
-                        return json!({"ok":false,"code":"RESOURCE_BUSY","occupied_by":owner});
+                let mut device = None;
+                if !setup.alternate_centers.is_empty()
+                    || setup.devices_by_center.contains_key(center)
+                {
+                    match assignment {
+                        Ok(assigned) => device = assigned,
+                        Err(owner) => {
+                            return json!({"ok":false,"code":"RESOURCE_BUSY","occupied_by":owner});
+                        }
                     }
                     if action == Action::ReassignOperation
                         && order
@@ -2082,6 +2146,14 @@ fn apply(
                         return error("INVALID_STATE");
                     }
                     order.assigned_centers.insert(order.step, center.into());
+                    match &device {
+                        Some(device) => {
+                            order.assigned_devices.insert(order.step, device.clone());
+                        }
+                        None => {
+                            order.assigned_devices.remove(&order.step);
+                        }
+                    }
                     if order.step == 0 {
                         order.tool_setup = None;
                     }
@@ -2095,6 +2167,9 @@ fn apply(
                 };
                 let mut entry = json!({"kind":kind,"work_order":id,
                     "operation":ROUTE[order.step],"work_center":center,"route_version":order.route_version,"cursor":revision});
+                if let Some(device) = device {
+                    entry["device"] = json!(device);
+                }
                 if recovering {
                     entry["previous_work_center"] = json!(previous_center);
                 }
