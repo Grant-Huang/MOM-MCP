@@ -85,9 +85,10 @@ async fn call(State(bridge): State<Bridge>, Json(request): Json<Call>) -> Reply 
 }
 
 async fn scenarios(State(bridge): State<Bridge>, Json(request): Json<Call>) -> Reply {
-    if !crate::catalog::gateway(&request.name)
-        .is_some_and(|tool| bridge.control_tools || !tool.control)
-    {
+    let access = crate::catalog::ScenarioAccess::Test {
+        control: bridge.control_tools,
+    };
+    if !crate::catalog::gateway(&request.name).is_some_and(|tool| tool.available(access)) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"ok":false,"code":"UNKNOWN_TOOL"})),

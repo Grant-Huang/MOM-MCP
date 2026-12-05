@@ -81,6 +81,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 
 - 正式世界绑定由 AgentNexus 系列 服务端启动。读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
 - 服务端独占 `stdio --world-execute` 的进程和 stdio 通道，并持有相同 run 数据库。World Adapter 校验案例卡批准后，通过 `call_tool` 的顶层 `authorization_ref` 传入宿主签发的批准关联，业务参数内仍使用 `idempotency_key`。批准关联为 1–256 字节的非空文本，禁止首尾空白和控制字符。写入成功回执带原值。同一 run 和幂等键须沿用原批准关联，发生冲突时返回 `IDEMPOTENCY_CONFLICT`。回执查询与生产读取使用既有业务投影。
+- 受信执行进程还提供 `advance_to`，请求为 `run_id` 和正整数 `target_minute`。打开运行后首个目标为 1，此后每次推进到下一分钟。推进事务保存已到期事件、业务投影和回执。成功返回 `committed_minute`、`event_cursor`、`business_cursor` 及 `run_id`。同一运行和目标分钟重送时返回原回执。跳步和未记录的旧分钟返回 `TARGET_MINUTE_CONFLICT`。分钟受运行上限阻断时整笔回滚。宿主调度和事件提交见 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/WORLD_ADAPTER.md#465-每一分钟的提交单元与节拍)。
 - 进程分离由宿主管理。受信通道、运行库和隔离工具入口由宿主限制访问。正式 Agent 经 World Adapter 使用该世界。隔离测试以 `stdio --scenario-tools` 启动，按需加 `--control-tools` 使用评测数据及控制工具。 [写入边界任务](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/683)
 
 MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用独立于 Agent 工具面的控制入口。细粒度业务角色与审批的模拟是后续契约设计项。测试进程从隔离的控制接口读取答案和未来轨迹。可预期的业务拒绝使用结构化结果，包含稳定错误码、相关对象、是否可重试及可公开的阻塞原因。MCP 协议工具错误由 AgentNexus 系列 统一映射为宿主错误。

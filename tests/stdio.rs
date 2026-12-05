@@ -13124,3 +13124,137 @@ async fn p25_05_partial_receipt_disposition_conserves_stock() {
         released["receipt"]["inspection_quantities"]
     );
 }
+
+#[tokio::test]
+async fn p25_06_trusted_minute_advance_retries_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite3");
+    let (trusted, mut child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let opened = call(
+        &trusted,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":15}),
+    )
+    .await;
+    let run = &opened["run_id"];
+    let target = |minute| json!({"run_id":run,"target_minute":minute});
+    let names = |tools: Vec<rmcp::model::Tool>| {
+        tools
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect::<Vec<_>>()
+    };
+    let tools = names(trusted.list_all_tools().await.unwrap());
+    assert!(tools.iter().any(|name| name == "advance_to"));
+    for hidden in ["advance_run", "intervene_run", "inspect_run"] {
+        assert!(!tools.iter().any(|name| name == hidden));
+    }
+    assert!(
+        !names(reader.list_all_tools().await.unwrap())
+            .iter()
+            .any(|name| name == "advance_to")
+    );
+    assert_eq!(
+        call(&reader, "advance_to", target(1)).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(&trusted, "advance_to", target(2)).await["code"],
+        "TARGET_MINUTE_CONFLICT"
+    );
+    for (name, key, args) in [
+        (
+            "release_work_order",
+            "release",
+            json!({"expected_cursor":0}),
+        ),
+        (
+            "dispatch_operation",
+            "dispatch",
+            json!({"operation":"machining","work_center":"MACH-01","expected_cursor":1}),
+        ),
+        ("issue_material", "issue", json!({"batch":"LOT-1"})),
+        (
+            "start_operation",
+            "start",
+            json!({"operation":"machining","expected_cursor":3}),
+        ),
+    ] {
+        let mut args = args;
+        args["work_order"] = json!("WO-1");
+        args["idempotency_key"] = json!(key);
+        let response = call(
+            &trusted,
+            "call_tool",
+            json!({"run_id":run,"name":name,
+            "authorization_ref":format!("test-{key}"),"arguments":args}),
+        )
+        .await;
+        assert_eq!(response["ok"], true, "{response}");
+    }
+
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (original, duplicate) = tokio::join!(
+        call(&trusted, "advance_to", target(1)),
+        call(&peer, "advance_to", target(1))
+    );
+    assert_eq!(original["ok"], true, "{original}");
+    assert_eq!(original["committed_minute"], 1);
+    assert_eq!(original, duplicate);
+    for minute in [2, 3] {
+        let receipt = call(&trusted, "advance_to", target(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let page = call(&reader, "read_events", json!({"run_id":run,"after":0})).await;
+    assert!(
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "cnc_equipment_stopped")
+    );
+    assert_eq!(
+        mes_status(&reader, run).await["blocking"],
+        "EQUIPMENT_UNAVAILABLE"
+    );
+    assert!(
+        call(
+            &reader,
+            "read_events",
+            json!({"run_id":run,"after":page["event_cursor"]})
+        )
+        .await["events"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    child.kill().await.unwrap();
+    let (restarted, _restarted_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(call(&restarted, "advance_to", target(1)).await, original);
+    let idle = call(&restarted, "advance_to", target(4)).await;
+    assert_eq!(idle["committed_minute"], 4, "{idle}");
+    assert_eq!(idle["event_cursor"], page["event_cursor"]);
+    assert_eq!(
+        call(&reader, "get_run", json!({"run_id":run})).await["cursor"],
+        idle["business_cursor"]
+    );
+
+    let fixture = json!({"scenario_id":"minute-overload","version":1,"title":"Minute overload",
+        "model":"smt","work_orders":["WO"],"materials":{},"capabilities":["get_work_order"],
+        "event_rules":(0..17).map(|n|json!({"event":format!("arrival-{n}"),
+            "delay":{"distribution":"uniform","min_minutes":0.1,"max_minutes":0.2}})).collect::<Vec<_>>()});
+    assert!(register_definition(&db, fixture).status.success());
+    let overloaded = open(&restarted, "minute-overload").await;
+    let rejected = call(
+        &restarted,
+        "advance_to",
+        json!({"run_id":overloaded,"target_minute":1}),
+    )
+    .await;
+    assert_eq!(rejected["code"], "ADVANCE_LIMIT_REACHED", "{rejected}");
+    assert_eq!(rejected["stop"], "same_tick_limit");
+    let after = call(&reader, "get_run", json!({"run_id":overloaded})).await;
+    assert_eq!(after["clock"], 0);
+    assert_eq!(after["event_cursor"], 0);
+}
