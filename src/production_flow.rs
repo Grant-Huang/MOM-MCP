@@ -58,6 +58,10 @@ struct Link {
 }
 
 impl Topology {
+    pub(crate) fn contains_work_center(&self, id: &str) -> bool {
+        self.work_centers.iter().any(|center| center.id == id)
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             !self.workshops.is_empty(),

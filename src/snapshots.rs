@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::{Action, Spec, object, text},
+    production_flow::Topology,
     scenario::{Rejection, identifier, reject},
 };
 
@@ -124,6 +125,7 @@ pub(crate) fn resolve(
     run: &str,
     order: &str,
     selection: &Selection,
+    topology: Option<&Topology>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     let row = tx.query_row(
         "SELECT i.unit,r.revision,r.name,p.characteristics,p.specification,p.revision
@@ -152,6 +154,12 @@ pub(crate) fn resolve(
     };
     let route =
         crate::routes::read(tx, run, &selection.item_id, revision)?.expect("selected route");
+    if !route.matches_topology(topology) {
+        return Ok(Err(reject(
+            "MASTER_DEFINITION_NOT_ACTIVE",
+            "definition_selection",
+        )));
+    }
     let mut snapshot = json!({"work_order":order,
         "definition_selection":{"item_id":selection.item_id,"inspection_plan_id":selection.inspection_plan_id},
         "item":{"item_id":selection.item_id,"revision":revision,"name":name,"base_unit":unit},
@@ -189,6 +197,7 @@ pub(crate) fn query(
     run: &str,
     action: Action,
     order: &str,
+    topology: Option<&Topology>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     if !identifier(order) {
         return Ok(Err(Rejection::invalid("work_order")));
@@ -200,7 +209,7 @@ pub(crate) fn query(
         return Ok(Ok(json!({"ok":true,"run_id":run,"snapshot":frozen})));
     }
     let selection: Selection = serde_json::from_value(frozen["definition_selection"].clone())?;
-    let current = match resolve(tx, run, order, &selection)? {
+    let current = match resolve(tx, run, order, &selection, topology)? {
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };
