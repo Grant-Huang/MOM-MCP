@@ -1354,6 +1354,108 @@ impl Scenarios {
             return Ok(Ok(view));
         }
 
+        if name == "open_from_snapshot" {
+            let id = args["snapshot_id"].as_str().unwrap();
+            let key = args["idempotency_key"].as_str().unwrap();
+            if key.trim() != key || key.len() > 128 || key.chars().any(char::is_control) {
+                return Ok(Err(Rejection::invalid("idempotency_key")));
+            }
+            let site = self.production.as_ref().map(|source| source.site.id());
+            let scope = site.unwrap_or("");
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let previous: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT snapshot,receipt FROM scenario_snapshot_restores
+                     WHERE scope=?1 AND idempotency_key=?2",
+                    params![scope, key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((snapshot, receipt)) = previous {
+                return Ok(if snapshot == id {
+                    Ok(serde_json::from_str(&receipt)?)
+                } else {
+                    Err(reject("IDEMPOTENCY_CONFLICT", "idempotency_key"))
+                });
+            }
+            let payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM scenario_run_snapshots WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                return Ok(Err(reject("SNAPSHOT_NOT_FOUND", "snapshot_id")));
+            };
+            let incompatible = || reject("SNAPSHOT_INCOMPATIBLE", "snapshot_id");
+            let Ok(saved) = serde_json::from_str::<run_snapshots::SavedState>(&payload) else {
+                return Ok(Err(incompatible()));
+            };
+            if saved.settings.as_ref().map(RunSettings::site) != site {
+                return Ok(Err(reject("SNAPSHOT_NOT_FOUND", "snapshot_id")));
+            }
+            if !saved.matches_format() {
+                return Ok(Err(incompatible()));
+            }
+            let Ok(definition) = serde_json::from_value::<Definition>(saved.definition.clone())
+            else {
+                return Ok(Err(incompatible()));
+            };
+            let registered: Option<String> = tx
+                .query_row(
+                    "SELECT definition FROM scenario_definitions WHERE id=?1 AND version=?2",
+                    params![definition.scenario_id, definition.version],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let registered = registered
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            if registered.as_ref() != Some(&saved.definition) {
+                return Ok(Err(incompatible()));
+            }
+            let Ok(parameters) = simulation::effective_model_parameters(
+                &definition.model,
+                definition.model_version,
+                &definition.model_parameters,
+            ) else {
+                return Ok(Err(incompatible()));
+            };
+            if definition.factory_fingerprint(parameters, saved.settings.as_ref())?
+                != saved.scenario_fingerprint
+            {
+                return Ok(Err(incompatible()));
+            }
+            let Ok(cursor) = i64::try_from(saved.watermarks.business_cursor) else {
+                return Ok(Err(incompatible()));
+            };
+            let run: String = tx.query_row(
+                "INSERT INTO scenario_runs (id,scenario,version,seed,cursor)
+                 VALUES (lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING id",
+                params![
+                    definition.scenario_id,
+                    definition.version,
+                    saved.seed,
+                    cursor
+                ],
+                |row| row.get(0),
+            )?;
+            saved.restore_rows(&tx, &run)?;
+            let mut receipt = serde_json::to_value(&saved.watermarks)?;
+            receipt["ok"] = true.into();
+            receipt["run_id"] = run.into();
+            receipt["snapshot_id"] = id.into();
+            receipt["scenario_fingerprint"] = saved.scenario_fingerprint.into();
+            tx.execute(
+                "INSERT INTO scenario_snapshot_restores (scope,idempotency_key,snapshot,receipt)
+                 VALUES (?1,?2,?3,?4)",
+                params![scope, key, id, receipt.to_string()],
+            )?;
+            tx.commit()?;
+            return Ok(Ok(receipt));
+        }
+
         let run = args["run_id"].as_str().unwrap();
         let tx = conn.transaction_with_behavior(if access == ScenarioAccess::ReadOnly {
             TransactionBehavior::Deferred

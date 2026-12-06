@@ -5,6 +5,8 @@ use rusqlite::{OptionalExtension, Transaction, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 
+use crate::{production_settings::RunSettings, simulation::Simulation};
+
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS scenario_run_snapshots (
         id TEXT PRIMARY KEY,
@@ -13,6 +15,13 @@ pub(crate) const SCHEMA: &str = "
         receipt TEXT NOT NULL,
         payload TEXT NOT NULL,
         UNIQUE(run,idempotency_key)
+    );
+    CREATE TABLE IF NOT EXISTS scenario_snapshot_restores (
+        scope TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        snapshot TEXT NOT NULL REFERENCES scenario_run_snapshots(id),
+        receipt TEXT NOT NULL,
+        PRIMARY KEY(scope,idempotency_key)
     );";
 
 // The other run tables are captured explicitly (settings, fingerprint, DES and
@@ -57,6 +66,82 @@ pub(crate) struct Watermarks {
     pub(crate) committed_minute: u64,
     pub(crate) event_cursor: u64,
     pub(crate) business_cursor: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SavedState {
+    pub(crate) format_version: u32,
+    pub(crate) definition: Value,
+    pub(crate) seed: String,
+    pub(crate) settings: Option<RunSettings>,
+    pub(crate) des: Option<Simulation>,
+    pub(crate) scenario_fingerprint: String,
+    pub(crate) watermarks: Watermarks,
+    tables: BTreeMap<String, Vec<Value>>,
+}
+
+impl SavedState {
+    pub(crate) fn matches_format(&self) -> bool {
+        self.format_version == 1
+            && self.watermarks.committed_minute
+                == self.des.as_ref().map_or(0, |des| des.timeline.clock)
+            && self.watermarks.event_cursor
+                == self
+                    .des
+                    .as_ref()
+                    .map_or(0, |des| des.timeline.events.len() as u64)
+            && BUSINESS_TABLES
+                .iter()
+                .all(|table| self.tables.contains_key(*table))
+    }
+
+    pub(crate) fn restore_rows(&self, tx: &Transaction<'_>, run: &str) -> anyhow::Result<()> {
+        if let Some(settings) = &self.settings {
+            tx.execute(
+                "INSERT INTO scenario_run_settings (run,snapshot) VALUES (?1,?2)",
+                params![run, serde_json::to_string(settings)?],
+            )?;
+        }
+        if let Some(des) = &self.des {
+            tx.execute(
+                "INSERT INTO des_runs (run,state) VALUES (?1,?2)",
+                params![run, serde_json::to_string(des)?],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
+            params![run, self.scenario_fingerprint],
+        )?;
+        for &table in BUSINESS_TABLES {
+            let rows = &self.tables[table];
+            if rows.is_empty() {
+                continue;
+            }
+            // Table names come from the allowlist and column names come from
+            // the local schema, never from the serialized snapshot.
+            let query = tx.prepare(&format!("SELECT * FROM {table} LIMIT 0"))?;
+            let columns = query.column_names();
+            let values = columns
+                .iter()
+                .map(|column| {
+                    if *column == "run" {
+                        "?1".into()
+                    } else {
+                        format!("json_extract(value,'$.{column}')")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                &format!(
+                    "INSERT INTO {table} ({}) SELECT {values} FROM json_each(?2)",
+                    columns.join(",")
+                ),
+                params![run, serde_json::to_string(rows)?],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn previous(

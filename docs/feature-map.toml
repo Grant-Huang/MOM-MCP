@@ -1953,3 +1953,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F06", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_20_default_wa_workshop_exposes_discoverable_production" }
+
+[[case]]
+id = "P25-21"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_21_open_preheat_snapshot_creates_isolated_replayable_runs" }

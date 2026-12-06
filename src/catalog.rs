@@ -194,7 +194,10 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn available(&self, access: ScenarioAccess) -> bool {
-        if matches!(self.name, "advance_to" | "save_snapshot") {
+        if matches!(
+            self.name,
+            "advance_to" | "save_snapshot" | "open_from_snapshot"
+        ) {
             return access == ScenarioAccess::Execute;
         }
         access.control() || !self.control
@@ -1114,7 +1117,7 @@ pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Val
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 13] = [
+pub const NAMES: [&str; 14] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1125,6 +1128,7 @@ pub const NAMES: [&str; 13] = [
     "read_events",
     "advance_to",
     "save_snapshot",
+    "open_from_snapshot",
     "advance_run",
     "intervene_run",
     "inspect_run",
@@ -1226,6 +1230,16 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                     "expected_committed_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
                     "expected_event_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
                     "expected_business_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "idempotency_key":{"type":"string","minLength":1,"maxLength":128}}),
+            ),
+        ),
+        "open_from_snapshot" => (
+            "open_from_snapshot",
+            "Open a manufacturing run from a saved preheat state",
+            false,
+            object(
+                &["snapshot_id", "idempotency_key"],
+                json!({"snapshot_id":text(),
                     "idempotency_key":{"type":"string","minLength":1,"maxLength":128}}),
             ),
         ),

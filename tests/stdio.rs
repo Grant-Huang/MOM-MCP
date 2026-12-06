@@ -15277,3 +15277,148 @@ async fn p25_20_default_wa_workshop_exposes_discoverable_production() {
         0
     );
 }
+
+#[tokio::test]
+async fn p25_21_open_preheat_snapshot_creates_isolated_replayable_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("snapshot-forks.sqlite");
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let source = open(&host, "wa-cnc").await;
+    let advance = async |run: &Value, minute| {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+    };
+    for minute in 1..=170 {
+        advance(&source, minute).await;
+    }
+    let current = call(&host, "get_run", json!({"run_id":source})).await;
+    let priority = call(
+        &host,
+        "call_tool",
+        json!({"run_id":source,"name":"set_dispatch_priority",
+        "authorization_ref":"source-approval","arguments":{"work_order":"WO-1","priority":4,
+            "expected_cursor":current["cursor"],"idempotency_key":"source-priority"}}),
+    )
+    .await;
+    assert_eq!(priority["ok"], true, "{priority}");
+
+    let save = async |run: &Value, key| {
+        let state = call(&host, "get_run", json!({"run_id":run})).await;
+        let saved = call(
+            &host,
+            "save_snapshot",
+            json!({"run_id":run,
+            "expected_committed_minute":state["clock"],"expected_business_cursor":state["cursor"],
+            "expected_event_cursor":state["event_cursor"],"idempotency_key":key}),
+        )
+        .await;
+        assert_eq!(saved["ok"], true, "{saved}");
+        saved
+    };
+    let origin = save(&source, "preheat").await;
+    let fork_args = |key| json!({"snapshot_id":origin["snapshot_id"],"idempotency_key":key});
+    let new_run = "open_from_snapshot";
+    assert!(
+        host.list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == new_run)
+    );
+    assert!(
+        !reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == new_run)
+    );
+    assert_eq!(
+        call(&reader, new_run, fork_args("hidden")).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    for minute in 171..=180 {
+        advance(&source, minute).await;
+    }
+    let continued = save(&source, "later").await;
+
+    let (first, duplicate) = tokio::join!(
+        call(&host, new_run, fork_args("fork-a")),
+        call(&peer, new_run, fork_args("fork-a"))
+    );
+    assert_eq!(first, duplicate);
+    assert_eq!(first["ok"], true, "{first}");
+    let a = &first["run_id"];
+    let second = call(&host, new_run, fork_args("fork-b")).await;
+    let b = &second["run_id"];
+    assert!(a.is_string() && b.is_string());
+    assert_ne!(a, b);
+    assert_ne!(a, &source);
+    for field in [
+        "committed_minute",
+        "event_cursor",
+        "business_cursor",
+        "scenario_fingerprint",
+    ] {
+        assert_eq!(first[field], origin[field], "{field}");
+        assert_eq!(second[field], origin[field], "{field}");
+    }
+    let changed = call(
+        &host,
+        new_run,
+        json!({"snapshot_id":continued["snapshot_id"],
+        "idempotency_key":"fork-a"}),
+    )
+    .await;
+    assert_eq!(changed["code"], "IDEMPOTENCY_CONFLICT", "{changed}");
+
+    let old_receipt = json!({"idempotency_key":"source-priority"});
+    assert_eq!(
+        business(&reader, &source, "get_command_result", old_receipt.clone()).await["ok"],
+        true
+    );
+    assert_eq!(
+        business(&reader, a, "get_command_result", old_receipt).await["code"],
+        "COMMAND_RESULT_NOT_FOUND"
+    );
+    assert_eq!(
+        call(&host, "advance_to", json!({"run_id":a,"target_minute":170})).await["code"],
+        "TARGET_MINUTE_CONFLICT"
+    );
+    let lot = business(&reader, a, "get_lot", json!({"lot_id":"FG-ARRIVAL-1"})).await;
+    assert_eq!(lot["lot"]["work_order"], "ARRIVAL-1", "{lot}");
+    for minute in 171..=180 {
+        advance(a, minute).await;
+    }
+    let resumed = save(a, "continued-from-fork").await;
+    let payload = |id: &Value| {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let text: String = conn
+            .query_row(
+                "SELECT payload FROM scenario_run_snapshots WHERE id=?1",
+                [id.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    assert_eq!(
+        payload(&continued["snapshot_id"]),
+        payload(&resumed["snapshot_id"])
+    );
+    assert_eq!(
+        call(&reader, "get_run", json!({"run_id":b})).await["clock"],
+        170
+    );
+
+    peer.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(call(&reopened, new_run, fork_args("fork-a")).await, first);
+}
