@@ -1577,7 +1577,9 @@ impl Scenarios {
             }
 
             let command = if target_minute.is_some() {
+                state.enable_host_history();
                 Command::Advance {
+                    repetitions: 1,
                     event_budget: mom_des::MAX_STEP_EVENTS,
                     minutes: Some(1),
                     advance_idle: true,
@@ -1587,6 +1589,7 @@ impl Scenarios {
                 }
             } else if name == "advance_run" {
                 Command::Advance {
+                    repetitions: 1,
                     event_budget: args.get("max_events").and_then(Value::as_u64).unwrap_or(1)
                         as usize,
                     minutes: args.get("max_minutes").and_then(Value::as_u64),
@@ -1703,6 +1706,9 @@ impl Scenarios {
             }
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
+            }
+            if target_minute.is_some() {
+                state.compact_host_minute();
             }
             tx.execute(
                 "INSERT INTO des_runs (run,state) VALUES (?1,?2)

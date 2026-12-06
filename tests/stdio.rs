@@ -15097,3 +15097,75 @@ async fn p25_18_automatic_inspection_receives_only_passed_serials() {
     let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
     assert_eq!(replay["replay_verified"], true, "{replay}");
 }
+
+#[tokio::test]
+async fn p25_19_host_minutes_cross_legacy_command_limit_and_replay() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("command-budget.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("command-budget");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let run = open(&host, "command-budget").await;
+    let args = |minute| json!({"run_id":run,"target_minute":minute});
+    let first = call(&host, "advance_to", args(1)).await;
+    assert_eq!(first["committed_minute"], 1, "{first}");
+    {
+        // Simulate an upgraded run with 9,999 legacy empty-queue commands.
+        let store = rusqlite::Connection::open(&db).unwrap();
+        let saved: String = store
+            .query_row(
+                "SELECT state FROM des_runs WHERE run=?1",
+                [run.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["timeline"]["events"], json!([]));
+        let mut command = saved["commands"][0].clone();
+        command.as_object_mut().unwrap().remove("repetitions");
+        saved.as_object_mut().unwrap().remove("host_history");
+        saved["commands"] = json!(vec![command; 9_999]);
+        saved["timeline"]["clock"] = json!(9_999);
+        store
+            .execute(
+                "UPDATE des_runs SET state=?1 WHERE run=?2",
+                rusqlite::params![saved.to_string(), run.as_str().unwrap()],
+            )
+            .unwrap();
+    }
+    let last_legacy = call(&host, "advance_to", args(10_000)).await;
+    assert_eq!(last_legacy["committed_minute"], 10_000, "{last_legacy}");
+    host.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(
+        call(&reopened, "advance_to", args(10_000)).await,
+        last_legacy
+    );
+    for minute in 10_001..=10_080 {
+        let receipt = call(&reopened, "advance_to", args(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    assert_eq!(call(&reopened, "advance_to", args(1)).await, first);
+    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(replay["replay_verified"], true);
+    let commands = replay["replay"]["commands"].as_array().unwrap();
+    assert!(commands.len() < 10_000);
+    assert_eq!(
+        commands
+            .iter()
+            .map(|command| command["repetitions"].as_u64().unwrap_or(1))
+            .sum::<u64>(),
+        10_080
+    );
+}

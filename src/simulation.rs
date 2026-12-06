@@ -104,6 +104,8 @@ impl TimedOperation {
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
     Advance {
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        repetitions: usize,
         event_budget: usize,
         minutes: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -120,10 +122,52 @@ pub enum Command {
     },
 }
 
+const EVALUATION_COMMAND_LIMIT: usize = 10_000;
+const HOST_COMMAND_LIMIT: usize = 20_160;
+
+fn one() -> usize {
+    1
+}
+
+fn is_one(count: &usize) -> bool {
+    *count == 1
+}
+
+impl Command {
+    fn repetitions(&self) -> usize {
+        match self {
+            Self::Advance { repetitions, .. } => *repetitions,
+            Self::Intervene { .. } => 1,
+        }
+    }
+
+    fn compactable_minute(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::Advance {
+                repetitions,
+                event_budget: mom_des::MAX_STEP_EVENTS,
+                minutes: Some(1),
+                advance_idle: true,
+                machining_completions,
+                assembly_completions,
+                inspection_completions,
+            } if machining_completions.is_empty()
+                && assembly_completions.is_empty()
+                && inspection_completions.is_empty() =>
+            {
+                Some(repetitions)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Simulation {
     pub timeline: Timeline,
-    pub commands: Vec<Command>,
+    commands: Vec<Command>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    host_history: bool,
 }
 
 impl Simulation {
@@ -143,7 +187,23 @@ impl Simulation {
         Ok(Self {
             timeline: Timeline::new(seed, rules, model)?,
             commands: vec![],
+            host_history: false,
         })
+    }
+
+    pub(crate) fn enable_host_history(&mut self) {
+        self.host_history = true;
+    }
+
+    /// Called after manufacturing projections have recorded any observations.
+    pub(crate) fn compact_host_minute(&mut self) {
+        if let [.., previous, latest] = self.commands.as_mut_slice()
+            && let (Some(previous), Some(latest)) =
+                (previous.compactable_minute(), latest.compactable_minute())
+        {
+            *previous += *latest;
+            self.commands.pop();
+        }
     }
 
     pub fn execute(
@@ -152,10 +212,27 @@ impl Simulation {
         rules: &[Rule],
         model: &dyn Model,
     ) -> Result<&'static str, &'static str> {
-        if self.commands.len() >= 10_000 {
+        let limit = if self.host_history {
+            HOST_COMMAND_LIMIT
+        } else {
+            EVALUATION_COMMAND_LIMIT
+        };
+        let count: usize = self.commands.iter().map(Command::repetitions).sum();
+        if count >= limit {
             return Err("COMMAND_LIMIT");
         }
-        let status = match &command {
+        let status = self.apply_command(&command, rules, model)?;
+        self.commands.push(command);
+        Ok(status)
+    }
+
+    fn apply_command(
+        &mut self,
+        command: &Command,
+        rules: &[Rule],
+        model: &dyn Model,
+    ) -> Result<&'static str, &'static str> {
+        let status = match command {
             Command::Advance {
                 event_budget,
                 minutes,
@@ -163,6 +240,7 @@ impl Simulation {
                 machining_completions,
                 assembly_completions,
                 inspection_completions,
+                ..
             } => {
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
                 let stop = self
@@ -201,7 +279,6 @@ impl Simulation {
                 "intervention_scheduled"
             }
         };
-        self.commands.push(command);
         Ok(status)
     }
 
@@ -241,10 +318,12 @@ impl Simulation {
         model: &dyn Model,
     ) -> anyhow::Result<bool> {
         let mut replay = Self::new(seed, rules, model).map_err(anyhow::Error::msg)?;
-        for command in self.commands.iter().cloned() {
-            replay
-                .execute(command, rules, model)
-                .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+        for command in &self.commands {
+            for _ in 0..command.repetitions() {
+                replay
+                    .apply_command(command, rules, model)
+                    .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+            }
         }
         Ok(serde_json::to_value(replay.timeline)? == serde_json::to_value(&self.timeline)?)
     }
