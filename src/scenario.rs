@@ -17,7 +17,7 @@ use crate::{
 };
 
 const ORDER_ARRIVAL_EVENT: &str = "work_order_arrival";
-const ARRIVAL_ORDER_PREFIX: &str = "ARRIVAL-";
+pub(crate) const ARRIVAL_ORDER_PREFIX: &str = "ARRIVAL-";
 const INSERT_CREATED_ORDER: &str =
     "INSERT INTO scenario_created_orders (run,id,template,demand,serial) VALUES (?1,?2,?3,?4,?5)";
 
@@ -264,6 +264,21 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         "duplicate capabilities"
     );
     if let Some(setup) = &definition.manufacturing {
+        if setup.auto_start_arrivals {
+            anyhow::ensure!(
+                definition.order_arrival_template.is_some()
+                    && setup.strict_dispatch
+                    && !setup.issued_report_inputs
+                    && setup.qualified_tools.is_empty()
+                    && !definition.capabilities.contains(&Action::GetOrderSnapshot)
+                    && setup.work_centers.as_ref().is_some_and(|centers| {
+                        definition.production_flow.as_ref().is_some_and(|topology| {
+                            topology.device_pool().contains_key(&centers[0])
+                        })
+                    }),
+                "automatic start requires an arrival template, a machining device and the standard CNC material flow"
+            );
+        }
         anyhow::ensure!(
             setup
                 .work_centers
@@ -1582,6 +1597,25 @@ impl Scenarios {
                     &definition.work_orders,
                     &state.timeline.events,
                 )?;
+                if setup.auto_start_arrivals
+                    && let Some(minute) = target_minute
+                {
+                    crate::mes::project_arrival_starts(
+                        &tx,
+                        run,
+                        setup,
+                        &definition.work_orders,
+                        minute,
+                        |args| {
+                            definition.dispatch_rejection(
+                                snapshot.as_ref(),
+                                Action::DispatchOperation,
+                                args,
+                                minute as u64,
+                            )
+                        },
+                    )?;
+                }
             }
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
