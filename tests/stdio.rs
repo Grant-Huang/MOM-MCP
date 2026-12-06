@@ -14484,3 +14484,136 @@ async fn p25_14_preheat_snapshot_saves_watermarks_and_retries_atomically() {
     assert_eq!(frozen_payload(), frozen);
     assert_eq!(count_snapshots(), 1);
 }
+
+#[tokio::test]
+async fn p25_15_arrivals_start_within_the_minute_without_double_issuing_stock() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("auto-start.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("wa-auto-start");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],"work_centers":[{"id":"MACH-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"},
+                   {"id":"MILL-2","work_center":"MACH-01"},
+                   {"id":"MILL-3","work_center":"MACH-01"}]
+    });
+    definition["order_arrival_template"] = json!("WO-1");
+    definition["manufacturing"]["auto_start_arrivals"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"] = json!([
+        {"event":"work_order_arrival",
+         "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}},
+        {"event":"receipt_arrival","repeat":false,
+         "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}}
+    ]);
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let run = open(&host, "wa-auto-start").await;
+    let advance = |minute| json!({"run_id":run,"target_minute":minute});
+    let order = |id| json!({"work_order":id});
+    assert_eq!(
+        call(&host, "advance_to", advance(1)).await["business_cursor"],
+        0
+    );
+    let (first, same) = tokio::join!(
+        call(&host, "advance_to", advance(2)),
+        call(&peer, "advance_to", advance(2))
+    );
+    assert_eq!(first, same);
+    assert_eq!(first["business_cursor"], 5, "{first}");
+    assert_eq!(first["event_cursor"], 1, "{first}");
+    for minute in 3..=6 {
+        let receipt = call(&host, "advance_to", advance(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    for (id, device) in [("ARRIVAL-1", "MILL-1"), ("ARRIVAL-2", "MILL-2")] {
+        let state = business(&reader, &run, "mes_status", order(id)).await;
+        assert_eq!(state["state"]["phase"], "running", "{state}");
+        assert_eq!(state["state"]["batch"], "LOT-1", "{state}");
+        assert_eq!(state["state"]["assigned_devices"]["0"], device, "{state}");
+    }
+    let waiting = business(&reader, &run, "list_operations", order("ARRIVAL-3")).await;
+    assert_eq!(waiting["operations"][0]["status"], "pending", "{waiting}");
+    assert_eq!(
+        waiting["operations"][0]["blocking"], "MATERIAL_SHORTAGE",
+        "{waiting}"
+    );
+    let manual = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"release_work_order",
+        "authorization_ref":"manual-release","arguments":{"work_order":"WO-1",
+        "expected_cursor":11,"idempotency_key":"manual-release"}}),
+    )
+    .await;
+    assert_eq!(manual["code"], "MATERIAL_SHORTAGE", "{manual}");
+
+    host.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(call(&reopened, "advance_to", advance(2)).await, first);
+    let restocked = call(&reopened, "advance_to", advance(7)).await;
+    assert_eq!(restocked["business_cursor"], 16, "{restocked}");
+    let third = business(&reader, &run, "mes_status", order("ARRIVAL-3")).await;
+    assert_eq!(third["state"]["phase"], "running", "{third}");
+    assert_eq!(third["state"]["assigned_devices"]["0"], "MILL-3", "{third}");
+    for kind in [
+        "work_order_release",
+        "operation_dispatch",
+        "operation_material_issue",
+        "operation_start",
+    ] {
+        assert_eq!(
+            third["ledger"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["kind"] == kind && entry["work_order"] == "ARRIVAL-3")
+                .count(),
+            1,
+            "{kind}: {third}"
+        );
+    }
+    let write = async |name, arguments| {
+        call(
+            &reopened,
+            "call_tool",
+            json!({"run_id":run,"name":name,"authorization_ref":name,"arguments":arguments}),
+        )
+        .await
+    };
+    let report = write(
+        "post_operation_report",
+        json!({"work_order":"ARRIVAL-1","operation":"machining","quantity":5,
+            "expected_cursor":16,"idempotency_key":"partial-report"}),
+    )
+    .await;
+    assert_eq!(report["cursor"], 17, "{report}");
+    let physical = business(&reader, &run, "mes_status", order("ARRIVAL-2")).await;
+    assert_eq!(physical["on_hand"], 25, "{physical}");
+    let readiness = business(&reader, &run, "get_release_readiness", order("WO-1")).await;
+    assert_eq!(readiness["blocking"], "MATERIAL_SHORTAGE", "{readiness}");
+    let reversal = write(
+        "reverse_operation_report",
+        json!({"work_order":"ARRIVAL-1","report_id":report["report"]["id"],
+            "reason":"Correct partial report","expected_cursor":17,"idempotency_key":"reverse-report"}),
+    )
+    .await;
+    assert_eq!(reversal["cursor"], 18, "{reversal}");
+    let restored = business(&reader, &run, "mes_status", order("ARRIVAL-2")).await;
+    assert_eq!(restored["on_hand"], 30, "{restored}");
+    assert_eq!(
+        business(&reader, &run, "get_release_readiness", order("WO-1")).await["blocking"],
+        "MATERIAL_SHORTAGE"
+    );
+}
