@@ -73,15 +73,21 @@ pub struct OperationCompletion {
     pub work_center: String,
     pub device: String,
     pub quantity: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lot_id: Option<String>,
 }
 
 pub(crate) const MACHINING_COMPLETED_EVENT: &str = "machining_operations_completed";
 pub(crate) const ASSEMBLY_COMPLETED_EVENT: &str = "assembly_operations_completed";
+pub(crate) const INSPECTION_COMPLETED_EVENT: &str = "inspection_operations_completed";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TimedOperation {
     Machining,
     Assembly,
+    Inspection,
 }
 
 impl TimedOperation {
@@ -89,6 +95,7 @@ impl TimedOperation {
         match self {
             Self::Machining => MACHINING_COMPLETED_EVENT,
             Self::Assembly => ASSEMBLY_COMPLETED_EVENT,
+            Self::Inspection => INSPECTION_COMPLETED_EVENT,
         }
     }
 }
@@ -105,6 +112,8 @@ pub enum Command {
         machining_completions: Vec<OperationCompletion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         assembly_completions: Vec<OperationCompletion>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inspection_completions: Vec<OperationCompletion>,
     },
     Intervene {
         action: String,
@@ -153,6 +162,7 @@ impl Simulation {
                 advance_idle,
                 machining_completions,
                 assembly_completions,
+                inspection_completions,
             } => {
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
                 let stop = self
@@ -171,6 +181,7 @@ impl Simulation {
                 for (operation, completions) in [
                     (TimedOperation::Machining, machining_completions),
                     (TimedOperation::Assembly, assembly_completions),
+                    (TimedOperation::Inspection, inspection_completions),
                 ] {
                     if !completions.is_empty() {
                         self.timeline.record_observation(
@@ -205,6 +216,7 @@ impl Simulation {
         let Some(Command::Advance {
             machining_completions,
             assembly_completions,
+            inspection_completions,
             ..
         }) = self.commands.last_mut()
         else {
@@ -217,6 +229,7 @@ impl Simulation {
         *match operation {
             TimedOperation::Machining => machining_completions,
             TimedOperation::Assembly => assembly_completions,
+            TimedOperation::Inspection => inspection_completions,
         } = completions;
         Ok(())
     }

@@ -264,6 +264,27 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         "duplicate capabilities"
     );
     if let Some(setup) = &definition.manufacturing {
+        if let Some(inspection) = &setup.automatic_inspection {
+            anyhow::ensure!(
+                (1..=mom_des::MAX_STEP_MINUTES).contains(&inspection.duration_minutes)
+                    && inspection.reject_every.is_none_or(|interval| interval > 0)
+                    && identifier(&inspection.item_id)
+                    && inspection.revision > 0
+                    && crate::inventory::LOCATIONS.contains(&inspection.location.as_str())
+                    && setup.assembly_duration_minutes.is_some()
+                    && !definition.capabilities.contains(&Action::CloseOrder)
+                    && setup.work_centers.as_ref().is_some_and(|centers| {
+                        definition.production_flow.as_ref().is_some_and(|topology| {
+                            topology.device_pool().contains_key(&centers[2])
+                        })
+                    })
+                    && definition
+                        .event_rules
+                        .iter()
+                        .all(|rule| rule.event != simulation::INSPECTION_COMPLETED_EVENT),
+                "automatic inspection requires an assembly flow, an inspection device and a valid finished item and location"
+            );
+        }
         if let Some(duration) = setup.assembly_duration_minutes {
             anyhow::ensure!(
                 (1..=mom_des::MAX_STEP_MINUTES).contains(&duration)
@@ -1562,6 +1583,7 @@ impl Scenarios {
                     advance_idle: true,
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
+                    inspection_completions: Vec::new(),
                 }
             } else if name == "advance_run" {
                 Command::Advance {
@@ -1571,6 +1593,7 @@ impl Scenarios {
                     advance_idle: snapshot.is_some(),
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
+                    inspection_completions: Vec::new(),
                 }
             } else {
                 Command::Intervene {
@@ -1641,6 +1664,13 @@ impl Scenarios {
                     for (operation, duration) in [
                         (TimedOperation::Machining, setup.machining_duration_minutes),
                         (TimedOperation::Assembly, setup.assembly_duration_minutes),
+                        (
+                            TimedOperation::Inspection,
+                            setup
+                                .automatic_inspection
+                                .as_ref()
+                                .map(|inspection| inspection.duration_minutes),
+                        ),
                     ] {
                         if duration.is_none() {
                             continue;

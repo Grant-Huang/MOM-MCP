@@ -1929,3 +1929,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F06", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_17_downstream_assembly_queues_and_reports_without_consuming_raw_stock_again" }
+
+[[case]]
+id = "P25-18"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_18_automatic_inspection_receives_only_passed_serials" }

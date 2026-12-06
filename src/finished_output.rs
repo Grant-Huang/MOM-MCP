@@ -120,31 +120,118 @@ pub(crate) fn receive(
     if item["base_unit"] != "each" {
         return fail("OUTPUT_UNIT_UNSUPPORTED");
     }
+    let (Some(item_id), Some(revision)) = (item["item_id"].as_str(), item["revision"].as_i64())
+    else {
+        return fail("ORDER_SNAPSHOT_NOT_FOUND");
+    };
+    post(
+        tx,
+        run,
+        OutputPosting {
+            order,
+            receipt,
+            lot,
+            location,
+            item: item_id,
+            revision,
+            serials: &serials,
+            cursor,
+        },
+    )
+}
+
+struct OutputPosting<'a> {
+    order: &'a str,
+    receipt: &'a str,
+    lot: &'a str,
+    location: &'a str,
+    item: &'a str,
+    revision: i64,
+    serials: &'a BTreeSet<&'a String>,
+    cursor: i64,
+}
+
+pub(crate) fn post_automatic(
+    tx: &Transaction<'_>,
+    run: &str,
+    order: &str,
+    setup: &crate::mes::AutomaticInspection,
+    units: &[String],
+    cursor: i64,
+) -> anyhow::Result<(String, String)> {
+    let serials: BTreeSet<_> = units.iter().collect();
+    anyhow::ensure!(
+        serials.len() == QUANTITY,
+        "finished output has incomplete serials"
+    );
+    anyhow::ensure!(!active(tx, run, order)?, "finished output already received");
+    for suffix in 0_u64.. {
+        let suffix = if suffix == 0 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let receipt = format!("RECEIPT-{order}{suffix}");
+        let lot = format!("FG-{order}{suffix}");
+        let posted = post(
+            tx,
+            run,
+            OutputPosting {
+                order,
+                receipt: &receipt,
+                lot: &lot,
+                location: &setup.location,
+                item: &setup.item_id,
+                revision: setup.revision,
+                serials: &serials,
+                cursor,
+            },
+        )?;
+        if posted["ok"] == true {
+            return Ok((receipt, lot));
+        }
+        anyhow::ensure!(
+            matches!(
+                posted["code"].as_str(),
+                Some("RECEIPT_ALREADY_EXISTS" | "LOT_ALREADY_ASSIGNED")
+            ),
+            "automatic finished output rejected: {posted}"
+        );
+    }
+    unreachable!("unbounded receipt suffix")
+}
+
+fn post(tx: &Transaction<'_>, run: &str, output: OutputPosting<'_>) -> anyhow::Result<Value> {
     let exists = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM stock_receipts WHERE run=?1 AND receipt=?2),
          EXISTS(SELECT 1 FROM stock_receipts WHERE run=?1 AND lot=?3)
             OR EXISTS(SELECT 1 FROM stock_lot_splits WHERE run=?1 AND child=?3)",
-        params![run, receipt, lot],
+        params![run, output.receipt, output.lot],
         |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
     )?;
     if exists.0 {
-        return fail("RECEIPT_ALREADY_EXISTS");
+        return Ok(json!({"ok":false,"code":"RECEIPT_ALREADY_EXISTS"}));
     }
     if exists.1 {
-        return fail("LOT_ALREADY_ASSIGNED");
+        return Ok(json!({"ok":false,"code":"LOT_ALREADY_ASSIGNED"}));
     }
     tx.execute(
         "INSERT INTO stock_receipts (run,receipt,item,revision,unit,quantity,requires_inspection,lot,location,posted_cursor)
          VALUES (?1,?2,?3,?4,'each',?5,0,?6,?7,?8)",
-        params![run,receipt,item["item_id"].as_str(),item["revision"].as_i64(),
-            quantity as i64 * QUANTITY_SCALE,lot,location,cursor],
+        params![run,output.receipt,output.item,output.revision,
+            output.serials.len() as i64 * QUANTITY_SCALE,output.lot,output.location,output.cursor],
     )?;
     tx.execute(
         "INSERT INTO stock_work_order_output (run,receipt,work_order,serial_numbers)
          VALUES (?1,?2,?3,?4)",
-        params![run, receipt, order, serde_json::to_string(&serials)?],
+        params![
+            run,
+            output.receipt,
+            output.order,
+            serde_json::to_string(output.serials)?
+        ],
     )?;
-    Ok(json!({"ok":true,"receipt":crate::inventory::read(tx,run,receipt)?}))
+    Ok(json!({"ok":true,"receipt":crate::inventory::read(tx,run,output.receipt)?}))
 }
 
 pub(crate) struct OutputReceipt {
