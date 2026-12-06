@@ -264,6 +264,18 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         "duplicate capabilities"
     );
     if let Some(setup) = &definition.manufacturing {
+        if let Some(duration) = setup.machining_duration_minutes {
+            anyhow::ensure!(
+                (1..=mom_des::MAX_STEP_MINUTES).contains(&duration)
+                    && setup.auto_start_arrivals
+                    && !setup.machining_inspections
+                    && definition
+                        .event_rules
+                        .iter()
+                        .all(|rule| rule.event != simulation::MACHINING_COMPLETED_EVENT),
+                "automatic machining completion requires a positive duration, standard inspection flow and an unreserved event rule"
+            );
+        }
         if setup.auto_start_arrivals {
             anyhow::ensure!(
                 definition.order_arrival_template.is_some()
@@ -1530,6 +1542,7 @@ impl Scenarios {
                     event_budget: mom_des::MAX_STEP_EVENTS,
                     minutes: Some(1),
                     advance_idle: true,
+                    machining_completions: Vec::new(),
                 }
             } else if name == "advance_run" {
                 Command::Advance {
@@ -1537,6 +1550,7 @@ impl Scenarios {
                         as usize,
                     minutes: args.get("max_minutes").and_then(Value::as_u64),
                     advance_idle: snapshot.is_some(),
+                    machining_completions: Vec::new(),
                 }
             } else {
                 Command::Intervene {
@@ -1577,11 +1591,6 @@ impl Scenarios {
                     &state.timeline.events[committed_events..],
                 )?;
             }
-            tx.execute(
-                "INSERT INTO des_runs (run,state) VALUES (?1,?2)
-                ON CONFLICT(run) DO UPDATE SET state=excluded.state",
-                params![run, serde_json::to_string(&state)?],
-            )?;
             if let Some(setup) = &definition.manufacturing {
                 crate::mes::project_receipts(
                     &tx,
@@ -1600,26 +1609,46 @@ impl Scenarios {
                 if setup.auto_start_arrivals
                     && let Some(minute) = target_minute
                 {
+                    let dispatch_rejection = |args: &Map<String, Value>| {
+                        definition.dispatch_rejection(
+                            snapshot.as_ref(),
+                            Action::DispatchOperation,
+                            args,
+                            minute as u64,
+                        )
+                    };
+                    if setup.machining_duration_minutes.is_some() {
+                        let completions = crate::mes::project_machining_completions(
+                            &tx,
+                            run,
+                            setup,
+                            &definition.work_orders,
+                            minute,
+                            state.timeline.events.len() + 1,
+                            &dispatch_rejection,
+                        )?;
+                        if let Err(code) = state.record_machining_completions(completions) {
+                            return Ok(Err(reject(code, "target_minute")));
+                        }
+                    }
                     crate::mes::project_arrival_starts(
                         &tx,
                         run,
                         setup,
                         &definition.work_orders,
                         minute,
-                        |args| {
-                            definition.dispatch_rejection(
-                                snapshot.as_ref(),
-                                Action::DispatchOperation,
-                                args,
-                                minute as u64,
-                            )
-                        },
+                        dispatch_rejection,
                     )?;
                 }
             }
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
             }
+            tx.execute(
+                "INSERT INTO des_runs (run,state) VALUES (?1,?2)
+                ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+                params![run, serde_json::to_string(&state)?],
+            )?;
             let response = if let Some(target) = target_minute {
                 let business_cursor: i64 = tx.query_row(
                     "SELECT cursor FROM scenario_runs WHERE id=?1",

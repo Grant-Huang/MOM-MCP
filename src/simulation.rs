@@ -68,6 +68,16 @@ fn resolve_model(
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+pub struct MachiningCompletion {
+    pub work_order: String,
+    pub work_center: String,
+    pub device: String,
+    pub quantity: usize,
+}
+
+pub(crate) const MACHINING_COMPLETED_EVENT: &str = "machining_operations_completed";
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
     Advance {
@@ -75,6 +85,8 @@ pub enum Command {
         minutes: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         advance_idle: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        machining_completions: Vec<MachiningCompletion>,
     },
     Intervene {
         action: String,
@@ -121,12 +133,13 @@ impl Simulation {
                 event_budget,
                 minutes,
                 advance_idle,
+                machining_completions,
             } => {
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
                 let stop = self
                     .timeline
                     .advance(*event_budget, *minutes, rules, model)?;
-                if *advance_idle
+                let status = if *advance_idle
                     && stop == "queue_empty"
                     && let Some(horizon) = horizon
                     && self.timeline.clock < horizon
@@ -135,7 +148,14 @@ impl Simulation {
                     "time_budget"
                 } else {
                     stop
+                };
+                if !machining_completions.is_empty() {
+                    self.timeline.record_observation(
+                        MACHINING_COMPLETED_EVENT,
+                        json!({"completions":machining_completions}),
+                    )?;
                 }
+                status
             }
             Command::Intervene { action } => {
                 self.timeline.apply(
@@ -148,6 +168,28 @@ impl Simulation {
         };
         self.commands.push(command);
         Ok(status)
+    }
+
+    pub fn record_machining_completions(
+        &mut self,
+        completions: Vec<MachiningCompletion>,
+    ) -> Result<(), &'static str> {
+        if completions.is_empty() {
+            return Ok(());
+        }
+        let Some(Command::Advance {
+            machining_completions,
+            ..
+        }) = self.commands.last_mut()
+        else {
+            return Err("ADVANCE_REQUIRED");
+        };
+        self.timeline.record_observation(
+            MACHINING_COMPLETED_EVENT,
+            json!({"completions":completions}),
+        )?;
+        *machining_completions = completions;
+        Ok(())
     }
 
     pub fn verify_replay(

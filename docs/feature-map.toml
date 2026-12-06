@@ -1913,3 +1913,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_15_arrivals_start_within_the_minute_without_double_issuing_stock" }
+
+[[case]]
+id = "P25-16"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_16_machining_completion_replays_with_one_report_and_releases_the_device" }

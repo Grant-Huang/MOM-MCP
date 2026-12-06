@@ -14617,3 +14617,194 @@ async fn p25_15_arrivals_start_within_the_minute_without_double_issuing_stock() 
         "MATERIAL_SHORTAGE"
     );
 }
+
+#[tokio::test]
+async fn p25_16_machining_completion_replays_with_one_report_and_releases_the_device() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("auto-report.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("wa-auto-report");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],"work_centers":[{"id":"MACH-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"}]
+    });
+    definition["order_arrival_template"] = json!("WO-1");
+    definition["manufacturing"]["auto_start_arrivals"] = json!(true);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(2);
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"] = json!([{"event":"work_order_arrival",
+        "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}]);
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let mut concurrent = definition.clone();
+    concurrent["scenario_id"] = json!("wa-auto-report-batch");
+    concurrent["manufacturing"]["machining_duration_minutes"] = json!(3);
+    concurrent["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"MILL-2","work_center":"MACH-01"}));
+    assert!(register_definition(&db, concurrent).status.success());
+    definition["version"] = json!(2);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(0);
+    assert!(!register_definition(&db, definition).status.success());
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let run = open(&host, "wa-auto-report").await;
+    let advance = |minute| json!({"run_id":run,"target_minute":minute});
+    let first = json!({"work_order":"ARRIVAL-1"});
+    let second = json!({"work_order":"ARRIVAL-2"});
+    let write = async |tool, arguments| {
+        call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":tool,
+            "authorization_ref":tool,"arguments":arguments}),
+        )
+        .await
+    };
+    for minute in 1..=3 {
+        let receipt = call(&host, "advance_to", advance(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let partial = write(
+        "post_operation_report",
+        json!({"work_order":"ARRIVAL-1","operation":"machining",
+        "quantity":4,"expected_cursor":5,"idempotency_key":"manual-partial"}),
+    )
+    .await;
+    assert_eq!(partial["cursor"], 6, "{partial}");
+    let paused = write(
+        "pause_operation",
+        json!({"work_order":"ARRIVAL-1","operation":"machining",
+        "reason":"Wait for operator","expected_cursor":6,"idempotency_key":"pause"}),
+    )
+    .await;
+    assert_eq!(paused["cursor"], 7, "{paused}");
+    let blocked = call(&host, "advance_to", advance(4)).await;
+    assert_eq!(blocked["business_cursor"], 8, "{blocked}");
+    assert_eq!(blocked["event_cursor"], 2, "{blocked}");
+    assert_eq!(
+        business(&reader, &run, "get_work_order", first.clone()).await["status"],
+        "paused"
+    );
+    assert_eq!(
+        business(&reader, &run, "get_work_order", second.clone()).await["status"],
+        "planned"
+    );
+    let resumed = write(
+        "resume_operation",
+        json!({"work_order":"ARRIVAL-1","operation":"machining",
+        "expected_cursor":8,"idempotency_key":"resume"}),
+    )
+    .await;
+    assert_eq!(resumed["cursor"], 9, "{resumed}");
+
+    host.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (completed, retry) = tokio::join!(
+        call(&reopened, "advance_to", advance(5)),
+        call(&peer, "advance_to", advance(5))
+    );
+    assert_eq!(completed, retry);
+    assert_eq!(completed["business_cursor"], 15, "{completed}");
+    assert_eq!(completed["event_cursor"], 3, "{completed}");
+    let events = call(&reader, "read_events", json!({"run_id":run,"after":2})).await;
+    assert_eq!(
+        events["events"][0]["kind"], "machining_operations_completed",
+        "{events}"
+    );
+    assert_eq!(events["events"][0]["minute"], 5, "{events}");
+    assert_eq!(
+        events["events"][0]["payload"]["completions"],
+        json!([
+            {"work_order":"ARRIVAL-1","work_center":"MACH-01","device":"MILL-1","quantity":6}
+        ])
+    );
+    let state = business(&reader, &run, "mes_status", first.clone()).await;
+    assert_eq!(state["state"]["step"], 1, "{state}");
+    assert_eq!(state["on_hand"], 10, "{state}");
+    let starts = business(&reader, &run, "mes_status", second).await;
+    assert_eq!(starts["state"]["phase"], "running", "{starts}");
+    assert_eq!(
+        starts["state"]["assigned_devices"]["0"], "MILL-1",
+        "{starts}"
+    );
+    let reports = business(
+        &reader,
+        &run,
+        "list_operation_reports",
+        json!({"work_order":"ARRIVAL-1","operation":"machining"}),
+    )
+    .await;
+    let rows = reports["reports"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reports}"));
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["quantity"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [4, 6]
+    );
+    let ledger = state["ledger"].as_array().unwrap();
+    assert!(
+        ledger.iter().any(|entry| {
+            entry["kind"] == "consumption"
+                && entry["report_id"] == rows[1]["id"]
+                && entry["delta"] == -6
+                && entry["event_cursor"] == 3
+        }),
+        "{state}"
+    );
+    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(replay["replay_verified"], true, "{replay}");
+
+    let batch = open(&reopened, "wa-auto-report-batch").await;
+    let advance_batch = async |minute| {
+        call(
+            &reopened,
+            "advance_to",
+            json!({"run_id":batch,"target_minute":minute}),
+        )
+        .await
+    };
+    for minute in 1..=3 {
+        assert_eq!(advance_batch(minute).await["committed_minute"], minute);
+    }
+    let paused = call(&reopened, "call_tool", json!({"run_id":batch,"name":"pause_operation",
+        "authorization_ref":"pause-batch","arguments":{"work_order":"ARRIVAL-1","operation":"machining",
+        "reason":"Align completion times","expected_cursor":5,"idempotency_key":"pause-batch"}})).await;
+    assert_eq!(paused["cursor"], 6, "{paused}");
+    for minute in 4..=5 {
+        assert_eq!(advance_batch(minute).await["committed_minute"], minute);
+    }
+    let resumed = call(&reopened, "call_tool", json!({"run_id":batch,"name":"resume_operation",
+        "authorization_ref":"resume-batch","arguments":{"work_order":"ARRIVAL-1","operation":"machining",
+        "expected_cursor":11,"idempotency_key":"resume-batch"}})).await;
+    assert_eq!(resumed["cursor"], 12, "{resumed}");
+    assert_eq!(advance_batch(6).await["event_cursor"], 3);
+    let grouped = advance_batch(7).await;
+    assert_eq!(grouped["event_cursor"], 4, "{grouped}");
+    assert_eq!(grouped["business_cursor"], 17, "{grouped}");
+    let events = call(&reader, "read_events", json!({"run_id":batch,"after":3})).await;
+    assert_eq!(
+        events["events"][0]["kind"], "machining_operations_completed",
+        "{events}"
+    );
+    assert_eq!(
+        events["events"][0]["payload"]["completions"],
+        json!([
+            {"work_order":"ARRIVAL-1","work_center":"MACH-01","device":"MILL-1","quantity":10},
+            {"work_order":"ARRIVAL-2","work_center":"MACH-01","device":"MILL-2","quantity":10}
+        ])
+    );
+}

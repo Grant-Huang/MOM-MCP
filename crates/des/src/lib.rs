@@ -220,6 +220,20 @@ impl Timeline {
         self.schedule_all(intervention.schedule)
     }
 
+    /// Record a committed observation at the current clock without scheduling model work.
+    pub fn record_observation(&mut self, kind: &str, payload: Value) -> Result<(), &'static str> {
+        if self.events.len() >= MAX_EVENTS {
+            return Err("EVENT_HISTORY_LIMIT");
+        }
+        self.events.push(Event {
+            cursor: self.events.len() + 1,
+            minute: self.clock,
+            kind: kind.into(),
+            payload,
+        });
+        Ok(())
+    }
+
     pub fn advance(
         &mut self,
         event_budget: usize,
