@@ -15516,3 +15516,232 @@ async fn p25_22_cnc_fault_and_repair_follow_configured_device() {
     let inspection = call(&control, "inspect_run", json!({"run_id":run})).await;
     assert_eq!(inspection["replay_verified"], true, "{inspection}");
 }
+
+#[tokio::test]
+async fn p25_23_host_resets_preheat_or_base_as_independent_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("reset.sqlite");
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let source = open(&host, "wa-cnc").await;
+    let base_tool = "open_from_base";
+    let args = json!({"run_id":source,"idempotency_key":"reset-base"});
+    assert!(
+        host.list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == base_tool)
+    );
+    assert!(
+        !reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == base_tool)
+    );
+    assert_eq!(
+        call(&reader, base_tool, args.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+
+    for minute in 1..=13 {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":source,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+    }
+    let preheat = call(&host, "get_run", json!({"run_id":source})).await;
+    let saved = call(&host, "save_snapshot", json!({"run_id":source,
+        "expected_committed_minute":preheat["clock"],"expected_event_cursor":preheat["event_cursor"],
+        "expected_business_cursor":preheat["cursor"],"idempotency_key":"save-preheat"})).await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let approval = call(
+        &host,
+        "call_tool",
+        json!({"run_id":source,
+        "name":"set_dispatch_priority","authorization_ref":"approved-priority",
+        "arguments":{"work_order":"WO-1","priority":4,"expected_cursor":preheat["cursor"],
+        "idempotency_key":"source-priority"}}),
+    )
+    .await;
+    assert_eq!(approval["ok"], true, "{approval}");
+
+    let warm = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":saved["snapshot_id"],
+        "idempotency_key":"reset-preheat"}),
+    )
+    .await;
+    let (base, duplicate) = tokio::join!(
+        call(&host, base_tool, args.clone()),
+        call(&peer, base_tool, args.clone())
+    );
+    assert_eq!(base["ok"], true, "{base}");
+    assert_eq!(base, duplicate);
+    assert_ne!(base["run_id"], source);
+    assert_ne!(base["run_id"], warm["run_id"]);
+    assert_eq!(base["source_run_id"], source);
+    for key in ["committed_minute", "event_cursor", "business_cursor"] {
+        assert_eq!(base[key], 0);
+        assert_eq!(warm[key], saved[key]);
+    }
+    for result in [&base, &warm] {
+        assert_eq!(
+            result["scenario_fingerprint"],
+            preheat["scenario_fingerprint"]
+        );
+        assert!(result.get("seed").is_none());
+    }
+    let warm_arrival = business(
+        &reader,
+        &warm["run_id"],
+        "get_work_order",
+        json!({"work_order":"ARRIVAL-1"}),
+    )
+    .await;
+    let base_arrival = business(
+        &reader,
+        &base["run_id"],
+        "get_work_order",
+        json!({"work_order":"ARRIVAL-1"}),
+    )
+    .await;
+    assert_eq!(warm_arrival["ok"], true, "{warm_arrival}");
+    assert_eq!(
+        base_arrival["code"], "WORK_ORDER_NOT_FOUND",
+        "{base_arrival}"
+    );
+    let original = call(&host, "get_run", json!({"run_id":source})).await;
+    assert_eq!(original["clock"], preheat["clock"]);
+    assert_eq!(original["cursor"], approval["cursor"]);
+
+    let wrong_source = call(
+        &host,
+        base_tool,
+        json!({"run_id":base["run_id"],
+        "idempotency_key":"reset-base"}),
+    )
+    .await;
+    assert_eq!(wrong_source["code"], "IDEMPOTENCY_CONFLICT");
+    let changed_seed = call(
+        &host,
+        base_tool,
+        json!({"run_id":source,"seed":7,
+        "idempotency_key":"reset-base"}),
+    )
+    .await;
+    assert_eq!(changed_seed["code"], "IDEMPOTENCY_CONFLICT");
+    let reseeded = call(
+        &host,
+        base_tool,
+        json!({"run_id":source,"seed":7,
+        "idempotency_key":"reset-new-seed"}),
+    )
+    .await;
+    assert_eq!(reseeded["ok"], true, "{reseeded}");
+    assert_eq!(
+        reseeded["scenario_fingerprint"],
+        base["scenario_fingerprint"]
+    );
+
+    peer.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(call(&reopened, base_tool, args).await, base);
+
+    let settings_db = directory.path().join("site-settings.sqlite");
+    let mut editor = Command::new(acceptance_binary());
+    editor
+        .args([
+            "settings-stdio",
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+            "--db",
+        ])
+        .arg(&settings_db);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let mut production = Command::new(acceptance_binary());
+    production
+        .args(["stdio", "--world-execute", "--db"])
+        .arg(&db)
+        .args(["--production-site", "SITE-A", "--production-settings-db"])
+        .arg(&settings_db);
+    let bound =
+        ().serve(rmcp::transport::TokioChildProcess::new(production).unwrap())
+            .await
+            .unwrap();
+    let open_site = json!({"scenario_id":"cnc","version":11});
+    let old = call(&bound, "open_scenario", open_site.clone()).await;
+    assert_eq!(old["settings_version"], 1, "{old}");
+    assert_eq!(
+        call(
+            &bound,
+            base_tool,
+            json!({"run_id":source,
+        "idempotency_key":"unbound-from-site"})
+        )
+        .await["code"],
+        "RUN_NOT_FOUND"
+    );
+    assert_eq!(
+        call(
+            &host,
+            base_tool,
+            json!({"run_id":old["run_id"],
+        "idempotency_key":"site-from-unbound"})
+        )
+        .await["code"],
+        "RUN_NOT_FOUND"
+    );
+
+    let candidate = json!({"draft_id":"NIGHT","base_version":1,"idempotency_key":"draft",
+        "work_centers":[{"work_center":"MACH-01","active":true},{"work_center":"CELL-A","active":true},
+            {"work_center":"CELL-B","active":false}],
+        "shifts":[{"shift_id":"MACH-NIGHT","work_center":"MACH-01","start_local":"22:00","end_local":"06:00"},
+            {"shift_id":"CELL-NIGHT","work_center":"CELL-A","start_local":"22:00","end_local":"06:00"}]});
+    assert_eq!(
+        call(&settings, "create_mes_settings_draft", candidate).await["ok"],
+        true
+    );
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"NIGHT"}),
+    )
+    .await;
+    let activated = call(&settings, "activate_mes_settings_draft", json!({"draft_id":"NIGHT",
+        "idempotency_key":"activate","reason":"Night shift","candidate_fingerprint":preview["candidate_fingerprint"]})).await;
+    assert_eq!(activated["active_version"], 2, "{activated}");
+
+    let site_reset = call(
+        &bound,
+        base_tool,
+        json!({"run_id":old["run_id"],
+        "idempotency_key":"reset-base"}),
+    )
+    .await;
+    assert_eq!(
+        site_reset["scenario_fingerprint"],
+        old["scenario_fingerprint"]
+    );
+    let restored = call(&bound, "get_run", json!({"run_id":site_reset["run_id"]})).await;
+    assert_eq!(restored["settings_version"], 1, "{restored}");
+    let latest = call(&bound, "open_scenario", open_site).await;
+    assert_eq!(latest["settings_version"], 2, "{latest}");
+    assert_ne!(
+        latest["scenario_fingerprint"],
+        restored["scenario_fingerprint"]
+    );
+}

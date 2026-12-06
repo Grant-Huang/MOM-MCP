@@ -196,7 +196,7 @@ impl Gateway {
     pub fn available(&self, access: ScenarioAccess) -> bool {
         if matches!(
             self.name,
-            "advance_to" | "save_snapshot" | "open_from_snapshot"
+            "advance_to" | "save_snapshot" | "open_from_snapshot" | "open_from_base"
         ) {
             return access == ScenarioAccess::Execute;
         }
@@ -1117,7 +1117,7 @@ pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Val
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 15] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1129,6 +1129,7 @@ pub const NAMES: [&str; 14] = [
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
+    "open_from_base",
     "advance_run",
     "intervene_run",
     "inspect_run",
@@ -1240,6 +1241,16 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             object(
                 &["snapshot_id", "idempotency_key"],
                 json!({"snapshot_id":text(),
+                    "idempotency_key":{"type":"string","minLength":1,"maxLength":128}}),
+            ),
+        ),
+        "open_from_base" => (
+            "open_from_base",
+            "Open a new manufacturing run from the original base data",
+            false,
+            object(
+                &["run_id", "idempotency_key"],
+                json!({"run_id":text(),"seed":{"type":"integer","minimum":0},
                     "idempotency_key":{"type":"string","minLength":1,"maxLength":128}}),
             ),
         ),
