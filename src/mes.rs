@@ -643,6 +643,8 @@ pub struct Setup {
     pub initial_stock: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_start_arrivals: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machining_duration_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equipment_events: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -784,6 +786,8 @@ struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     prior_route_versions: Vec<String>,
     orders: BTreeMap<String, Order>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    machining_minutes_remaining: BTreeMap<String, u64>,
     reports: Vec<Report>,
     ledger: Vec<Value>,
     receipt_cursor: Option<usize>,
@@ -806,6 +810,7 @@ impl State {
                 .iter()
                 .map(|id| (id.clone(), Order::default()))
                 .collect(),
+            machining_minutes_remaining: BTreeMap::new(),
             reports: vec![],
             ledger: vec![],
             receipt_cursor: None,
@@ -977,6 +982,9 @@ pub(crate) fn project_arrival_starts(
             }
         }
         if next == cursor + 4 {
+            if let Some(duration) = setup.machining_duration_minutes {
+                state.machining_minutes_remaining.insert(id, duration);
+            }
             for entry in &mut state.ledger[ledger_size..] {
                 entry["minute"] = json!(minute);
                 entry["arrival_cursor"] = json!(arrival);
@@ -992,6 +1000,118 @@ pub(crate) fn project_arrival_starts(
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn project_machining_completions(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    minute: i64,
+    event_cursor: usize,
+    dispatch_rejection: &impl Fn(&Map<String, Value>) -> anyhow::Result<Option<Value>>,
+) -> anyhow::Result<Vec<crate::simulation::MachiningCompletion>> {
+    let mut state = load(tx, run, setup, orders)?;
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_holds WHERE run=?1 AND batch=?2)",
+        params![run, LOT],
+        |row| row.get(0),
+    )?;
+    let initial_cursor: i64 = tx.query_row(
+        "SELECT cursor FROM scenario_runs WHERE id=?1",
+        [run],
+        |row| row.get(0),
+    )?;
+    let mut cursor = initial_cursor;
+    let mut completions = Vec::new();
+    let mut worked = false;
+    let active: Vec<_> = state
+        .machining_minutes_remaining
+        .keys()
+        .filter(|id| {
+            let order = &state.orders[*id];
+            order.phase == Phase::Running && order.step == 0 && order.hold_reason.is_none()
+        })
+        .cloned()
+        .collect();
+    for id in active {
+        let order = &state.orders[&id];
+        let (Some(center), Some(device)) =
+            (operation_center(order, 0), order.assigned_devices.get(&0))
+        else {
+            continue;
+        };
+        let args =
+            json!({"work_order":id,"operation":MATERIAL_INPUT_OPERATION,"work_center":center});
+        if held
+            || center_down(setup, state.equipment_down, Some(center))
+            || crate::quality::blocking(tx, run, &id)?.is_some()
+            || dispatch_rejection(args.as_object().unwrap())?.is_some()
+        {
+            continue;
+        }
+        worked = true;
+        let remaining = state.machining_minutes_remaining[&id];
+        if remaining > 1 {
+            state.machining_minutes_remaining.insert(id, remaining - 1);
+            continue;
+        }
+        let quantity = QUANTITY - reported_quantity(&state.reports, &id, 0);
+        let completion = crate::simulation::MachiningCompletion {
+            work_order: id.clone(),
+            work_center: center.into(),
+            device: device.clone(),
+            quantity,
+        };
+        let ledger_start = state.ledger.len();
+        if quantity != 0 {
+            let args =
+                json!({"work_order":id,"operation":MATERIAL_INPUT_OPERATION,"quantity":quantity});
+            let response = apply(
+                &mut state,
+                held,
+                setup,
+                Action::PostOperationReport,
+                args.as_object().unwrap(),
+                cursor + 1,
+            );
+            anyhow::ensure!(
+                response["ok"] == true,
+                "scheduled machining report rejected: {response}"
+            );
+            cursor += 1;
+        }
+        let args = json!({"work_order":id,"operation":MATERIAL_INPUT_OPERATION});
+        let response = apply(
+            &mut state,
+            held,
+            setup,
+            Action::CompleteOperation,
+            args.as_object().unwrap(),
+            cursor + 1,
+        );
+        anyhow::ensure!(
+            response["ok"] == true,
+            "scheduled machining completion rejected: {response}"
+        );
+        cursor += 1;
+        for entry in &mut state.ledger[ledger_start..] {
+            entry["work_order"] = json!(id);
+            entry["minute"] = json!(minute);
+            entry["event_cursor"] = json!(event_cursor);
+        }
+        completions.push(completion);
+    }
+    if worked {
+        store(tx, run, &state)?;
+    }
+    if cursor != initial_cursor {
+        tx.execute(
+            "UPDATE scenario_runs SET cursor=?2 WHERE id=?1",
+            params![run, cursor],
+        )?;
+    }
+    Ok(completions)
 }
 
 pub fn project_receipts(
@@ -2502,6 +2622,7 @@ fn apply(
             }
             let outstanding = remaining - quantity;
             if outstanding == 0 && action == Action::ReportOperation {
+                state.machining_minutes_remaining.remove(id);
                 order.step += 1;
                 order.phase = Phase::Ready;
             }
@@ -2523,6 +2644,7 @@ fn apply(
             }
             let operation = ROUTE[order.step];
             state.ledger.push(json!({"kind":"operation_complete","work_order":id,"operation":operation,"cursor":revision}));
+            state.machining_minutes_remaining.remove(id);
             order.step += 1;
             order.phase = Phase::Ready;
             return json!({"ok":true,"work_order":id,"operation":operation,"status":"completed"});
