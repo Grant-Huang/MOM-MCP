@@ -68,7 +68,7 @@ fn resolve_model(
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub struct MachiningCompletion {
+pub struct OperationCompletion {
     pub work_order: String,
     pub work_center: String,
     pub device: String,
@@ -76,6 +76,22 @@ pub struct MachiningCompletion {
 }
 
 pub(crate) const MACHINING_COMPLETED_EVENT: &str = "machining_operations_completed";
+pub(crate) const ASSEMBLY_COMPLETED_EVENT: &str = "assembly_operations_completed";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimedOperation {
+    Machining,
+    Assembly,
+}
+
+impl TimedOperation {
+    fn completed_event(self) -> &'static str {
+        match self {
+            Self::Machining => MACHINING_COMPLETED_EVENT,
+            Self::Assembly => ASSEMBLY_COMPLETED_EVENT,
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -86,7 +102,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         advance_idle: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        machining_completions: Vec<MachiningCompletion>,
+        machining_completions: Vec<OperationCompletion>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        assembly_completions: Vec<OperationCompletion>,
     },
     Intervene {
         action: String,
@@ -134,6 +152,7 @@ impl Simulation {
                 minutes,
                 advance_idle,
                 machining_completions,
+                assembly_completions,
             } => {
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
                 let stop = self
@@ -149,11 +168,16 @@ impl Simulation {
                 } else {
                     stop
                 };
-                if !machining_completions.is_empty() {
-                    self.timeline.record_observation(
-                        MACHINING_COMPLETED_EVENT,
-                        json!({"completions":machining_completions}),
-                    )?;
+                for (operation, completions) in [
+                    (TimedOperation::Machining, machining_completions),
+                    (TimedOperation::Assembly, assembly_completions),
+                ] {
+                    if !completions.is_empty() {
+                        self.timeline.record_observation(
+                            operation.completed_event(),
+                            json!({"completions":completions}),
+                        )?;
+                    }
                 }
                 status
             }
@@ -170,25 +194,30 @@ impl Simulation {
         Ok(status)
     }
 
-    pub fn record_machining_completions(
+    pub(crate) fn record_operation_completions(
         &mut self,
-        completions: Vec<MachiningCompletion>,
+        operation: TimedOperation,
+        completions: Vec<OperationCompletion>,
     ) -> Result<(), &'static str> {
         if completions.is_empty() {
             return Ok(());
         }
         let Some(Command::Advance {
             machining_completions,
+            assembly_completions,
             ..
         }) = self.commands.last_mut()
         else {
             return Err("ADVANCE_REQUIRED");
         };
         self.timeline.record_observation(
-            MACHINING_COMPLETED_EVENT,
+            operation.completed_event(),
             json!({"completions":completions}),
         )?;
-        *machining_completions = completions;
+        *match operation {
+            TimedOperation::Machining => machining_completions,
+            TimedOperation::Assembly => assembly_completions,
+        } = completions;
         Ok(())
     }
 
