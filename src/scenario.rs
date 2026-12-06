@@ -264,6 +264,24 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         "duplicate capabilities"
     );
     if let Some(setup) = &definition.manufacturing {
+        if let Some(duration) = setup.assembly_duration_minutes {
+            anyhow::ensure!(
+                (1..=mom_des::MAX_STEP_MINUTES).contains(&duration)
+                    && setup.machining_duration_minutes.is_some()
+                    && !setup.wip_movements
+                    && !setup.operation_genealogy
+                    && setup.work_centers.as_ref().is_some_and(|centers| {
+                        definition.production_flow.as_ref().is_some_and(|topology| {
+                            topology.device_pool().contains_key(&centers[1])
+                        })
+                    })
+                    && definition
+                        .event_rules
+                        .iter()
+                        .all(|rule| rule.event != simulation::ASSEMBLY_COMPLETED_EVENT),
+                "automatic assembly requires automatic machining, a configured assembly device and standard CNC work in process"
+            );
+        }
         if let Some(duration) = setup.machining_duration_minutes {
             anyhow::ensure!(
                 (1..=mom_des::MAX_STEP_MINUTES).contains(&duration)
@@ -1543,6 +1561,7 @@ impl Scenarios {
                     minutes: Some(1),
                     advance_idle: true,
                     machining_completions: Vec::new(),
+                    assembly_completions: Vec::new(),
                 }
             } else if name == "advance_run" {
                 Command::Advance {
@@ -1551,6 +1570,7 @@ impl Scenarios {
                     minutes: args.get("max_minutes").and_then(Value::as_u64),
                     advance_idle: snapshot.is_some(),
                     machining_completions: Vec::new(),
+                    assembly_completions: Vec::new(),
                 }
             } else {
                 Command::Intervene {
@@ -1617,21 +1637,31 @@ impl Scenarios {
                             minute as u64,
                         )
                     };
-                    if setup.machining_duration_minutes.is_some() {
-                        let completions = crate::mes::project_machining_completions(
+                    use simulation::TimedOperation;
+                    for (operation, duration) in [
+                        (TimedOperation::Machining, setup.machining_duration_minutes),
+                        (TimedOperation::Assembly, setup.assembly_duration_minutes),
+                    ] {
+                        if duration.is_none() {
+                            continue;
+                        }
+                        let completions = crate::mes::project_operation_completions(
                             &tx,
                             run,
                             setup,
                             &definition.work_orders,
                             minute,
                             state.timeline.events.len() + 1,
+                            operation,
                             &dispatch_rejection,
                         )?;
-                        if let Err(code) = state.record_machining_completions(completions) {
+                        if let Err(code) =
+                            state.record_operation_completions(operation, completions)
+                        {
                             return Ok(Err(reject(code, "target_minute")));
                         }
                     }
-                    crate::mes::project_arrival_starts(
+                    crate::mes::project_operation_starts(
                         &tx,
                         run,
                         setup,
