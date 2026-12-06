@@ -1090,6 +1090,7 @@ impl Scenarios {
             include_str!("../fixtures/cnc-bom-revisions.json"),
             include_str!("../fixtures/assembly-bom-revisions.json"),
             include_str!("../fixtures/cnc-route-revisions.json"),
+            include_str!("../fixtures/wa-cnc.json"),
             include_str!("../fixtures/assembly-route-revisions.json"),
             include_str!("../fixtures/cnc-order-snapshots.json"),
             include_str!("../fixtures/assembly-order-snapshots.json"),

@@ -15169,3 +15169,111 @@ async fn p25_19_host_minutes_cross_legacy_command_limit_and_replay() {
         10_080
     );
 }
+
+#[tokio::test]
+async fn p25_20_default_wa_workshop_exposes_discoverable_production() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("wa-default.sqlite");
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let scenarios = call(&reader, "list_scenarios", json!({})).await;
+    let scene = scenarios["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scenario| scenario["scenario_id"] == "wa-cnc")
+        .expect("W-A must be available without scenario registration");
+    assert_eq!(scene["version"], 1);
+    assert!(scene.get("production_flow").is_none(), "{scene}");
+    let opened = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-cnc","version":1}),
+    )
+    .await;
+    let run = &opened["run_id"];
+    assert!(run.is_string(), "{opened}");
+    assert!(opened["scenario_fingerprint"].as_str().is_some());
+    let advance = |minute| json!({"run_id":run,"target_minute":minute});
+    for minute in 1..=180 {
+        let receipt = call(&host, "advance_to", advance(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let inspection = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(inspection["replay_verified"], true, "{inspection}");
+    let topology = &inspection["definition"]["production_flow"];
+    assert_eq!(topology["workshops"], json!(["W-A"]));
+    let devices = topology["devices"].as_array().unwrap();
+    for (center, count) in [
+        ("WA-VMC", 10),
+        ("WA-HMC", 6),
+        ("WA-TURN", 6),
+        ("WA-5AX", 2),
+        ("WA-ASM", 1),
+        ("WA-QA", 1),
+    ] {
+        assert_eq!(
+            devices
+                .iter()
+                .filter(|device| device["work_center"] == center)
+                .count(),
+            count,
+            "{center}"
+        );
+    }
+    assert_eq!(devices.len(), 26);
+    let orders = business(&reader, run, "list_work_orders", json!({})).await;
+    let arrivals: Vec<_> = orders["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|order| {
+            order["work_order"]
+                .as_str()
+                .unwrap()
+                .starts_with("ARRIVAL-")
+        })
+        .collect();
+    for status in ["planned", "running", "complete"] {
+        assert!(
+            arrivals.iter().any(|order| order["status"] == status),
+            "{status}: {orders}"
+        );
+    }
+
+    let first = business(
+        &reader,
+        run,
+        "mes_status",
+        json!({"work_order":"ARRIVAL-1"}),
+    )
+    .await;
+    assert_eq!(first["state"]["assigned_devices"]["0"], "VMC-01", "{first}");
+    assert_eq!(
+        first["state"]["assigned_devices"]["1"], "ASM-FIXTURE-01",
+        "{first}"
+    );
+    assert_eq!(
+        first["state"]["assigned_devices"]["2"], "QA-BENCH-01",
+        "{first}"
+    );
+    let lot = business(&reader, run, "get_lot", json!({"lot_id":"FG-ARRIVAL-1"})).await;
+    assert_eq!(lot["lot"]["work_order"], "ARRIVAL-1", "{lot}");
+    assert_eq!(lot["lot"]["serial_numbers"].as_array().unwrap().len(), 10);
+
+    let second = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-cnc","version":1}),
+    )
+    .await;
+    assert_eq!(
+        second["scenario_fingerprint"],
+        opened["scenario_fingerprint"]
+    );
+    assert_eq!(
+        call(&reader, "get_run", json!({"run_id":second["run_id"]})).await["clock"],
+        0
+    );
+}
