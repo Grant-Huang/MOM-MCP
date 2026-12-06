@@ -640,6 +640,8 @@ pub fn spec(action: Action) -> Spec {
 pub struct Setup {
     #[serde(skip)]
     pub(crate) devices_by_center: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip)]
+    pub(crate) equipment_asset: Option<String>,
     pub initial_stock: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_start_arrivals: bool,
@@ -671,6 +673,14 @@ pub struct Setup {
     pub operation_genealogy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_centers: Option<[String; 3]>,
+}
+
+impl Setup {
+    pub(crate) fn equipment_asset(&self) -> &str {
+        self.equipment_asset
+            .as_deref()
+            .unwrap_or(mom_model_cnc::LEGACY_ASSET)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1204,7 +1214,7 @@ pub(crate) fn project_operation_completions(
         };
         let args = json!({"work_order":id,"operation":ROUTE[step],"work_center":center});
         if held
-            || center_down(setup, state.equipment_down, Some(center))
+            || operation_down(setup, state.equipment_down, order, step)
             || crate::quality::blocking(tx, run, &id)?.is_some()
             || dispatch_rejection(args.as_object().unwrap())?.is_some()
         {
@@ -1406,7 +1416,7 @@ pub fn project_equipment(
     let mut updates = 0;
     for event in events
         .iter()
-        .filter(|event| event.cursor > after && event.payload["asset"] == "CNC-1")
+        .filter(|event| event.cursor > after && event.payload["asset"] == setup.equipment_asset())
     {
         match event.kind.as_str() {
             "cnc_equipment_stopped" => state.equipment_down = true,
@@ -1417,7 +1427,7 @@ pub fn project_equipment(
             _ => continue,
         }
         state.equipment_event_cursor = event.cursor;
-        state.ledger.push(json!({"kind":event.kind,"asset":"CNC-1","event_cursor":event.cursor,"minute":event.minute}));
+        state.ledger.push(json!({"kind":event.kind,"asset":setup.equipment_asset(),"event_cursor":event.cursor,"minute":event.minute}));
         updates += 1;
     }
     if updates > 0 {
@@ -1488,10 +1498,27 @@ fn operation_center(order: &Order, step: usize) -> Option<&str> {
 }
 
 fn center_down(setup: &Setup, down: bool, center: Option<&str>) -> bool {
-    down && setup
+    if !down {
+        return false;
+    }
+    if let Some(asset) = &setup.equipment_asset {
+        return center
+            .and_then(|center| setup.devices_by_center.get(center))
+            .is_some_and(|devices| devices.len() == 1 && devices.contains(asset));
+    }
+    setup
         .equipment_center
         .as_deref()
         .is_none_or(|affected| center == Some(affected))
+}
+
+fn operation_down(setup: &Setup, down: bool, order: &Order, step: usize) -> bool {
+    if let (Some(asset), Some(assigned)) =
+        (&setup.equipment_asset, order.assigned_devices.get(&step))
+    {
+        return down && assigned == asset;
+    }
+    center_down(setup, down, operation_center(order, step))
 }
 
 fn occupants<'a>(
@@ -1534,8 +1561,11 @@ fn device_assignment<'a>(
     let Some(devices) = setup.devices_by_center.get(center) else {
         return active.next().map_or(Ok(None), |(id, _)| Err(id));
     };
+    let mut available = devices.iter().filter(|device| {
+        !(state.equipment_down && setup.equipment_asset.as_ref() == Some(*device))
+    });
     let Some((first, _)) = active.peek().copied() else {
-        return Ok(devices.first().map(String::as_str));
+        return Ok(available.next().map(String::as_str));
     };
     let mut occupied = BTreeSet::new();
     for (id, device) in active {
@@ -1545,8 +1575,7 @@ fn device_assignment<'a>(
         };
         occupied.insert(device);
     }
-    devices
-        .iter()
+    available
         .find(|device| !occupied.contains(device.as_str()))
         .map(|device| Some(device.as_str()))
         .ok_or(first)
@@ -1617,9 +1646,7 @@ pub fn operations(
                 };
                 let blocking = if quality_hold {
                     Some("QUALITY_HOLD")
-                } else if center_down(setup, state.equipment_down, operation_center(order, index))
-                    && index < 2
-                {
+                } else if operation_down(setup, state.equipment_down, order, index) && index < 2 {
                     Some("EQUIPMENT_UNAVAILABLE")
                 } else if !setup.issued_report_inputs
                     && index == 0
@@ -1972,11 +1999,7 @@ pub fn invoke(
             return Ok((error("WORK_ORDER_NOT_FOUND"), false));
         };
         let stock = available_stock(&state, setup, id);
-        let equipment_down = center_down(
-            setup,
-            state.equipment_down,
-            operation_center(order, order.step),
-        );
+        let equipment_down = operation_down(setup, state.equipment_down, order, order.step);
         let blocking = if order.hold_reason.is_some() {
             Some("WORK_ORDER_HELD")
         } else if held || order.inspection.as_deref() == Some("fail") {
@@ -2533,11 +2556,7 @@ fn apply(
     {
         return error("OPERATION_OUT_OF_SEQUENCE");
     }
-    let equipment_down = center_down(
-        setup,
-        state.equipment_down,
-        operation_center(order, order.step),
-    );
+    let equipment_down = operation_down(setup, state.equipment_down, order, order.step);
     let recovering = setup.equipment_center.is_some()
         && order.step == 0
         && order.phase == Phase::Paused
