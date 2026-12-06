@@ -2,6 +2,8 @@
 
 项目开发治理、风险分级与围栏试点见 [七层围栏遵从计划](governance/GUARDRAIL_ADOPTION_PLAN.md)。
 
+AgentDeck 制造运营桌面使用的模拟工厂、来源控制、快照与本体分工见 [第 7 线模拟制造交付计划](LINE7_IMPLEMENTATION_PLAN.md)。
+
 基线交付三个行业，扩展后达到五个行业。每个行业要有可重复运行的正常生产链、至少一个会改变 Agent 决策的异常，以及可以调用工具验证的处置结果。实施顺序按依赖与验收门槛组织。特性 ID 见 [需求与特性清单](FEATURES.md)，契约见 [架构设计](DESIGN.md)。
 
 P0 起交付可运行的浏览器验收环境。所有里程碑均需交付当期和既有前端流程，未交付模块按计划接入可测试的 mock adapter。以 [前端验收、Mock 替换与回归计划](TEST_AND_MOCK_PLAN.md) 为共同门槛。
