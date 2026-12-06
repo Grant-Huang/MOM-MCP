@@ -15422,3 +15422,97 @@ async fn p25_21_open_preheat_snapshot_creates_isolated_replayable_runs() {
     let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
     assert_eq!(call(&reopened, new_run, fork_args("fork-a")).await, first);
 }
+
+#[tokio::test]
+async fn p25_22_cnc_fault_and_repair_follow_configured_device() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("wa-device-fault.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-device-fault");
+    definition["model_parameters"] = json!({"asset":"VMC-01","alarm_mean_minutes":45,
+        "stop_on_alarm":true,"repair_mean_minutes":0.001});
+    definition["manufacturing"]["equipment_events"] = json!(true);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("request_maintenance"));
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    definition["version"] = json!(2);
+    definition["model_parameters"]["asset"] = json!("MISSING");
+    assert!(!register_definition(&db, definition).status.success());
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let run = open(&host, "wa-device-fault").await;
+    let advance = async |minute| {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        receipt
+    };
+    for minute in 1..=7 {
+        advance(minute).await;
+    }
+    let first = json!({"work_order":"ARRIVAL-1","operation":"machining"});
+    let second = json!({"work_order":"ARRIVAL-2","operation":"machining"});
+    let stopped = business(&reader, &run, "get_operation", first.clone()).await;
+    assert_eq!(
+        stopped["operation"]["blocking"], "EQUIPMENT_UNAVAILABLE",
+        "{stopped}"
+    );
+    let healthy = business(&reader, &run, "get_operation", second.clone()).await;
+    assert_eq!(healthy["operation"]["status"], "running", "{healthy}");
+    assert!(healthy["operation"]["blocking"].is_null(), "{healthy}");
+    let at_eight = advance(8).await;
+    let completed = business(&reader, &run, "get_operation", second).await;
+    assert_eq!(completed["operation"]["status"], "completed", "{completed}");
+
+    let repair = |asset| {
+        json!({"run_id":run,"name":"request_maintenance",
+        "authorization_ref":"approve-vmc-repair","arguments":{"asset":asset,
+        "expected_cursor":at_eight["business_cursor"],"idempotency_key":"repair"}})
+    };
+    let wrong = call(&host, "call_tool", repair("VMC-02")).await;
+    assert_eq!(wrong["code"], "ASSET_NOT_FOUND", "{wrong}");
+    let accepted = call(&host, "call_tool", repair("VMC-01")).await;
+    assert_eq!(accepted["asset"], "VMC-01", "{accepted}");
+    assert_eq!(accepted["status"], "maintenance_requested", "{accepted}");
+    assert_eq!(call(&host, "call_tool", repair("VMC-01")).await, accepted);
+    advance(9).await;
+    let recovered = business(&reader, &run, "get_operation", first.clone()).await;
+    assert!(recovered["operation"]["blocking"].is_null(), "{recovered}");
+    advance(10).await;
+    let finished = business(&reader, &run, "get_operation", first).await;
+    assert_eq!(finished["operation"]["status"], "completed", "{finished}");
+
+    let events = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+    let events = events["events"].as_array().unwrap();
+    for kind in [
+        "cnc_equipment_stopped",
+        "cnc_repair_started",
+        "cnc_repair_completed",
+    ] {
+        let matching: Vec<_> = events
+            .iter()
+            .filter(|event| event["kind"] == kind)
+            .collect();
+        assert_eq!(matching.len(), 1, "{kind}: {events:?}");
+        assert_eq!(matching[0]["payload"]["asset"], "VMC-01");
+    }
+    let inspection = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(inspection["replay_verified"], true, "{inspection}");
+}

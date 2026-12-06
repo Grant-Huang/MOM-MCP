@@ -199,6 +199,28 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     if let Some(topology) = &definition.production_flow {
         topology.validate()?;
     }
+    if definition.model == mom_model_cnc::ID
+        && let Some(asset) = definition
+            .model_parameters
+            .get("asset")
+            .and_then(Value::as_str)
+    {
+        anyhow::ensure!(
+            definition.manufacturing.as_ref().is_some_and(|setup| {
+                setup.equipment_events
+                    && setup.strict_dispatch
+                    && setup.work_centers.as_ref().is_some_and(|centers| {
+                        definition.production_flow.as_ref().is_some_and(|topology| {
+                            topology.device_pool().iter().any(|(center, devices)| {
+                                crate::mes::eligible_center(setup, &centers[0], center)
+                                    && devices.iter().any(|device| device == asset)
+                            })
+                        })
+                    })
+            }),
+            "CNC asset must identify an eligible machining device in an equipment-enabled topology"
+        );
+    }
     anyhow::ensure!(definition.event_rules.len() <= 64, "too many event_rules");
     for (index, rule) in definition.event_rules.iter().enumerate() {
         anyhow::ensure!(
@@ -1629,6 +1651,13 @@ impl Scenarios {
             (&mut definition.manufacturing, &definition.production_flow)
         {
             setup.devices_by_center = topology.device_pool();
+            if definition.model == mom_model_cnc::ID {
+                setup.equipment_asset = definition
+                    .model_parameters
+                    .get("asset")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
         }
         let mut created = BTreeMap::new();
         if definition.capabilities.contains(&Action::CreateWorkOrder)
@@ -2316,7 +2345,7 @@ impl Scenarios {
             else {
                 return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
             };
-            if parameters["asset"] != "CNC-1" {
+            if parameters["asset"] != setup.equipment_asset() {
                 return Ok(Err(reject("ASSET_NOT_FOUND", "asset")));
             }
             let key = parameters["idempotency_key"].as_str().unwrap();
@@ -2366,7 +2395,7 @@ impl Scenarios {
             }
             tx.execute("INSERT INTO des_runs (run,state) VALUES (?1,?2) ON CONFLICT(run) DO UPDATE SET state=excluded.state",
                 params![run,serde_json::to_string(&state)?])?;
-            let response = json!({"ok":true,"run_id":run,"asset":"CNC-1","status":"maintenance_requested","cursor":cursor+1});
+            let response = json!({"ok":true,"run_id":run,"asset":setup.equipment_asset(),"status":"maintenance_requested","cursor":cursor+1});
             tx.execute(
                 "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
                 [run],

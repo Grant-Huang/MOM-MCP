@@ -4,10 +4,13 @@ use serde_json::{Value, json};
 
 pub const ID: &str = "cnc_wear";
 pub const VERSION: u32 = 1;
+pub const LEGACY_ASSET: &str = "CNC-1";
 
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cnc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset: Option<String>,
     alarm_mean_minutes: f64,
     alarm_enabled: bool,
     stop_on_alarm: bool,
@@ -18,6 +21,7 @@ pub struct Cnc {
 impl Default for Cnc {
     fn default() -> Self {
         Self {
+            asset: None,
             alarm_mean_minutes: 24.0,
             alarm_enabled: true,
             stop_on_alarm: false,
@@ -30,6 +34,15 @@ impl Default for Cnc {
 impl Cnc {
     pub fn load(parameters: Value) -> Result<Self, String> {
         let model: Self = serde_json::from_value(parameters).map_err(|err| err.to_string())?;
+        if model.asset.as_deref().is_some_and(|asset| {
+            asset.is_empty()
+                || asset.len() > 64
+                || !asset
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        }) {
+            return Err("invalid CNC asset identifier".into());
+        }
         for (name, value) in [
             ("alarm_mean_minutes", model.alarm_mean_minutes),
             ("repair_mean_minutes", model.repair_mean_minutes),
@@ -48,6 +61,10 @@ impl Cnc {
             return Err("wear_per_minute must be in (0, 1]".into());
         }
         Ok(model)
+    }
+
+    fn asset(&self) -> &str {
+        self.asset.as_deref().unwrap_or(LEGACY_ASSET)
     }
 
     fn alarm(&self, cycle_start: u64) -> Candidate {
@@ -84,18 +101,17 @@ impl Model for Cnc {
                 let vibration = 1.8 + 2.0 * wear;
                 let excess = (wear - 0.4).max(0.0);
                 let cpk = ((0.025 - 0.012 * excess) / (0.009 * (1.0 + 0.35 * excess))).max(0.0);
-                event.payload =
-                    json!({"asset":"CNC-1","severity":"warning","vibration_mm_s":round(vibration)});
+                event.payload = json!({"asset":self.asset(),"severity":"warning","vibration_mm_s":round(vibration)});
                 let mut events = vec![Candidate::Immediate {
                     kind: "cnc_quality_check".into(),
-                    payload: json!({"asset":"CNC-1","inspection":"required","cpk":round(cpk)}),
+                    payload: json!({"asset":self.asset(),"inspection":"required","cpk":round(cpk)}),
                 }];
                 if self.stop_on_alarm {
                     events.insert(
                         0,
                         Candidate::Immediate {
                             kind: "cnc_equipment_stopped".into(),
-                            payload: json!({"asset":"CNC-1","reason":"VIBRATION_LIMIT"}),
+                            payload: json!({"asset":self.asset(),"reason":"VIBRATION_LIMIT"}),
                         },
                     );
                 }
@@ -111,7 +127,7 @@ impl Model for Cnc {
             schedule: vec![
                 Candidate::Immediate {
                     kind: "cnc_repair_started".into(),
-                    payload: json!({"asset":"CNC-1"}),
+                    payload: json!({"asset":self.asset()}),
                 },
                 Candidate::Delayed {
                     kind: "cnc_repair_completed".into(),
@@ -119,7 +135,7 @@ impl Model for Cnc {
                     delay: Delay::Exponential {
                         mean_minutes: self.repair_mean_minutes,
                     },
-                    payload: json!({"asset":"CNC-1"}),
+                    payload: json!({"asset":self.asset()}),
                 },
             ],
         })
@@ -127,7 +143,7 @@ impl Model for Cnc {
 
     fn diagnosis(&self) -> Value {
         if self.alarm_enabled {
-            json!({"root_cause":"spindle_wear","asset":"CNC-1"})
+            json!({"root_cause":"spindle_wear","asset":self.asset()})
         } else {
             json!({"root_cause":"incoming_material","batch":"LOT-1"})
         }
