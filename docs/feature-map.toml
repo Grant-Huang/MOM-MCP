@@ -1945,3 +1945,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F06", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_19_host_minutes_cross_legacy_command_limit_and_replay" }
+
+[[case]]
+id = "P25-20"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_20_default_wa_workshop_exposes_discoverable_production" }

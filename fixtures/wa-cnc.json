@@ -1,0 +1,223 @@
+{
+  "scenario_id": "wa-cnc",
+  "version": 1,
+  "title": "W-A CNC 离散机台车间",
+  "model": "cnc_wear",
+  "model_parameters": {
+    "alarm_enabled": false
+  },
+  "production_flow": {
+    "workshops": [
+      "W-A"
+    ],
+    "work_centers": [
+      {
+        "id": "WA-VMC",
+        "workshop": "W-A"
+      },
+      {
+        "id": "WA-HMC",
+        "workshop": "W-A"
+      },
+      {
+        "id": "WA-TURN",
+        "workshop": "W-A"
+      },
+      {
+        "id": "WA-5AX",
+        "workshop": "W-A"
+      },
+      {
+        "id": "WA-ASM",
+        "workshop": "W-A"
+      },
+      {
+        "id": "WA-QA",
+        "workshop": "W-A"
+      }
+    ],
+    "devices": [
+      {
+        "id": "VMC-01",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-02",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-03",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-04",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-05",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-06",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-07",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-08",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-09",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "VMC-10",
+        "work_center": "WA-VMC"
+      },
+      {
+        "id": "HMC-01",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "HMC-02",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "HMC-03",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "HMC-04",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "HMC-05",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "HMC-06",
+        "work_center": "WA-HMC"
+      },
+      {
+        "id": "TURN-01",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "TURN-02",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "TURN-03",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "TURN-04",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "TURN-05",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "TURN-06",
+        "work_center": "WA-TURN"
+      },
+      {
+        "id": "5AX-01",
+        "work_center": "WA-5AX"
+      },
+      {
+        "id": "5AX-02",
+        "work_center": "WA-5AX"
+      },
+      {
+        "id": "ASM-FIXTURE-01",
+        "work_center": "WA-ASM"
+      },
+      {
+        "id": "QA-BENCH-01",
+        "work_center": "WA-QA"
+      }
+    ],
+    "links": [
+      {
+        "from": "WA-VMC",
+        "to": "WA-ASM"
+      },
+      {
+        "from": "WA-ASM",
+        "to": "WA-QA"
+      }
+    ]
+  },
+  "work_orders": [
+    "WO-1"
+  ],
+  "order_arrival_template": "WO-1",
+  "materials": {
+    "LOT-1": "WO-1"
+  },
+  "manufacturing": {
+    "initial_stock": 9000,
+    "work_centers": [
+      "WA-VMC",
+      "WA-ASM",
+      "WA-QA"
+    ],
+    "strict_dispatch": true,
+    "auto_start_arrivals": true,
+    "machining_duration_minutes": 135,
+    "assembly_duration_minutes": 9,
+    "automatic_inspection": {
+      "duration_minutes": 6,
+      "reject_every": 20,
+      "item_id": "WA-PART",
+      "revision": 1,
+      "location": "RAW-02"
+    }
+  },
+  "event_rules": [
+    {
+      "event": "work_order_arrival",
+      "delay": {
+        "distribution": "uniform",
+        "min_minutes": 11.1,
+        "max_minutes": 11.2
+      }
+    }
+  ],
+  "capabilities": [
+    "get_work_order",
+    "list_work_orders",
+    "get_material",
+    "hold_material",
+    "mes_status",
+    "trace",
+    "get_release_readiness",
+    "release_work_order",
+    "hold_work_order",
+    "resume_work_order",
+    "complete_work_order",
+    "close_work_order",
+    "list_operations",
+    "get_operation",
+    "list_dispatch_queue",
+    "get_resource_capability",
+    "set_dispatch_priority",
+    "pause_operation",
+    "resume_operation",
+    "list_operation_reports",
+    "get_command_result",
+    "get_lot",
+    "list_lots",
+    "list_inventory_movements",
+    "get_stock_balance",
+    "disposition",
+    "dispatch_operation",
+    "start_operation",
+    "post_operation_report"
+  ]
+}
