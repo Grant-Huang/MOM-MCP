@@ -850,6 +850,12 @@ impl Scenarios {
                  run TEXT PRIMARY KEY REFERENCES scenario_runs(id),
                  fingerprint TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS scenario_base_restores (
+                 scope TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+                 source_run TEXT NOT NULL REFERENCES scenario_runs(id),
+                 seed TEXT NOT NULL, receipt TEXT NOT NULL,
+                 PRIMARY KEY (scope, idempotency_key)
+             );
              CREATE TABLE IF NOT EXISTS scenario_holds (
                  run TEXT NOT NULL, batch TEXT NOT NULL, reason TEXT NOT NULL,
                  PRIMARY KEY (run, batch)
@@ -1351,22 +1357,14 @@ impl Scenarios {
             {
                 return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
             }
-            let id: String = tx.query_row(
-                "INSERT INTO scenario_runs (id,scenario,version,seed)
-                 VALUES (lower(hex(randomblob(16))),?1,?2,?3) RETURNING id",
-                params![scenario, version, seed],
-                |row| row.get(0),
-            )?;
-            if let Some(snapshot) = &snapshot {
-                tx.execute(
-                    "INSERT INTO scenario_run_settings (run,snapshot) VALUES (?1,?2)",
-                    params![id, serde_json::to_string(snapshot)?],
-                )?;
-            }
             let fingerprint = definition.factory_fingerprint(parameters, snapshot.as_ref())?;
-            tx.execute(
-                "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
-                params![id, fingerprint],
+            let id = insert_empty_run(
+                &tx,
+                scenario,
+                version,
+                &seed,
+                snapshot.as_ref(),
+                &fingerprint,
             )?;
             tx.commit()?;
             let mut view = run_view(&id, scenario, version, false, 0, None, snapshot.as_ref());
@@ -1516,6 +1514,60 @@ impl Scenarios {
         {
             return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
         }
+        if name == "open_from_base" {
+            let key = args["idempotency_key"].as_str().unwrap();
+            if key.trim() != key || key.len() > 128 || key.chars().any(char::is_control) {
+                return Ok(Err(Rejection::invalid("idempotency_key")));
+            }
+            let site = self.production.as_ref().map(|source| source.site.id());
+            if snapshot.as_ref().map(RunSettings::site) != site {
+                return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
+            }
+            let scope = site.unwrap_or("");
+            let seed = args
+                .get("seed")
+                .and_then(Value::as_u64)
+                .map_or(seed, |seed| seed.to_string());
+            let previous: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT source_run,seed,receipt FROM scenario_base_restores
+                     WHERE scope=?1 AND idempotency_key=?2",
+                    params![scope, key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((source, original_seed, receipt)) = previous {
+                return Ok(if source == run && original_seed == seed {
+                    Ok(serde_json::from_str(&receipt)?)
+                } else {
+                    Err(reject("IDEMPOTENCY_CONFLICT", "idempotency_key"))
+                });
+            }
+            let Some(fingerprint) =
+                read_factory_fingerprint(&tx, run, &scenario, version, snapshot.as_ref())?
+            else {
+                return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "run_id")));
+            };
+            let new_run = insert_empty_run(
+                &tx,
+                &scenario,
+                version,
+                &seed,
+                snapshot.as_ref(),
+                &fingerprint,
+            )?;
+            let receipt = json!({"ok":true,"run_id":new_run,"source_run_id":run,
+                "committed_minute":0,"event_cursor":0,"business_cursor":0,
+                "scenario_fingerprint":fingerprint});
+            tx.execute(
+                "INSERT INTO scenario_base_restores (scope,idempotency_key,source_run,seed,receipt)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![scope, key, run, seed, receipt.to_string()],
+            )?;
+            tx.commit()?;
+            return Ok(Ok(receipt));
+        }
+
         let serialized: Option<String> = tx
             .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
                 row.get(0)
@@ -3132,6 +3184,33 @@ fn bind_write_authorization(
         params![run, key, reference],
     )?;
     Ok(inserted == 1)
+}
+
+fn insert_empty_run(
+    tx: &Transaction<'_>,
+    scenario: &str,
+    version: i64,
+    seed: &str,
+    snapshot: Option<&RunSettings>,
+    fingerprint: &str,
+) -> anyhow::Result<String> {
+    let run: String = tx.query_row(
+        "INSERT INTO scenario_runs (id,scenario,version,seed)
+         VALUES (lower(hex(randomblob(16))),?1,?2,?3) RETURNING id",
+        params![scenario, version, seed],
+        |row| row.get(0),
+    )?;
+    if let Some(snapshot) = snapshot {
+        tx.execute(
+            "INSERT INTO scenario_run_settings (run,snapshot) VALUES (?1,?2)",
+            params![run, serde_json::to_string(snapshot)?],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
+        params![run, fingerprint],
+    )?;
+    Ok(run)
 }
 
 fn read_factory_fingerprint(
