@@ -647,6 +647,8 @@ pub struct Setup {
     pub machining_duration_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly_duration_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_inspection: Option<AutomaticInspection>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equipment_events: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -669,6 +671,17 @@ pub struct Setup {
     pub operation_genealogy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_centers: Option<[String; 3]>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomaticInspection {
+    pub duration_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_every: Option<u64>,
+    pub item_id: String,
+    pub revision: i64,
+    pub location: String,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -792,6 +805,10 @@ struct State {
     machining_minutes_remaining: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     assembly_minutes_remaining: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    inspection_minutes_remaining: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "priority_is_default")]
+    automatic_inspections: u64,
     reports: Vec<Report>,
     ledger: Vec<Value>,
     receipt_cursor: Option<usize>,
@@ -816,6 +833,8 @@ impl State {
                 .collect(),
             machining_minutes_remaining: BTreeMap::new(),
             assembly_minutes_remaining: BTreeMap::new(),
+            inspection_minutes_remaining: BTreeMap::new(),
+            automatic_inspections: 0,
             reports: vec![],
             ledger: vec![],
             receipt_cursor: None,
@@ -942,72 +961,88 @@ pub(crate) fn project_operation_starts(
         |row| row.get(0),
     )?;
     let mut cursor = initial_cursor;
-    let mut assembly_queue: Vec<_> = state
-        .assembly_minutes_remaining
-        .keys()
-        .filter(|id| {
-            let order = &state.orders[*id];
-            order.phase == Phase::Ready && order.step == 1 && order.hold_reason.is_none()
-        })
-        .filter_map(|id| {
-            Some((
-                std::cmp::Reverse(state.orders[id].priority),
-                arrival_sequence(id)?,
-                id.clone(),
-            ))
-        })
-        .collect();
-    assembly_queue.sort_unstable();
-    for (_, arrival, id) in assembly_queue {
-        let order = &state.orders[&id];
-        let Some(primary) = order
-            .work_centers
-            .as_ref()
-            .map(|centers| centers[1].as_str())
-        else {
-            continue;
+    for step in [1, 2] {
+        let timers = if step == 1 {
+            &state.assembly_minutes_remaining
+        } else {
+            &state.inspection_minutes_remaining
         };
-        if crate::quality::blocking(tx, run, &id)?.is_some() {
-            continue;
-        }
-        let Some(dispatch) =
-            available_dispatch(&state, setup, &id, primary, ROUTE[1], &dispatch_rejection)?
-        else {
-            continue;
-        };
-        let before = order.clone();
-        let ledger_size = state.ledger.len();
-        let assigned = apply(
-            &mut state,
-            held,
-            setup,
-            Action::DispatchOperation,
-            dispatch.as_object().unwrap(),
-            cursor + 1,
-        );
-        let start = json!({"work_order":id,"operation":ROUTE[1]});
-        if assigned["ok"] != true
-            || apply(
+        let mut queue: Vec<_> = timers
+            .keys()
+            .filter(|id| {
+                let order = &state.orders[*id];
+                order.phase == Phase::Ready && order.step == step && order.hold_reason.is_none()
+            })
+            .filter_map(|id| {
+                Some((
+                    std::cmp::Reverse(state.orders[id].priority),
+                    arrival_sequence(id)?,
+                    id.clone(),
+                ))
+            })
+            .collect();
+        queue.sort_unstable();
+        for (_, arrival, id) in queue {
+            let order = &state.orders[&id];
+            let Some(primary) = order
+                .work_centers
+                .as_ref()
+                .map(|centers| centers[step].as_str())
+            else {
+                continue;
+            };
+            if crate::quality::blocking(tx, run, &id)?.is_some() {
+                continue;
+            }
+            let Some(dispatch) = available_dispatch(
+                &state,
+                setup,
+                &id,
+                primary,
+                ROUTE[step],
+                &dispatch_rejection,
+            )?
+            else {
+                continue;
+            };
+            let before = order.clone();
+            let ledger_size = state.ledger.len();
+            let assigned = apply(
                 &mut state,
                 held,
                 setup,
-                Action::StartOperation,
-                start.as_object().unwrap(),
-                cursor + 2,
-            )["ok"]
-                != true
-        {
-            state.orders.insert(id, before);
-            state.ledger.truncate(ledger_size);
-            continue;
+                Action::DispatchOperation,
+                dispatch.as_object().unwrap(),
+                cursor + 1,
+            );
+            let start = json!({"work_order":id,"operation":ROUTE[step]});
+            if assigned["ok"] != true
+                || (step == 1
+                    && apply(
+                        &mut state,
+                        held,
+                        setup,
+                        Action::StartOperation,
+                        start.as_object().unwrap(),
+                        cursor + 2,
+                    )["ok"]
+                        != true)
+            {
+                state.orders.insert(id, before);
+                state.ledger.truncate(ledger_size);
+                continue;
+            }
+            cursor += 1;
+            state.ledger[ledger_size]["minute"] = json!(minute);
+            state.ledger[ledger_size]["arrival_cursor"] = json!(arrival);
+            if step == 1 {
+                cursor += 1;
+                state
+                    .ledger
+                    .push(json!({"kind":"operation_start","work_order":id,
+            "operation":ROUTE[step],"cursor":cursor,"minute":minute,"arrival_cursor":arrival}));
+            }
         }
-        cursor += 2;
-        state.ledger[ledger_size]["minute"] = json!(minute);
-        state.ledger[ledger_size]["arrival_cursor"] = json!(arrival);
-        state
-            .ledger
-            .push(json!({"kind":"operation_start","work_order":id,
-            "operation":ROUTE[1],"cursor":cursor,"minute":minute,"arrival_cursor":arrival}));
     }
     for (_, arrival, id) in candidates {
         if available_stock(&state, setup, &id) < QUANTITY {
@@ -1085,7 +1120,14 @@ pub(crate) fn project_operation_starts(
                     .insert(id.clone(), duration);
             }
             if let Some(duration) = setup.assembly_duration_minutes {
-                state.assembly_minutes_remaining.insert(id, duration);
+                state
+                    .assembly_minutes_remaining
+                    .insert(id.clone(), duration);
+            }
+            if let Some(inspection) = &setup.automatic_inspection {
+                state
+                    .inspection_minutes_remaining
+                    .insert(id, inspection.duration_minutes);
             }
             for entry in &mut state.ledger[ledger_size..] {
                 entry["minute"] = json!(minute);
@@ -1118,6 +1160,12 @@ pub(crate) fn project_operation_completions(
     let step = match operation {
         TimedOperation::Machining => 0,
         TimedOperation::Assembly => 1,
+        TimedOperation::Inspection => 2,
+    };
+    let active_phase = if operation == TimedOperation::Inspection {
+        Phase::Dispatched
+    } else {
+        Phase::Running
     };
     let mut state = load(tx, run, setup, orders)?;
     let held: bool = tx.query_row(
@@ -1136,12 +1184,13 @@ pub(crate) fn project_operation_completions(
     let timers = match operation {
         TimedOperation::Machining => &state.machining_minutes_remaining,
         TimedOperation::Assembly => &state.assembly_minutes_remaining,
+        TimedOperation::Inspection => &state.inspection_minutes_remaining,
     };
     let active: Vec<_> = timers
         .keys()
         .filter(|id| {
             let order = &state.orders[*id];
-            order.phase == Phase::Running && order.step == step && order.hold_reason.is_none()
+            order.phase == active_phase && order.step == step && order.hold_reason.is_none()
         })
         .cloned()
         .collect();
@@ -1165,52 +1214,64 @@ pub(crate) fn project_operation_completions(
         let timers = match operation {
             TimedOperation::Machining => &mut state.machining_minutes_remaining,
             TimedOperation::Assembly => &mut state.assembly_minutes_remaining,
+            TimedOperation::Inspection => &mut state.inspection_minutes_remaining,
         };
         let remaining = timers[&id];
         if remaining > 1 {
             timers.insert(id, remaining - 1);
             continue;
         }
-        let quantity = QUANTITY - reported_quantity(&state.reports, &id, step);
-        let completion = crate::simulation::OperationCompletion {
+        let quantity = if operation == TimedOperation::Inspection {
+            reported_quantity(&state.reports, &id, 1)
+        } else {
+            QUANTITY - reported_quantity(&state.reports, &id, step)
+        };
+        let mut completion = crate::simulation::OperationCompletion {
             work_order: id.clone(),
             work_center: center.into(),
             device: device.clone(),
             quantity,
+            result: None,
+            lot_id: None,
         };
         let ledger_start = state.ledger.len();
-        if quantity != 0 {
-            let args = json!({"work_order":id,"operation":ROUTE[step],"quantity":quantity});
+        if operation == TimedOperation::Inspection {
+            cursor =
+                finish_automatic_inspection(tx, run, setup, &mut state, &mut completion, cursor)?;
+        } else {
+            if quantity != 0 {
+                let args = json!({"work_order":id,"operation":ROUTE[step],"quantity":quantity});
+                let response = apply(
+                    &mut state,
+                    held,
+                    setup,
+                    Action::PostOperationReport,
+                    args.as_object().unwrap(),
+                    cursor + 1,
+                );
+                anyhow::ensure!(
+                    response["ok"] == true,
+                    "scheduled {} report rejected: {response}",
+                    ROUTE[step]
+                );
+                cursor += 1;
+            }
+            let args = json!({"work_order":id,"operation":ROUTE[step]});
             let response = apply(
                 &mut state,
                 held,
                 setup,
-                Action::PostOperationReport,
+                Action::CompleteOperation,
                 args.as_object().unwrap(),
                 cursor + 1,
             );
             anyhow::ensure!(
                 response["ok"] == true,
-                "scheduled {} report rejected: {response}",
+                "scheduled {} completion rejected: {response}",
                 ROUTE[step]
             );
             cursor += 1;
         }
-        let args = json!({"work_order":id,"operation":ROUTE[step]});
-        let response = apply(
-            &mut state,
-            held,
-            setup,
-            Action::CompleteOperation,
-            args.as_object().unwrap(),
-            cursor + 1,
-        );
-        anyhow::ensure!(
-            response["ok"] == true,
-            "scheduled {} completion rejected: {response}",
-            ROUTE[step]
-        );
-        cursor += 1;
         for entry in &mut state.ledger[ledger_start..] {
             entry["work_order"] = json!(id);
             entry["minute"] = json!(minute);
@@ -1228,6 +1289,80 @@ pub(crate) fn project_operation_completions(
         )?;
     }
     Ok(completions)
+}
+
+fn finish_automatic_inspection(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    state: &mut State,
+    completion: &mut crate::simulation::OperationCompletion,
+    mut cursor: i64,
+) -> anyhow::Result<i64> {
+    let inspection = setup
+        .automatic_inspection
+        .as_ref()
+        .expect("configured automatic inspection");
+    let id = &completion.work_order;
+    anyhow::ensure!(
+        completion.quantity == QUANTITY,
+        "inspected output is incomplete"
+    );
+    state.automatic_inspections += 1;
+    let rejected = inspection
+        .reject_every
+        .is_some_and(|interval| state.automatic_inspections.is_multiple_of(interval));
+    let result = if rejected { "fail" } else { "pass" };
+    let args = json!({"work_order":id,"result":result});
+    let response = apply(
+        state,
+        false,
+        setup,
+        Action::InspectUnits,
+        args.as_object().unwrap(),
+        cursor + 1,
+    );
+    anyhow::ensure!(
+        response["ok"] == true,
+        "automatic inspection rejected: {response}"
+    );
+    cursor += 1;
+    state.ledger.last_mut().expect("inspection ledger entry")["cursor"] = json!(cursor);
+    completion.result = Some(result.into());
+    if !rejected {
+        let args = json!({"work_order":id});
+        let response = apply(
+            state,
+            false,
+            setup,
+            Action::CompleteWorkOrder,
+            args.as_object().unwrap(),
+            cursor + 1,
+        );
+        anyhow::ensure!(
+            response["ok"] == true,
+            "automatic work-order completion rejected: {response}"
+        );
+        cursor += 1;
+        state
+            .ledger
+            .push(json!({"kind":"work_order_complete","work_order":id,"cursor":cursor}));
+        cursor += 1;
+        let (receipt, lot) = crate::finished_output::post_automatic(
+            tx,
+            run,
+            id,
+            inspection,
+            &state.orders[id].units,
+            cursor,
+        )?;
+        state
+            .ledger
+            .push(json!({"kind":"finished_output_receipt","work_order":id,
+            "receipt_id":receipt,"lot_id":lot,"quantity":QUANTITY,"cursor":cursor}));
+        completion.lot_id = Some(lot);
+    }
+    Ok(cursor)
 }
 
 pub fn project_receipts(
@@ -2187,9 +2322,14 @@ pub fn invoke(
     if response["ok"] != true {
         return Ok((response, false));
     }
-    if action == Action::CloseWorkOrder && setup.finished_output_receipt {
+    if action == Action::CloseWorkOrder {
         let order_id = args["work_order"].as_str().unwrap();
-        if state.orders[order_id].inspection.as_deref() != Some("scrap")
+        let automatic_output = setup.automatic_inspection.is_some()
+            && state.ledger.iter().any(|entry| {
+                entry["kind"] == "finished_output_receipt" && entry["work_order"] == order_id
+            });
+        if (setup.finished_output_receipt || automatic_output)
+            && state.orders[order_id].inspection.as_deref() != Some("scrap")
             && !crate::finished_output::settle(tx, run, order_id)?
         {
             return Ok((error("OUTPUT_RECEIPT_REQUIRED"), false));
@@ -2777,6 +2917,7 @@ fn apply(
             if held {
                 return error("MATERIAL_HELD");
             }
+            state.inspection_minutes_remaining.remove(id);
             order.inspection = Some(args["result"].as_str().unwrap().into());
             order.phase = Phase::Complete;
             state

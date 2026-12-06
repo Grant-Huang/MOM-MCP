@@ -14946,3 +14946,154 @@ async fn p25_17_downstream_assembly_queues_and_reports_without_consuming_raw_sto
     let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
     assert_eq!(replay["replay_verified"], true, "{replay}");
 }
+
+#[tokio::test]
+async fn p25_18_automatic_inspection_receives_only_passed_serials() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("inspection-output.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("wa-inspection-output");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],
+        "work_centers":[{"id":"MACH-01","workshop":"W-A"},{"id":"ASM-01","workshop":"W-A"},
+                        {"id":"QA-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"},{"id":"CELL-1","work_center":"ASM-01"},
+                   {"id":"BENCH-1","work_center":"QA-01"}]
+    });
+    definition["order_arrival_template"] = json!("WO-1");
+    definition["manufacturing"]["auto_start_arrivals"] = json!(true);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(1);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(1);
+    definition["manufacturing"]["automatic_inspection"] = json!({
+        "duration_minutes":3,"reject_every":2,"item_id":"WIDGET","revision":1,"location":"RAW-02"
+    });
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"] = json!([{"event":"work_order_arrival",
+        "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}]);
+    definition["capabilities"].as_array_mut().unwrap().extend([
+        json!("get_lot"),
+        json!("get_stock_balance"),
+        json!("list_inventory_movements"),
+    ]);
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    for (key, value) in [
+        ("duration_minutes", json!(0)),
+        ("reject_every", json!(0)),
+        ("revision", json!(0)),
+        ("location", json!("MISSING")),
+    ] {
+        let mut invalid = definition.clone();
+        invalid["version"] = json!(2);
+        invalid["manufacturing"]["automatic_inspection"][key] = value;
+        assert!(!register_definition(&db, invalid).status.success(), "{key}");
+    }
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let run = open(&host, "wa-inspection-output").await;
+    let advance = |minute| json!({"run_id":run,"target_minute":minute});
+    for minute in 1..=6 {
+        let receipt = call(&host, "advance_to", advance(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let waiting = business(
+        &reader,
+        &run,
+        "get_operation",
+        json!({"work_order":"ARRIVAL-3","operation":"inspection"}),
+    )
+    .await;
+    assert_eq!(
+        waiting["operation"]["blocking"], "RESOURCE_BUSY",
+        "{waiting}"
+    );
+    host.cancel().await.unwrap();
+
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (passed, duplicate) = tokio::join!(
+        call(&reopened, "advance_to", advance(7)),
+        call(&peer, "advance_to", advance(7))
+    );
+    assert_eq!(passed, duplicate);
+    assert_eq!(passed["committed_minute"], 7, "{passed}");
+    let lot = business(&reader, &run, "get_lot", json!({"lot_id":"FG-ARRIVAL-1"})).await;
+    assert_eq!(lot["lot"]["work_order"], "ARRIVAL-1", "{lot}");
+    assert_eq!(lot["lot"]["item_id"], "WIDGET", "{lot}");
+    assert_eq!(lot["lot"]["location"], "RAW-02", "{lot}");
+    assert_eq!(
+        lot["lot"]["serial_numbers"].as_array().unwrap().len(),
+        10,
+        "{lot}"
+    );
+    assert_eq!(lot["lot"]["quantity"], "10", "{lot}");
+    let state = business(
+        &reader,
+        &run,
+        "mes_status",
+        json!({"work_order":"ARRIVAL-1"}),
+    )
+    .await;
+    assert_eq!(state["state"]["inspection"], "pass", "{state}");
+    assert_eq!(state["on_hand"], 0, "{state}");
+    let next = business(
+        &reader,
+        &run,
+        "get_operation",
+        json!({"work_order":"ARRIVAL-3","operation":"inspection"}),
+    )
+    .await;
+    assert_eq!(next["operation"]["status"], "dispatched", "{next}");
+    for minute in 8..=10 {
+        let receipt = call(&reopened, "advance_to", advance(minute)).await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let failed = business(
+        &reader,
+        &run,
+        "mes_status",
+        json!({"work_order":"ARRIVAL-3"}),
+    )
+    .await;
+    assert_eq!(failed["state"]["inspection"], "fail", "{failed}");
+    assert_eq!(failed["blocking"], "QUALITY_HOLD", "{failed}");
+    let moves = business(
+        &reader,
+        &run,
+        "list_inventory_movements",
+        json!({"item_id":"WIDGET","movement_type":"receipt"}),
+    )
+    .await;
+    assert_eq!(moves["movements"].as_array().unwrap().len(), 1, "{moves}");
+    let events = call(&reader, "read_events", json!({"run_id":run})).await;
+    let results: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "inspection_operations_completed")
+        .collect();
+    assert_eq!(results.len(), 2, "{events}");
+    assert_eq!(results[0]["minute"], 7);
+    assert_eq!(
+        results[0]["payload"]["completions"][0]["lot_id"],
+        "FG-ARRIVAL-1"
+    );
+    assert_eq!(results[1]["minute"], 10);
+    assert_eq!(results[1]["payload"]["completions"][0]["result"], "fail");
+    assert!(
+        results[1]["payload"]["completions"][0]
+            .get("lot_id")
+            .is_none()
+    );
+    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(replay["replay_verified"], true, "{replay}");
+}
