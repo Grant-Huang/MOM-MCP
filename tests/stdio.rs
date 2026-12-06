@@ -14314,3 +14314,173 @@ async fn p25_13_cnc_dispatch_uses_device_capacity_and_preserves_material_blockin
         "{state}"
     );
 }
+
+#[tokio::test]
+async fn p25_14_preheat_snapshot_saves_watermarks_and_retries_atomically() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("preheat-snapshots.sqlite");
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (peer, _peer_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (test_control, _test_child) = connect_options(&db, "0", true, true).await;
+    let opened = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":15}),
+    )
+    .await;
+    let run = &opened["run_id"];
+    let advance = |minute| json!({"run_id":run,"target_minute":minute});
+    let first = call(&host, "advance_to", advance(1)).await;
+    assert_eq!(first["committed_minute"], 1, "{first}");
+    let request = |business| {
+        json!({"run_id":run,
+        "expected_committed_minute":first["committed_minute"],
+        "expected_event_cursor":first["event_cursor"],
+        "expected_business_cursor":business,"idempotency_key":"save-preheat"})
+    };
+
+    let has_snapshot_tool = async |client: &RunningService<RoleClient, ()>| {
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "save_snapshot")
+    };
+    assert!(has_snapshot_tool(&host).await);
+    for client in [&reader, &test_control] {
+        assert!(!has_snapshot_tool(client).await);
+        let denied = call(
+            client,
+            "save_snapshot",
+            request(first["business_cursor"].clone()),
+        )
+        .await;
+        assert_eq!(denied["code"], "UNKNOWN_TOOL", "{denied}");
+    }
+    let release = call(
+        &peer,
+        "call_tool",
+        json!({"run_id":run,"name":"release_work_order",
+        "authorization_ref":"approved-release",
+        "arguments":{"work_order":"WO-1","expected_cursor":first["business_cursor"],
+            "idempotency_key":"release"}}),
+    )
+    .await;
+    assert_eq!(release["status"], "released", "{release}");
+    let stale = call(
+        &host,
+        "save_snapshot",
+        request(first["business_cursor"].clone()),
+    )
+    .await;
+    assert_eq!(stale["code"], "SNAPSHOT_WATERMARK_CONFLICT", "{stale}");
+    let count_snapshots = || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM scenario_run_snapshots", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count_snapshots(), 0);
+
+    let save = request(release["cursor"].clone());
+    for field in ["expected_committed_minute", "expected_event_cursor"] {
+        let mut wrong = save.clone();
+        wrong[field] = json!(save[field].as_u64().unwrap() + 1);
+        let rejected = call(&host, "save_snapshot", wrong).await;
+        assert_eq!(
+            rejected["code"], "SNAPSHOT_WATERMARK_CONFLICT",
+            "{rejected}"
+        );
+    }
+    assert_eq!(count_snapshots(), 0);
+    let (snapshot, retry) = tokio::join!(
+        call(&host, "save_snapshot", save.clone()),
+        call(&peer, "save_snapshot", save.clone())
+    );
+    assert_eq!(snapshot, retry);
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    assert!(
+        snapshot["snapshot_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert_eq!(snapshot["run_id"], *run);
+    assert_eq!(snapshot["committed_minute"], first["committed_minute"]);
+    assert_eq!(snapshot["event_cursor"], first["event_cursor"]);
+    assert_eq!(snapshot["business_cursor"], release["cursor"]);
+    assert_eq!(
+        snapshot["scenario_fingerprint"],
+        opened["scenario_fingerprint"]
+    );
+    assert_eq!(snapshot.as_object().unwrap().len(), 7, "{snapshot}");
+    assert_eq!(count_snapshots(), 1);
+    let frozen_payload = || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM scenario_run_snapshots WHERE id=?1",
+                [snapshot["snapshot_id"].as_str().unwrap()],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let frozen = frozen_payload();
+    let payload: Value = serde_json::from_str(&frozen).unwrap();
+    assert_eq!(payload["format_version"], 1);
+    assert_eq!(payload["des"]["timeline"]["clock"], 1);
+    let mes: Value =
+        serde_json::from_str(payload["tables"]["mes_runs"][0]["state"].as_str().unwrap()).unwrap();
+    assert_eq!(mes["orders"]["WO-1"]["phase"], "ready");
+    assert!(!frozen.contains("approved-release"));
+    let store = rusqlite::Connection::open(&db).unwrap();
+    let mut tables = store
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND EXISTS
+             (SELECT 1 FROM pragma_table_info(sqlite_schema.name) WHERE name='run')",
+        )
+        .unwrap();
+    let expected_tables: std::collections::BTreeSet<String> = tables
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "scenario_run_settings"
+                    | "scenario_factory_fingerprints"
+                    | "des_runs"
+                    | "scenario_requests"
+                    | "scenario_write_authorizations"
+                    | "scenario_advance_receipts"
+                    | "scenario_run_snapshots"
+            )
+        })
+        .collect();
+    let captured_tables = payload["tables"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(expected_tables, captured_tables);
+
+    let next = call(&host, "advance_to", advance(2)).await;
+    assert_eq!(next["committed_minute"], 2, "{next}");
+    host.cancel().await.unwrap();
+    peer.cancel().await.unwrap();
+    let (reopened, _child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    assert_eq!(
+        call(&reopened, "save_snapshot", save.clone()).await,
+        snapshot
+    );
+    let mut changed = save;
+    changed["expected_committed_minute"] = json!(2);
+    let conflict = call(&reopened, "save_snapshot", changed).await;
+    assert_eq!(conflict["code"], "IDEMPOTENCY_CONFLICT", "{conflict}");
+    assert_eq!(frozen_payload(), frozen);
+    assert_eq!(count_snapshots(), 1);
+}

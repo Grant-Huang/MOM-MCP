@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     catalog::{self, Action, ScenarioAccess},
     production_settings::{self, RunSettings, Source},
+    run_snapshots::{self, Watermarks},
     simulation::{self, Command, Simulation},
 };
 
@@ -993,6 +994,7 @@ impl Scenarios {
                  PRIMARY KEY (run, minute)
              );"
         )?;
+        tx.execute_batch(run_snapshots::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -1333,6 +1335,54 @@ impl Scenarios {
             .map(serde_json::from_str)
             .transpose()?;
         let clock = stored.as_ref().map_or(0, |state| state.timeline.clock);
+        if name == "save_snapshot" {
+            let key = args["idempotency_key"].as_str().unwrap();
+            if key.trim() != key || key.len() > 128 || key.chars().any(char::is_control) {
+                return Ok(Err(Rejection::invalid("idempotency_key")));
+            }
+            let expected = Watermarks {
+                committed_minute: args["expected_committed_minute"].as_u64().unwrap(),
+                event_cursor: args["expected_event_cursor"].as_u64().unwrap(),
+                business_cursor: args["expected_business_cursor"].as_u64().unwrap(),
+            };
+            if let Some((prior, receipt)) = run_snapshots::previous(&tx, run, key)? {
+                return Ok(if expected == prior {
+                    Ok(receipt)
+                } else {
+                    Err(reject("IDEMPOTENCY_CONFLICT", "idempotency_key"))
+                });
+            }
+            if closed {
+                return Ok(Err(reject("RUN_CLOSED", "run_id")));
+            }
+            let current = Watermarks {
+                committed_minute: clock,
+                event_cursor: stored
+                    .as_ref()
+                    .map_or(0, |state| state.timeline.events.len() as u64),
+                business_cursor: cursor.try_into()?,
+            };
+            if current != expected {
+                return Ok(Err(reject("SNAPSHOT_WATERMARK_CONFLICT", "run_id")));
+            }
+            let Some(fingerprint) =
+                read_factory_fingerprint(&tx, run, &scenario, version, snapshot.as_ref())?
+            else {
+                return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
+            };
+            let source: String = tx.query_row(
+                "SELECT definition FROM scenario_definitions WHERE id=?1 AND version=?2",
+                params![scenario, version],
+                |row| row.get(0),
+            )?;
+            let payload = json!({
+                "definition":serde_json::from_str::<Value>(&source)?,
+                "seed":seed,"settings":snapshot,"des":stored,
+            });
+            let receipt = run_snapshots::save(&tx, run, key, &current, &fingerprint, payload)?;
+            tx.commit()?;
+            return Ok(Ok(receipt));
+        }
         let target_minute = if name == "advance_to" {
             let target = args["target_minute"].as_i64().expect("validated minute");
             let receipt: Option<String> = tx
