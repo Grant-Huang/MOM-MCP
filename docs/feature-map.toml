@@ -1977,3 +1977,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F06", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_23_host_resets_preheat_or_base_as_independent_runs" }
+
+[[case]]
+id = "P25-24"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_24_wb_layout_validates_serial_parallel_and_linked_lines" }
