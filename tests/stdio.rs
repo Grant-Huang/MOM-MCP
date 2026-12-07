@@ -15745,3 +15745,134 @@ async fn p25_23_host_resets_preheat_or_base_as_independent_runs() {
         restored["scenario_fingerprint"]
     );
 }
+
+#[tokio::test]
+async fn p25_24_wb_layout_validates_serial_parallel_and_linked_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("wb-layout.sqlite");
+    let layout: Value =
+        serde_json::from_str(include_str!("../fixtures/wb-cnc-layout.json")).unwrap();
+    let lines = layout["lines"].as_array().unwrap();
+    let centers = layout["work_centers"].as_array().unwrap();
+    let devices = layout["devices"].as_array().unwrap();
+    let buffers = layout["buffers"].as_array().unwrap();
+    let links = layout["links"].as_array().unwrap();
+    let linked = |from: &str, to: &str| {
+        links
+            .iter()
+            .any(|edge| edge["from"] == from && edge["to"] == to)
+    };
+
+    assert_eq!(lines.len(), 12);
+    assert_eq!(centers.len(), 72);
+    for (family, count) in [
+        ("BLOCK", 3),
+        ("HEAD", 3),
+        ("CRANK-ROUGH", 2),
+        ("CRANK-FINISH", 2),
+        ("GEAR", 2),
+    ] {
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line["id"].as_str().unwrap().starts_with(family))
+                .count(),
+            count
+        );
+    }
+    for line in lines {
+        let line = line["id"].as_str().unwrap();
+        for step in 1..=6 {
+            let center = format!("{line}-OP{:02}", step * 10);
+            assert!(
+                centers
+                    .iter()
+                    .any(|row| row["id"] == center && row["line"] == line)
+            );
+            let cell_count = devices
+                .iter()
+                .filter(|device| device["work_center"] == center)
+                .count();
+            assert_eq!(cell_count, if step == 3 { 2 } else { 1 });
+            if step < 6 {
+                let buffer = format!("{center}-BUF");
+                let next = format!("{line}-OP{:02}", (step + 1) * 10);
+                assert!(linked(&center, &buffer) && linked(&buffer, &next));
+            }
+        }
+    }
+    for n in 1..=2 {
+        let buffer = format!("CRANK-TRANSFER-{n:02}");
+        assert!(
+            buffers
+                .iter()
+                .any(|row| row["id"] == buffer && row["capacity"] == 20),
+            "missing inter-line buffer {buffer}"
+        );
+        assert!(linked(&format!("CRANK-ROUGH-{n:02}-OP60"), &buffer));
+        assert!(linked(&buffer, &format!("CRANK-FINISH-{n:02}-OP10")));
+    }
+
+    let definition = json!({"scenario_id":"wb-layout-check","version":1,"title":"CNC line layout",
+        "model":"cnc_wear","model_parameters":{"alarm_enabled":false},
+        "work_orders":["WO-1"],"materials":{},"capabilities":["get_work_order"],
+        "production_flow":layout});
+    let register = |candidate| {
+        let result = register_definition(&db, candidate);
+        (
+            result.status.success(),
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        )
+    };
+    let (ok, error) = register(definition.clone());
+    assert!(ok, "{error}");
+    let mut updated = definition.clone();
+    updated["version"] = json!(2);
+    let buffer = updated["production_flow"]["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    assert_eq!(buffer["id"], "CRANK-TRANSFER-02");
+    buffer["capacity"] = json!(25);
+    let (ok, error) = register(updated);
+    assert!(ok, "{error}");
+
+    let mut invalid = definition;
+    invalid["version"] = json!(3);
+    invalid["production_flow"]["buffers"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let (ok, error) = register(invalid);
+    assert!(!ok && error.contains("CRANK-TRANSFER-02"), "{error}");
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let open = async |version| {
+        let result = call(
+            &host,
+            "open_scenario",
+            json!({"scenario_id":"wb-layout-check","version":version}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    };
+    let run = open(1).await;
+    assert_eq!(
+        open(1).await["scenario_fingerprint"],
+        run["scenario_fingerprint"]
+    );
+    assert_ne!(
+        open(2).await["scenario_fingerprint"],
+        run["scenario_fingerprint"]
+    );
+    let snapshot = call(&control, "inspect_run", json!({"run_id":run["run_id"]})).await;
+    assert_eq!(snapshot["definition"]["production_flow"], layout);
+    let public = call(&reader, "get_run", json!({"run_id":run["run_id"]})).await;
+    assert_eq!(public["ok"], true);
+    assert!(public.get("production_flow").is_none());
+    assert!(public.get("scenario_fingerprint").is_none());
+}
