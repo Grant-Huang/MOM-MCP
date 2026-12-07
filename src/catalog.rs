@@ -196,7 +196,11 @@ impl Gateway {
     pub fn available(&self, access: ScenarioAccess) -> bool {
         if matches!(
             self.name,
-            "advance_to" | "save_snapshot" | "open_from_snapshot" | "open_from_base"
+            "advance_to"
+                | "save_snapshot"
+                | "open_from_snapshot"
+                | "open_from_base"
+                | "read_production_trend"
         ) {
             return access == ScenarioAccess::Execute;
         }
@@ -1117,7 +1121,7 @@ pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Val
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 16] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1126,6 +1130,7 @@ pub const NAMES: [&str; 15] = [
     "describe_tool",
     "call_tool",
     "read_events",
+    "read_production_trend",
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1204,6 +1209,17 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 json!({
                     "run_id":text(),"after":{"type":"integer","maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":100}
                 }),
+            ),
+        ),
+        "read_production_trend" => (
+            "read_production_trend",
+            "Read committed manufacturing trend points by minute",
+            true,
+            object(
+                &["run_id", "after_minute"],
+                json!({"run_id":text(),
+                    "after_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "limit":{"type":"integer","minimum":1,"maximum":1000}}),
             ),
         ),
         "advance_to" => (

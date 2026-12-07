@@ -311,6 +311,48 @@ impl Simulation {
         Ok(())
     }
 
+    pub(crate) fn has_host_minute_history(&self) -> bool {
+        (self.timeline.clock == 0 || self.host_history)
+            && self.commands.iter().all(|command| {
+                matches!(
+                    command,
+                    Command::Advance {
+                        advance_idle: true,
+                        minutes: Some(1),
+                        event_budget: mom_des::MAX_STEP_EVENTS,
+                        ..
+                    } | Command::Intervene { .. }
+                )
+            })
+    }
+
+    pub(crate) fn good_output_points(&self, after: u64, end: u64) -> anyhow::Result<Vec<[u64; 2]>> {
+        let mut receipts = self
+            .timeline
+            .events
+            .iter()
+            .filter(|event| event.kind == INSPECTION_COMPLETED_EVENT)
+            .peekable();
+        let mut count = 0;
+        let mut points = Vec::new();
+        for minute in after + 1..=end {
+            while receipts.peek().is_some_and(|event| event.minute <= minute) {
+                let event = receipts.next().expect("peeked inspection event");
+                let completions: Vec<OperationCompletion> =
+                    serde_json::from_value(event.payload["completions"].clone())?;
+                count += completions
+                    .iter()
+                    .filter(|completion| {
+                        completion.result.as_deref() == Some("pass") && completion.lot_id.is_some()
+                    })
+                    .map(|completion| completion.quantity as u64)
+                    .sum::<u64>();
+            }
+            points.push([minute, count]);
+        }
+        Ok(points)
+    }
+
     pub fn verify_replay(
         &self,
         seed: u64,
