@@ -15096,6 +15096,111 @@ async fn p25_18_automatic_inspection_receives_only_passed_serials() {
     );
     let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
     assert_eq!(replay["replay_verified"], true, "{replay}");
+
+    let trend_tool = "read_production_trend";
+    let window =
+        |run: &Value, after, limit| json!({"run_id":run,"after_minute":after,"limit":limit});
+    assert!(
+        reopened
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == trend_tool)
+    );
+    assert!(
+        !reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == trend_tool)
+    );
+    assert_eq!(
+        call(&reader, trend_tool, window(&run, 0, 8)).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let first = call(&reopened, trend_tool, window(&run, 0, 8)).await;
+    assert_eq!(first["committed_minute"], 10, "{first}");
+    assert_eq!(first["next_after_minute"], 8);
+    assert_eq!(first["has_more"], true);
+    assert_eq!(
+        first["trend"]["series"][0],
+        json!({"key":"good_output_cum","label":"累计合格产出",
+        "unit":"件","points":[[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,10],[8,10]]})
+    );
+    let last = call(&reopened, trend_tool, window(&run, 8, 8)).await;
+    assert_eq!(
+        last["trend"]["series"][0]["points"],
+        json!([[9, 10], [10, 10]])
+    );
+    assert_eq!(last["has_more"], false);
+    assert_eq!(
+        call(&reopened, trend_tool, window(&run, 11, 8)).await["code"],
+        "INVALID_CURSOR"
+    );
+    assert_eq!(call(&reopened, trend_tool, window(&run, 8, 8)).await, last);
+
+    let current = call(&reopened, "get_run", json!({"run_id":run})).await;
+    let saved = call(
+        &reopened,
+        "save_snapshot",
+        json!({"run_id":run,
+        "expected_committed_minute":10,"expected_event_cursor":current["event_cursor"],
+        "expected_business_cursor":current["cursor"],"idempotency_key":"output-preheat"}),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let fork = call(
+        &reopened,
+        "open_from_snapshot",
+        json!({"snapshot_id":saved["snapshot_id"],
+        "idempotency_key":"output-fork"}),
+    )
+    .await;
+    let fork_run = &fork["run_id"];
+    assert_eq!(
+        call(&reopened, trend_tool, window(fork_run, 8, 8)).await["trend"],
+        last["trend"]
+    );
+    let advanced = call(
+        &reopened,
+        "advance_to",
+        json!({"run_id":fork_run,"target_minute":11}),
+    )
+    .await;
+    assert_eq!(advanced["committed_minute"], 11, "{advanced}");
+    assert_eq!(
+        call(&reopened, trend_tool, window(fork_run, 10, 8)).await["trend"]["series"][0]["points"],
+        json!([[11, 10]])
+    );
+    let base = call(
+        &reopened,
+        "open_from_base",
+        json!({"run_id":run,"idempotency_key":"output-reset"}),
+    )
+    .await;
+    assert_eq!(
+        call(&reopened, trend_tool, window(&base["run_id"], 0, 8)).await["trend"]["series"][0]["points"],
+        json!([])
+    );
+    assert_eq!(
+        call(&reopened, "close_run", json!({"run_id":run})).await["ok"],
+        true
+    );
+    assert_eq!(call(&reopened, trend_tool, window(&run, 8, 8)).await, last);
+    let evaluation = open(&control, "wa-inspection-output").await;
+    let advanced = call(
+        &control,
+        "advance_run",
+        json!({"run_id":evaluation,"max_minutes":2}),
+    )
+    .await;
+    assert_eq!(advanced["clock"], 2, "{advanced}");
+    assert_eq!(
+        call(&reopened, trend_tool, window(&evaluation, 0, 8)).await["code"],
+        "TREND_UNAVAILABLE"
+    );
 }
 
 #[tokio::test]

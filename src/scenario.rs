@@ -1477,11 +1477,13 @@ impl Scenarios {
         }
 
         let run = args["run_id"].as_str().unwrap();
-        let tx = conn.transaction_with_behavior(if access == ScenarioAccess::ReadOnly {
-            TransactionBehavior::Deferred
-        } else {
-            TransactionBehavior::Immediate
-        })?;
+        let tx = conn.transaction_with_behavior(
+            if access == ScenarioAccess::ReadOnly || name == "read_production_trend" {
+                TransactionBehavior::Deferred
+            } else {
+                TransactionBehavior::Immediate
+            },
+        )?;
         let record = tx
             .query_row(
                 "SELECT scenario,version,seed,closed,cursor FROM scenario_runs WHERE id=?1",
@@ -1690,7 +1692,7 @@ impl Scenarios {
                 |state| state.page(after, limit, control),
             )));
         }
-        if closed {
+        if closed && name != "read_production_trend" {
             return Ok(Err(reject("RUN_CLOSED", "run_id")));
         }
         let source: String = tx.query_row(
@@ -1699,6 +1701,31 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        if name == "read_production_trend" {
+            if !definition
+                .manufacturing
+                .as_ref()
+                .is_some_and(|setup| setup.automatic_inspection.is_some())
+                || stored
+                    .as_ref()
+                    .is_some_and(|state| !state.has_host_minute_history())
+            {
+                return Ok(Err(reject("TREND_UNAVAILABLE", "run_id")));
+            }
+            let after = args["after_minute"].as_u64().unwrap();
+            if after > clock {
+                return Ok(Err(reject("INVALID_CURSOR", "after_minute")));
+            }
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(1000);
+            let end = clock.min(after + limit);
+            let points = stored
+                .as_ref()
+                .map_or(Ok(Vec::new()), |state| state.good_output_points(after, end))?;
+            return Ok(Ok(json!({"ok":true,"run_id":run,"committed_minute":clock,
+            "next_after_minute":end,"has_more":end < clock,"trend":{"series":[
+                {"key":"good_output_cum","label":"累计合格产出","unit":"件","points":points}
+            ]}})));
+        }
         if let (Some(setup), Some(topology)) =
             (&mut definition.manufacturing, &definition.production_flow)
         {
