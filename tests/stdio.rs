@@ -15981,3 +15981,328 @@ async fn p25_24_wb_layout_validates_serial_parallel_and_linked_lines() {
     assert!(public.get("production_flow").is_none());
     assert!(public.get("scenario_fingerprint").is_none());
 }
+
+#[tokio::test]
+async fn p25_25_read_only_trend_is_scoped_to_the_bound_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("runs.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings_db = settings_path.to_str().unwrap();
+    let mut editor = Command::new(acceptance_binary());
+    editor.args([
+        "settings-stdio",
+        "--site",
+        "SITE-A",
+        "--draft-tools",
+        "--activation-actor",
+        "planner",
+        "--db",
+        settings_db,
+    ]);
+    let settings =
+        ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
+            .await
+            .unwrap();
+    let definition: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let centers: Vec<_> = definition["production_flow"]["work_centers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|center| json!({"work_center":center["id"],"active":true}))
+        .collect();
+    let shifts: Vec<_> = centers
+        .iter()
+        .enumerate()
+        .map(|(index, center)| {
+            json!({"shift_id":format!("SHIFT-{index}"),
+            "work_center":center["work_center"],"start_local":"00:00","end_local":"23:59"})
+        })
+        .collect();
+    let draft = call(
+        &settings,
+        "create_mes_settings_draft",
+        json!({
+            "draft_id":"WA-READ", "base_version":1,"idempotency_key":"wa-read",
+            "work_centers":centers,"shifts":shifts
+        }),
+    )
+    .await;
+    assert_eq!(draft["ok"], true, "{draft}");
+    let preview = call(
+        &settings,
+        "preview_mes_settings_draft",
+        json!({"draft_id":"WA-READ"}),
+    )
+    .await;
+    let activated = call(
+        &settings,
+        "activate_mes_settings_draft",
+        json!({
+            "draft_id":"WA-READ","idempotency_key":"wa-read-activate",
+            "reason":"W-A trend test","candidate_fingerprint":preview["candidate_fingerprint"]
+        }),
+    )
+    .await;
+    assert_eq!(activated["ok"], true, "{activated}");
+
+    let (host, _host_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings_db,
+        ],
+    )
+    .await;
+    let open = json!({"scenario_id":"wa-cnc","version":1});
+    let source = call(&host, "open_scenario", open.clone()).await;
+    assert_eq!(source["ok"], true, "{source}");
+    let run = source["run_id"].as_str().unwrap();
+    let second = call(&host, "open_scenario", open).await;
+    assert_eq!(second["ok"], true, "{second}");
+    let (other_site, _other_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings_db,
+        ],
+    )
+    .await;
+    let foreign = call(
+        &other_site,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":3}),
+    )
+    .await;
+    assert_eq!(foreign["ok"], true, "{foreign}");
+    for minute in 1..=180 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+
+    let tool = "read_production_trend";
+    let args = json!({"run_id":run,"after_minute":175,"limit":2});
+    let (legacy, _legacy_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings_db,
+        ],
+    )
+    .await;
+    assert!(
+        !legacy
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|item| item.name == tool)
+    );
+    assert_eq!(
+        call(&legacy, tool, args.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let legacy_search = call(&legacy, "search_tools", json!({"run_id":run,"query":tool})).await;
+    assert_eq!(legacy_search["tools"], json!([]));
+    let legacy_description =
+        call(&legacy, "describe_tool", json!({"run_id":run,"name":tool})).await;
+    assert_eq!(legacy_description["code"], "UNKNOWN_TOOL");
+    let legacy_missing = business(
+        &legacy,
+        &json!("missing-run"),
+        tool,
+        json!({"after_minute":0}),
+    )
+    .await;
+    assert_eq!(legacy_missing["code"], "RUN_NOT_FOUND");
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings_db,
+            "--world-read-run",
+            run,
+        ],
+    )
+    .await;
+    let listed = reader.list_all_tools().await.unwrap();
+    let direct_spec = listed.iter().find(|item| item.name == tool).unwrap();
+    for field in ["run_id", "after_minute", "limit"] {
+        assert!(direct_spec.input_schema["properties"].get(field).is_some());
+    }
+    assert_eq!(
+        direct_spec.input_schema["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(!listed.iter().any(|item| item.name == "advance_to"));
+    let found = call(
+        &reader,
+        "search_tools",
+        json!({"run_id":run,"query":"产出","effect":"read"}),
+    )
+    .await;
+    assert!(
+        found["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == tool),
+        "{found}"
+    );
+    let described = call(&reader, "describe_tool", json!({"run_id":run,"name":tool})).await;
+    assert_eq!(described["tool"]["effect"], "read", "{described}");
+    assert_eq!(
+        described["tool"]["input"]["required"],
+        json!(["after_minute"])
+    );
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let result = call(&reader, tool, args.clone()).await;
+    assert_eq!(result, call(&host, tool, args).await);
+    assert_eq!(
+        result,
+        json!({"ok":true,"run_id":run,"committed_minute":180,
+        "next_after_minute":177,"has_more":true,"trend":{"series":[{"key":"good_output_cum",
+        "label":"累计合格产出","unit":"件","points":[[176,20],[177,20]]}]}})
+    );
+    assert_eq!(
+        business(
+            &reader,
+            &json!(run),
+            tool,
+            json!({"after_minute":175,"limit":2})
+        )
+        .await,
+        result
+    );
+    for forbidden in [&second["run_id"], &foreign["run_id"], &json!("missing-run")] {
+        let direct = call(&reader, tool, json!({"run_id":forbidden,"after_minute":0})).await;
+        let search = call(
+            &reader,
+            "search_tools",
+            json!({"run_id":forbidden,"query":tool}),
+        )
+        .await;
+        let describe = call(
+            &reader,
+            "describe_tool",
+            json!({"run_id":forbidden,"name":tool}),
+        )
+        .await;
+        let wrapped = business(&reader, forbidden, tool, json!({"after_minute":0})).await;
+        for response in [direct, search, describe, wrapped] {
+            assert_eq!(
+                response,
+                json!({"ok":false,"code":"RUN_NOT_FOUND","field":"run_id"})
+            );
+        }
+    }
+    let override_attempt = business(
+        &reader,
+        &json!(run),
+        tool,
+        json!({"after_minute":0,"run_id":second["run_id"]}),
+    )
+    .await;
+    assert_eq!(override_attempt["code"], "INVALID_ARGUMENT");
+    assert_eq!(
+        call(
+            &reader,
+            "advance_to",
+            json!({"run_id":run,"target_minute":181})
+        )
+        .await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(&reader, "close_run", json!({"run_id":run})).await["code"],
+        "ACCESS_DENIED"
+    );
+    assert_eq!(
+        business(&reader, &json!(run), "release_order", json!({})).await["code"],
+        "ACCESS_DENIED"
+    );
+    assert_eq!(call(&host, "get_run", json!({"run_id":run})).await, before);
+
+    let (unassigned_host, _unassigned_child) =
+        connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let unassigned = call(
+        &unassigned_host,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":3}),
+    )
+    .await;
+    assert_eq!(unassigned["ok"], true, "{unassigned}");
+    // Invalid startup bindings fail before the process advertises any tools.
+    for (site, invalid_run) in [
+        ("SITE-B", run),
+        ("SITE-A", "missing-run"),
+        ("SITE-A", unassigned["run_id"].as_str().unwrap()),
+    ] {
+        let invalid = Command::new(acceptance_binary())
+            .args(["stdio", "--world-read-only", "--db"])
+            .arg(&db)
+            .args([
+                "--production-site",
+                site,
+                "--production-settings-db",
+                settings_db,
+                "--world-read-run",
+                invalid_run,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("Cannot bind read channel"));
+    }
+
+    let closed = call(&host, "close_run", json!({"run_id":run})).await;
+    assert_eq!(closed["ok"], true, "{closed}");
+    assert_eq!(
+        call(&reader, "describe_tool", json!({"run_id":run,"name":tool})).await,
+        described
+    );
+    let found = call(
+        &reader,
+        "search_tools",
+        json!({"run_id":run,"query":"产出"}),
+    )
+    .await;
+    assert_eq!(found["tools"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["tools"][0]["name"], tool);
+    assert_eq!(
+        call(
+            &reader,
+            tool,
+            json!({"run_id":run,"after_minute":175,"limit":2})
+        )
+        .await,
+        result
+    );
+    let legacy_closed = business(&legacy, &json!(run), tool, json!({"after_minute":0})).await;
+    assert_eq!(legacy_closed["code"], "RUN_CLOSED");
+}

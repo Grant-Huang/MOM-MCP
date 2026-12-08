@@ -88,7 +88,8 @@ async fn scenarios(State(bridge): State<Bridge>, Json(request): Json<Call>) -> R
     let access = crate::catalog::ScenarioAccess::Test {
         control: bridge.control_tools,
     };
-    if !crate::catalog::gateway(&request.name).is_some_and(|tool| tool.available(access)) {
+    // The browser test bridge has no host-authorized production read binding.
+    if !crate::catalog::gateway(&request.name).is_some_and(|tool| tool.available(access, false)) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"ok":false,"code":"UNKNOWN_TOOL"})),

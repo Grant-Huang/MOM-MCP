@@ -193,14 +193,15 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn available(&self, access: ScenarioAccess) -> bool {
+    pub fn available(&self, access: ScenarioAccess, bound_read: bool) -> bool {
+        if self.name == PRODUCTION_TREND {
+            return access == ScenarioAccess::Execute
+                || (access == ScenarioAccess::ReadOnly && bound_read);
+        }
+
         if matches!(
             self.name,
-            "advance_to"
-                | "save_snapshot"
-                | "open_from_snapshot"
-                | "open_from_base"
-                | "read_production_trend"
+            "advance_to" | "save_snapshot" | "open_from_snapshot" | "open_from_base"
         ) {
             return access == ScenarioAccess::Execute;
         }
@@ -1097,26 +1098,105 @@ impl Action {
     }
 }
 
-pub fn search(capabilities: impl Iterator<Item = Action>, args: &Map<String, Value>) -> Vec<Value> {
+pub const PRODUCTION_TREND: &str = "read_production_trend";
+const PRODUCTION_TREND_DESCRIPTION: &str = "Read committed manufacturing trend points by minute";
+const PRODUCTION_TREND_KEYWORDS: &[&str] = &["趋势", "产出", "累计合格产出", "production trend"];
+
+fn production_trend_input() -> Value {
+    object(
+        &["after_minute"],
+        json!({
+            "after_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
+            "limit":{"type":"integer","minimum":1,"maximum":1000}
+        }),
+    )
+}
+
+/// The business form uses the enclosing run; the direct gateway adds it to the same inputs.
+pub fn production_trend_spec() -> Spec {
+    let series = object(
+        &["key", "label", "unit", "points"],
+        json!({
+            "key":{"const":"good_output_cum"},
+            "label":{"const":"累计合格产出"},
+            "unit":{"const":"件"},
+            "points":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,
+                "items":{"type":"integer","minimum":0}}}
+        }),
+    );
+    Spec {
+        name: PRODUCTION_TREND,
+        description: PRODUCTION_TREND_DESCRIPTION,
+        domain: "production",
+        effect: "read",
+        input: production_trend_input(),
+        output: json!({"oneOf":[object(
+            &[
+                "ok",
+                "run_id",
+                "committed_minute",
+                "next_after_minute",
+                "has_more",
+                "trend",
+            ],
+            json!({
+                "ok":{"const":true},"run_id":text(),
+                "committed_minute":{"type":"integer","minimum":0},
+                "next_after_minute":{"type":"integer","minimum":0},
+                "has_more":{"type":"boolean"},
+                "trend":object(&["series"],json!({"series":{"type":"array","minItems":1,"maxItems":1,"items":series}}))
+            }),
+        ), object(&["ok","code","field"],json!({"ok":{"const":false},"code":text(),"field":text()}))]}),
+        preconditions: &["connection_bound_to_run"],
+        side_effect: "none",
+        errors: &[
+            "RUN_NOT_FOUND",
+            "INVALID_ARGUMENT",
+            "INVALID_CURSOR",
+            "TREND_UNAVAILABLE",
+        ],
+        visibility: "run",
+    }
+}
+
+pub fn search(
+    capabilities: impl Iterator<Item = Action>,
+    args: &Map<String, Value>,
+    include_trend: bool,
+) -> Vec<Value> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    let mut results: Vec<_> = capabilities.filter_map(|action| {
-        let spec = action.spec();
-        if args.get("domain").is_some_and(|v| v != spec.domain) || args.get("effect").is_some_and(|v| v != spec.effect) {
-            return None;
-        }
-        let score = if query.is_empty() { 0 }
-        else if spec.name == query || action.keywords().contains(&query.as_str()) { 2 }
-        else if spec.name.contains(&query) || spec.description.contains(&query)
-             || action.keywords().iter().any(|keyword| keyword.contains(&query))
-             || spec.input["properties"].as_object().unwrap().keys().any(|field| field.contains(&query)) { 1 }
-        else { return None; };
-        Some((score,spec.name,json!({"name":spec.name,"description":spec.description,"domain":spec.domain,"effect":spec.effect})))
-    }).collect();
+    let mut results: Vec<_> = capabilities
+        .map(|action| (action.spec(), action.keywords()))
+        .chain(include_trend.then(|| (production_trend_spec(), PRODUCTION_TREND_KEYWORDS)))
+        .filter_map(|(spec, keywords)| {
+            if args.get("domain").is_some_and(|value| value != spec.domain)
+                || args.get("effect").is_some_and(|value| value != spec.effect)
+            {
+                return None;
+            }
+            let score = if query.is_empty() {
+                0
+            } else if spec.name == query || keywords.contains(&query.as_str()) {
+                2
+            } else if spec.name.contains(&query)
+                || spec.description.contains(&query)
+                || keywords.iter().any(|keyword| keyword.contains(&query))
+                || spec.input["properties"].as_object().unwrap().keys().any(|field| field.contains(&query))
+            {
+                1
+            } else {
+                return None;
+            };
+            Some((score, spec.name, json!({
+                "name":spec.name,"description":spec.description,"domain":spec.domain,"effect":spec.effect
+            })))
+        })
+        .collect();
     results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     results.into_iter().map(|(_, _, item)| item).collect()
 }
@@ -1130,7 +1210,7 @@ pub const NAMES: [&str; 16] = [
     "describe_tool",
     "call_tool",
     "read_events",
-    "read_production_trend",
+    PRODUCTION_TREND,
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1211,17 +1291,12 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 }),
             ),
         ),
-        "read_production_trend" => (
-            "read_production_trend",
-            "Read committed manufacturing trend points by minute",
-            true,
-            object(
-                &["run_id", "after_minute"],
-                json!({"run_id":text(),
-                    "after_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
-                    "limit":{"type":"integer","minimum":1,"maximum":1000}}),
-            ),
-        ),
+        PRODUCTION_TREND => {
+            let mut input = production_trend_input();
+            input["properties"]["run_id"] = text();
+            input["required"] = json!(["run_id", "after_minute"]);
+            (PRODUCTION_TREND, PRODUCTION_TREND_DESCRIPTION, true, input)
+        }
         "advance_to" => (
             "advance_to",
             "Commit the next virtual minute on the host execution channel",
@@ -1308,12 +1383,12 @@ pub fn gateway(name: &str) -> Option<Gateway> {
     })
 }
 
-pub fn tools(access: ScenarioAccess) -> Vec<Tool> {
+pub fn tools(access: ScenarioAccess, bound_read: bool) -> Vec<Tool> {
     NAMES
         .iter()
         .filter_map(|name| {
             let spec = gateway(name).filter(|spec| {
-                spec.available(access)
+                spec.available(access, bound_read)
                     && (access != ScenarioAccess::ReadOnly || spec.read_only(access))
             })?;
             let mut tool = Tool::new(

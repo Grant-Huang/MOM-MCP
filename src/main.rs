@@ -55,6 +55,9 @@ enum Mode {
         /// Serve observations for a host-managed Mock MES world.
         #[arg(long, conflicts_with_all = ["scenario_tools", "world_execute"])]
         world_read_only: bool,
+        /// Bind this opt-in read channel to one run at the configured production site.
+        #[arg(long, requires_all = ["world_read_only", "production_site"])]
+        world_read_run: Option<String>,
         /// Serve the host's private Mock MES execution channel.
         #[arg(long, conflicts_with = "scenario_tools")]
         world_execute: bool,
@@ -122,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
             response_delay_ms,
             scenario_tools,
             world_read_only,
+            world_read_run,
             world_execute,
             control_tools,
             production,
@@ -141,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
                 access.is_some() || production.is_none(),
                 "production settings require a scenario endpoint"
             );
-            probe::Probe::new(db, response_delay_ms, access, production)?
+            probe::Probe::new(db, response_delay_ms, access, production, world_read_run)?
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()
