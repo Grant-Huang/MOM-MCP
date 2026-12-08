@@ -13514,6 +13514,19 @@ async fn p25_08_factory_fingerprint_uses_frozen_effective_inputs() {
         call(&reopened, "get_run", json!({"run_id":first["run_id"]})).await["scenario_fingerprint"],
         fp
     );
+    // A legacy run without a readable frozen definition still returns its identity.
+    let updated = rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE scenario_definitions SET definition = '{}' WHERE id = ?1 AND version = 1",
+            ["fp-default"],
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
+    let legacy = call(&reopened, "get_run", json!({"run_id":first["run_id"]})).await;
+    assert_eq!(legacy["ok"], true, "{legacy}");
+    assert_eq!(legacy["run_id"], first["run_id"]);
+    assert!(legacy.get("scenario_fingerprint").is_none(), "{legacy}");
 }
 
 #[tokio::test]
