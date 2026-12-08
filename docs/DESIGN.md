@@ -95,6 +95,8 @@ MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用
 
 受信执行入口的 `open_scenario` 和 `get_run` 返回 `scenario_fingerprint`，格式为 `factory-v1:sha256:<小写十六进制>`。摘要覆盖不可变场景内容、模型及其版本、解析默认值后的模型参数和该 run 冻结的 MES 设置。场景标识、场景版本和标题保留在各自元数据内。运行种子、起始时间与运行或快照 ID 不参与计算。对象键按名字排序，数组保留顺序。新 run 在打开事务中保存指纹，旧 run 可按已固定的定义和设置重建指纹，无法重建时省略该字段。正式只读入口省略该字段。见 [指纹与快照会签](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/774)。
 
+宿主在发布只读绑定前，从受信 `open_scenario` 或 `open_from_base` 回执读取指纹。检查已有运行时，调用受信 `get_run(run_id)`。宿主比对已配置的期望指纹，一致才记录「已对齐」并发布绑定。不同则停止发布，诊断中记录脱敏的期望和实际摘要。摘要能证明内容有差异，定位差异需核对配置证据。旧运行没有保存的指纹且无法重建时，受信回包省略字段，宿主记录「指纹缺失」。首个里程碑使用新运行，缺失应作为异常提示，留在发布绑定之前。宿主侧提示与发布行为由 AgentDeck 工单 03 验收。 [会签 #255](https://github.com/Grant-Huang/MOM-MCP/issues/255) · [MOM-MCP 工厂指纹验收](acceptance/P25.md#工厂指纹)
+
 ## 场景输入、模型与随机时间
 
 SW-02 的来源侧候选细设见 [模拟运行指纹、预热快照与重置设计](SIM_RUN_CHECKPOINT_DESIGN.md)。
