@@ -4,11 +4,11 @@
 
 ## 总体架构
 
-AgentNexus/AgentDeck 通过 World Adapter 访问已绑定的世界。Mock MES 是模拟世界的业务后端。外部世界按绑定选择一个 MES 实例，由该来源的适配器执行读取并转换结果。网页型 MES 和接口型 MES 使用同一套上层读取契约。
+AgentDeck 通过 World Adapter 访问已绑定的世界。Mock MES 是模拟世界的业务后端。外部世界按绑定选择一个 MES 实例，由该来源的适配器执行读取并转换结果。网页型 MES 和接口型 MES 使用同一套上层读取契约。
 
 ```mermaid
 flowchart TD
-    A["AgentNexus/AgentDeck"] --> W["World Adapter"]
+    A["AgentDeck"] --> W["World Adapter"]
     W -->|模拟世界| M["Mock MES MCP"]
     M --> T["模拟工单、库存、质量台账"]
     W -->|外部世界| C["MES 适配器"]
@@ -18,7 +18,7 @@ flowchart TD
 
 | 层 | 职责 |
 | --- | --- |
-| AgentNexus/AgentDeck | 登录员工在此发起操作。Agent 在该员工委托范围内调用工具。 |
+| AgentDeck | 登录员工在此发起操作。Agent 在该员工委托范围内调用工具。 |
 | World Adapter | 由宿主验证调用身份，解析世界和对象引用，核对站点范围及操作权限，按世界声明能力并选择后端。对上层提供统一的 Observe 与 Execute 语义。 |
 | Mock MES MCP | 按已绑定的模拟运行提供读取和受信执行。模拟工单、库存、质量台账归该运行所有。推进 DES、快照和重置走受信模拟入口。 |
 | MES 适配器 | 使用指定员工在绑定来源的有效凭据查询，核对返回记录身份，将来源字段、状态和失败转换成统一业务结果。来源系统保留自身数据及权限的权威性。 |

@@ -1,5 +1,7 @@
 # 隔离 Odoo 模拟来源方案（SW-06）
 
+文中的旧仓会签与宿主路径保留为历史设计依据。当前跨仓对接见 [AgentDeck 需求对照](AGENTDECK_M1_REQUESTS.md)。
+
 第 0 线已按 O-01～O-06 有条件会签。第 8 线负责来源适配与灌数，第 7 线维护场景及 DES，第 3 线维护宿主绑定、审批与公开响应。方案可先审查，产品实现和串联验收依赖 S1 链路及 F2 演示与快照证据。真实 Odoo 首站走单独的部署审批。 [派工 #751](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/751) · [方案会签 #798](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/798) · [两仓对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/MOM_MCP_ALIGNMENT.md) · [模拟世界总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md)
 
 ## 版本、隔离和连接

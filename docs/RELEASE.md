@@ -1,5 +1,7 @@
 # 发布与恢复
 
+文中的 `MOM_AGENTNEXUS` 命令使用旧宿主的固定提交作为回归输入。 [跨仓验收依赖清单](acceptance/LEGACY_HOST_GATE.md)
+
 ## P15 五行业发布候选
 
 从 `MOM-MCP` 检出执行以下命令，将参数替换为拟验收的 Git 提交。AgentNexus 系列 检出用于读取仓库中固定的测试版本。脚本从候选提交归档构建发布二进制，并用同一文件运行 Rust 集成、浏览器和 AgentNexus 系列 测试。

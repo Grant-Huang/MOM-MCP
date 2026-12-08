@@ -1,8 +1,10 @@
 # 第 7 线模拟制造交付计划
 
-第 7 线负责 MOM-MCP 的 Mock MES、离散事件模拟内核、场景模型和观测本体。以 AgentDeck 的制造运营桌面为验收现场。第 3 线负责接入宿主，第 0 线会签跨仓契约，第 2 线独立复核可演示标准。第 8 线负责真实 MES 到本体的来源映射。 [总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md) · [场景规格](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_SCENARIOS.md) · [宿主契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/WORLD_ADAPTER.md)
+第 7 线负责 MOM-MCP 的 Mock MES、离散事件模拟内核、场景模型和观测本体。以 AgentDeck 的制造运营桌面为验收现场。第 3 线负责接入宿主，第 0 线会签跨仓契约，第 2 线独立复核可演示标准。第 8 线负责真实 MES 到本体的来源映射。 [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md) · [旧版总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md) · [旧版场景规格](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_SCENARIOS.md) · [旧版宿主契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/WORLD_ADAPTER.md)
 
-## 交付顺序
+## 历史交付顺序
+
+以下线号、旧仓派工、顺序和会签链接用于追溯。当前派工以 [MOM-MCP 需求与议题](AGENTDECK_M1_REQUESTS.md) 为准。
 
 | 派工 | 当前证据 | 下一份可提交的成果 | 开工或验收依赖 |
 | --- | --- | --- | --- |

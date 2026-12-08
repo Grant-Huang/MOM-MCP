@@ -1,6 +1,6 @@
 # MOM-MCP
 
-面向 AgentNexus 系列（含 AgentDeck）的离散制造模拟与外部适配项目。当前覆盖 CNC、SMT、按单装配、钣金和线束。启动与接入见 [五行业发布与恢复](docs/RELEASE.md)，业务能力覆盖与取舍见 [MES 能力边界](docs/MES_SCOPE.md)。
+面向 AgentDeck 的离散制造模拟与外部适配项目。当前覆盖 CNC、SMT、按单装配、钣金和线束。启动与接入见 [五行业发布与恢复](docs/RELEASE.md)，业务能力覆盖与取舍见 [MES 能力边界](docs/MES_SCOPE.md)。
 
 项目按两条主线推进：异构 MES/MOM 通用 Adapter 与语义本体，以及由 DES 驱动的 Mock MOM-MCP。阶段目标、联合设计审查和联调时点见 [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出)。
 
@@ -14,17 +14,23 @@ cargo run --locked -- web --db probe.sqlite3
 
 打开终端输出的本地地址，从介绍页进入接入验收台。点击「加载 MCP 工具」，先调用 `get_probe`，再选择 `set_probe` 填写测试值和幂等键，最后重新查询状态。首次验收可使用新的数据库文件路径，独立于已有的验收记录。
 
-## 在测试环境连接 AgentNexus 系列
+## 对接 AgentDeck
+
+AgentDeck（制造运营桌面）是 MOM-MCP 当前唯一对接宿主。双方只通过需求编号 R1 到 R10 和各自仓库的会签单对接。 [MOM-MCP 需求](docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
+
+## 复跑旧版宿主的接入探针
 
 ```sh
 cargo build --locked
 ```
 
-将 [AgentNexus 系列 示例配置](config/agentnexus.p0.toml) 合入测试实例并替换绝对路径。AgentNexus 系列 会启动 stdio 服务。用 `mom_probe.get_probe` 查看值，再用 `{"value":42,"idempotency_key":"p0-write-1"}` 调用 `mom_probe.set_probe`。重复提交原请求可取得原结果，改用其他参数复用同一键会返回 `IDEMPOTENCY_CONFLICT`。
+将 [旧版宿主的示例配置](config/agentnexus.p0.toml) 合入测试实例并替换绝对路径。旧版宿主会启动 stdio 服务。用 `mom_probe.get_probe` 查看值，再用 `{"value":42,"idempotency_key":"p0-write-1"}` 调用 `mom_probe.set_probe`。重复提交原请求可取得原结果，改用其他参数复用同一键会返回 `IDEMPOTENCY_CONFLICT`。
 
 可预期的业务拒绝位于结构化回包的 `ok` 和 `code` 字段。超时后重建连接，使用同一数据库查询或按原键和参数重试。
 
 ## 验证与签收
+
+下文的 `MOM_AGENTNEXUS` 命令用于旧宿主回归。依赖、替换条件和签收人见 [跨仓验收依赖清单](docs/acceptance/LEGACY_HOST_GATE.md)。
 
 ```sh
 npm ci
@@ -33,7 +39,7 @@ npm run acceptance -- P0
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 ```
 
-本地命令通过 [feature map](docs/feature-map.toml) 选择 Rust stdio 和浏览器测试。严格门槛还会对固定的 AgentNexus 系列 版本运行实际连接、Agent 工具使用和 CNC 复跑验证。验证使用该仓库的临时源码副本。可以设置 `MOM_CHROMIUM` 使用已安装的 Chromium。浏览器报告保存在 `test-results/browser.json`。
+本地命令通过 [feature map](docs/feature-map.toml) 选择 Rust stdio 和浏览器测试。严格门槛还会对固定的旧宿主版本运行实际连接、Agent 工具使用和 CNC 复跑验证。验证使用该仓库的临时源码副本。可以设置 `MOM_CHROMIUM` 使用已安装的 Chromium。浏览器报告保存在 `test-results/browser.json`。
 
 深化场景的候选安装、验收和恢复见 [五行业发布候选](docs/RELEASE.md#p15-五行业发布候选)。
 
