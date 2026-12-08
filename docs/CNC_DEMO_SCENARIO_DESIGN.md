@@ -1,5 +1,7 @@
 # 通用生产流内核与 W-A 离散机台车间设计
 
+文中的旧仓派工与框架链接保留为设计来源。当前派工见 [AgentDeck 需求对照](AGENTDECK_M1_REQUESTS.md)。
+
 本稿服务 AgentDeck 制造运营桌面的首个演示级工厂。依据 [SW-01 派工](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/758) 和 [模拟世界总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md)。车间拓扑、生产规模和设备损坏机制沿用[四个模拟车间的场景规格](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_SCENARIOS.md)。本稿给第 0 线复核内核接口、确定性与预热预算。公开宿主字段由 World Adapter 维护。
 
 ## 1. 工厂与模型版本

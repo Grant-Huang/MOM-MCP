@@ -51,4 +51,4 @@ SW-02 的来源侧细设草案。第一批恢复验证使用 CNC Mock MES。快�
 | 接着跑与重置 | 从同一快照接续至目标分钟，与从头跑至该分钟的规范化状态一致；两档重置分别回到继承水位和零分钟；被重置运行的时间线仍可读；跨 run 使用旧批准或重复执行失败 |
 | 趋势 | 对停机、恢复、入库和超期四个分钟逐项对账，滚动续读无重复；从快照继续到同一分钟可重现同一结果；未提交的分钟无可见趋势 |
 
-实施每个切片时登记 feature map 和可执行用例，Red 后转 Green。来源摘要字段和范围已在 [#774](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/774) 会签，指纹实现与 P25-08 见 [MOM-MCP PR #228](https://github.com/Grant-Huang/MOM-MCP/pull/228)。当前设计提请确认快照保存的水位与受信入口。快照、重置和趋势各自验收，运行与快照的长期兼容由 SW-01 与 SW-02 联合取证。
+实施每个切片时登记 feature map 和可执行用例，Red 后转 Green。来源摘要字段和范围曾在旧仓库的 [历史会签 #774](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/774) 会签，指纹实现与 P25-08 见 [MOM-MCP PR #228](https://github.com/Grant-Huang/MOM-MCP/pull/228)。当前设计提请确认快照保存的水位与受信入口。快照、重置和趋势各自验收，运行与快照的长期兼容由 SW-01 与 SW-02 联合取证。

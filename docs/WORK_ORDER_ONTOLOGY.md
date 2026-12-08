@@ -1,6 +1,6 @@
 # 工单观测本体约定 v0.1
 
-候选版本，待 MOM-MCP 与 AgentNexus 系列 M3 联审。覆盖可追溯的单工单读取，配合 [World Adapter Observe 契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md#41-observe) 使用。
+候选版本，保留旧版宿主 M3 联审草案。当前 AgentDeck 对接见 [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)。覆盖可追溯的单工单读取，配合 [旧版 World Adapter Observe 契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md#41-observe) 使用。
 
 v0.1 是首期工单观测切片。中期按来源证据增补对象、关系、状态解释和能力。每个新增定义记录业务含义、适用范围、来源映射版本、反例以及兼容策略。源证据不足时保留原值和映射诊断。Mock 的跨工艺验证可以提出候选概念，跨系统等价仍需各来源证据。 [扩展与联调节点](IMPLEMENTATION_PLAN.md#双主轴路线与准出)
 

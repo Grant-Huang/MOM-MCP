@@ -2,24 +2,24 @@
 
 ## 目标与边界
 
-AgentNexus 系列 的 Agent 可以在多个虚拟工厂中查找工具、理解工况、执行有限的制造动作并检查结果。ISA-95 Level 3 的生产、库存、质量和维护用于校准场景范围。当前模拟交付通过 mock 业务事件表达 ERP 和设备侧。认证、财务、设备协议、APS 求解及人类操作工作台超出本项目的交付范围。项目介绍页描述能力、场景及调用示例。浏览器验收台属于开发和测试工具，通过业务 MCP 操作隔离的模拟实例。AgentNexus 系列 产品入口由宿主提供。
+AgentDeck 的 Agent 可以在多个虚拟工厂中查找工具、理解工况、执行有限的制造动作并检查结果。ISA-95 Level 3 的生产、库存、质量和维护用于校准场景范围。当前模拟交付通过 mock 业务事件表达 ERP 和设备侧。认证、财务、设备协议、APS 求解及人类操作工作台超出本项目的交付范围。项目介绍页描述能力、场景及调用示例。浏览器验收台属于开发和测试工具，通过业务 MCP 操作隔离的模拟实例。AgentNexus 系列 产品入口由宿主提供。
 
 ### 双主轴与适用范围
 
-1. **模拟制造运营测试。** 未指定外部系统时，AgentNexus 系列 使用 MOM-MCP 提供的 Mock MES。DES 按模型规则生成制造运营事件并持有 run 的权威时钟，Mock MES 将已交付事件投影为业务状态，通过 MCP 提供查询、动作和结果复查。
-2. **异构系统通用连接与本体对齐。** 为 AgentNexus 系列 接入外部 MES、ERP、CRM，定义可复用的能力发现、调用及业务语义映射边界。源系统保留其业务记录的权威性。共享语义应保留来源、业务对象关系和无法等价映射的差异。连接器归属、接口和共享语义契约见 [外部系统只读适配设计](EXTERNAL_ADAPTER_DESIGN.md)，待与 AgentNexus 系列 联审。
+1. **模拟制造运营测试。** 未指定外部系统时，AgentDeck 使用 MOM-MCP 提供的 Mock MES。DES 按模型规则生成制造运营事件并持有 run 的权威时钟，Mock MES 将已交付事件投影为业务状态，通过 MCP 提供查询、动作和结果复查。
+2. **异构系统通用连接与本体对齐。** 为 AgentDeck 接入外部 MES、ERP、CRM，定义可复用的能力发现、调用及业务语义映射边界。源系统保留其业务记录的权威性。共享语义应保留来源、业务对象关系和无法等价映射的差异。连接器归属、接口和共享语义契约见 [外部系统只读适配设计](EXTERNAL_ADAPTER_DESIGN.md)，待与 AgentNexus 系列 联审。
 
 本次范围审查依据项目方明确的双主轴目标。当前 P8/P9 公共 MES 交付继续用模拟事件和回执表达外部系统。双线阶段与联合审查见 [实施计划](IMPLEMENTATION_PLAN.md#双主轴路线与准出)。
 
 ### 模拟主线的交付边界
 
-模拟主线维护公开 MCP 业务契约、场景与 run 隔离、共享时钟、业务状态和证据。模拟的外部回执属于该 run。AgentNexus 系列 负责外部连接选择与异常路由，MOM-MCP 的公开业务工具只处理调用中指定的模拟 run。接入线可以复用业务术语、契约和验收样本。路由、外部认证、来源映射及外部写入由接入线独立签收。
+模拟主线维护公开 MCP 业务契约、场景与 run 隔离、共享时钟、业务状态和证据。模拟的外部回执属于该 run。AgentDeck 负责外部连接选择与异常路由，MOM-MCP 的公开业务工具只处理调用中指定的模拟 run。接入线可以复用业务术语、契约和验收样本。路由、外部认证、来源映射及外部写入由接入线独立签收。
 
 ### 两条主线的接口边界
 
-AgentNexus 系列 负责调用身份、站点与世界绑定、模式选择、公开能力声明和访问控制。既有接口字段 `tenant_id` 在单人部署中取固定值。绑定、能力、Observe／Execute 数据结构和公开错误统一以 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 为准。外部 Adapter 执行已绑定来源的读取和语义投影。连接器处理各来源的传输、凭据和字段差异，业务事实可追溯到源系统。本体定义对象身份、关系、状态、单位和版本。各来源实际支持的查询、动作与核验能力分别声明。首期宿主路径为 Observe，独立 MCP 客户端的首期范围在接口联审时确认。
+AgentDeck 负责调用身份、站点与世界绑定、模式选择、公开能力声明和访问控制。既有接口字段 `tenant_id` 在单人部署中取固定值。绑定、能力、Observe／Execute 数据结构和公开错误统一以 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 为准。外部 Adapter 执行已绑定来源的读取和语义投影。连接器处理各来源的传输、凭据和字段差异，业务事实可追溯到源系统。本体定义对象身份、关系、状态、单位和版本。各来源实际支持的查询、动作与核验能力分别声明。首期宿主路径为 Observe，独立 MCP 客户端的首期范围在接口联审时确认。
 
-Mock MES 是模拟的源系统，其工单、库存、质量和谱系台账归属于指定 run。DES 持有该 run 的权威时间并产生业务事件。AgentNexus 系列 的 MOM 负责案例、方案、审批和动作记录，产品通过 World Adapter 读写 Mock MES。两仓的职责、调用链与准出顺序见 [对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/MOM_MCP_ALIGNMENT.md)。种子、时钟控制、故障注入和评测证据保留在受信控制面。显式配置的外部来源失效时返回可诊断错误，模拟路径保持独立。
+Mock MES 是模拟的源系统，其工单、库存、质量和谱系台账归属于指定 run。DES 持有该 run 的权威时间并产生业务事件。AgentDeck 的 MOM 负责案例、方案、审批和动作记录，产品通过 World Adapter 读写 Mock MES。两仓的职责、调用链与准出顺序见 [对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/MOM_MCP_ALIGNMENT.md)。种子、时钟控制、故障注入和评测证据保留在受信控制面。显式配置的外部来源失效时返回可诊断错误，模拟路径保持独立。
 
 短期验收后评审两线共有的对象引用、来源、版本、能力和错误语义，记录兼容影响及待决差异。中期末段用工单读取作为首个对接切片，先复用已证实一致的语义，再按业务证据扩大范围。
 
@@ -27,19 +27,19 @@ Mock MES 是模拟的源系统，其工单、库存、质量和谱系台账归�
 
 | 缺口 | 待定设计与评审问题 |
 |---|---|
-| 运行模式与路由 | 明确 AgentNexus 系列、MOM-MCP 和连接器的职责、连接选择与生命周期。没有指定外部系统与已指定但不可用是不同状态。后者应显式报告故障，避免悄然把真实业务请求路由到模拟系统。 |
+| 运行模式与路由 | 明确 AgentDeck、MOM-MCP 和连接器的职责、连接选择与生命周期。没有指定外部系统与已指定但不可用是不同状态。后者应显式报告故障，避免悄然把真实业务请求路由到模拟系统。 |
 | 外部连接契约 | 明确能力发现、接口版本、认证与权限、错误映射、分页和事件游标。首期从只读链路验证可复用性。写入启用前另行定义幂等、审计、部分成功及恢复。 |
 | 本体与映射契约 | 明确工单等核心对象的源标识、对象关系、状态、单位、来源和版本。定义缺失、歧义、不支持及语义冲突的结构化反馈和映射演进策略。 |
 | 共享契约与隔离 | 明确两种运行模式可共享的业务意图和响应语义、仅对仿真有效的控制入口，以及连接器诊断与评测数据的可见性。验证接口变更对既有 run、工具和重放的影响。 |
-| 默认模拟路径的验收 | 现有接入、DES 和行业用例分别覆盖关键组件。补一条从未指定外部系统、DES 发出事件，到 AgentNexus 系列 处置并复查的串联证据。 |
+| 默认模拟路径的验收 | 现有接入、DES 和行业用例分别覆盖关键组件。补一条从未指定外部系统、DES 发出事件，到 AgentDeck 处置并复查的串联证据。 |
 
-设计来源包括 Carbon 的搜索与业务命令、qcadoo 的显式状态及记录纠正、OpenMES 的工单快照、WebErpMesv2 的序列号追溯。AgentNexus 系列 的 `an-des` 已有标签随机流、CNC 推演和重放，`an-des-mcp` 已有 stdio 入口。当前 `Pattern::Script` 固定报警时刻，适合旧场景回归。新场景的时间通过规则和随机流生成。现有 DES 基线为 `Grant-Huang/multi-agent-conv-mvp@e0a21d3`。
+设计来源包括 Carbon 的搜索与业务命令、qcadoo 的显式状态及记录纠正、OpenMES 的工单快照、WebErpMesv2 的序列号追溯。旧版宿主的 `an-des` 已有标签随机流、CNC 推演和重放，`an-des-mcp` 已有 stdio 入口。当前 `Pattern::Script` 固定报警时刻，适合旧场景回归。新场景的时间通过规则和随机流生成。现有 DES 基线为 `Grant-Huang/multi-agent-conv-mvp@e0a21d3`。
 
 - [Carbon MCP](https://github.com/crbnos/carbon/tree/2f5b652498539be79372635666f1ccc45f5cb601/packages/ee/src/mcp)
 - [qcadoo MES](https://github.com/qcadoo/mes/tree/625afad7a8adaaa65b5b8b7bd7867af21aafc960/mes-plugins)
 - [OpenMES 工单快照](https://github.com/Mes-Open/OpenMes/blob/faccc52a543382922aa8b7d9d79b89e6a30b28d3/backend/app/Services/WorkOrder/WorkOrderSnapshotService.php)
 - [WebErpMesv2 追溯](https://github.com/SMEWebify/WebErpMesv2/blob/8fa6c05452ce5a5e3d0bf68ef1592446c1858a54/app/Http/Controllers/ProductionTraceController.php)
-- [现有 DES 接口](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/e0a21d3/crates/des/src/lib.rs)
+- [旧版宿主 DES 接口（设计参考）](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/e0a21d3/crates/des/src/lib.rs)
 
 ## 技术栈
 
@@ -53,7 +53,7 @@ P0 的维护入口为 Rust 接入探针。迁移以既有 Python 探针的发现
 
 ```mermaid
 flowchart TD
-  A[AgentNexus 系列] --> W[World Adapter]
+  A[AgentDeck] --> W[World Adapter]
   W -->|读取与已批准的执行| M[MOM-MCP · Mock MES]
   E[评测或场景开发客户端] -->|提供场景规则与运行控制| M
   M -->|注册场景并提交业务干预| D[DES 服务端]
@@ -79,7 +79,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 
 跨工具切换通过传入目标 `run_id` 完成。工具列表、描述和调用共用注册表，执行时再次验证 run 与场景能力。
 
-- 正式世界绑定由 AgentNexus 系列 服务端启动。读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
+- 正式世界绑定由 AgentDeck 服务端启动。读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
 - 服务端独占 `stdio --world-execute` 的进程和 stdio 通道，并持有相同 run 数据库。World Adapter 校验案例卡批准后，通过 `call_tool` 的顶层 `authorization_ref` 传入宿主签发的批准关联，业务参数内仍使用 `idempotency_key`。批准关联为 1–256 字节的非空文本，禁止首尾空白和控制字符。写入成功回执带原值。同一 run 和幂等键须沿用原批准关联，发生冲突时返回 `IDEMPOTENCY_CONFLICT`。回执查询与生产读取使用既有业务投影。
 - 受信执行进程还提供 `advance_to`，请求为 `run_id` 和正整数 `target_minute`。打开运行后首个目标为 1，此后每次推进到下一分钟。推进事务保存已到期事件、业务投影和回执。成功返回 `committed_minute`、`event_cursor`、`business_cursor` 及 `run_id`。同一运行和目标分钟重送时返回原回执。跳步和未记录的旧分钟返回 `TARGET_MINUTE_CONFLICT`。分钟受运行上限阻断时整笔回滚。宿主调度和事件提交见 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/WORLD_ADAPTER.md#465-每一分钟的提交单元与节拍)。
 - 受信执行进程用 `save_snapshot` 保存当前预热状态。宿主发送 `run_id`、三个 `expected_*` 水位和 `idempotency_key`。来源在同一事务核对分钟、事件游标和业务游标，写入冻结定义与设置、DES 热状态、业务表及快照回执。回执返回 `snapshot_id`、原运行、三个水位和工厂指纹。相同请求重送优先返回原回执。同键不同水位返回 `IDEMPOTENCY_CONFLICT`，新请求水位不符返回 `SNAPSHOT_WATERMARK_CONFLICT`，由宿主映射为 `PRECONDITION_FAILED`。历史批准、业务写入回执及分钟推进回执继续归原运行。 [会签 #785](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/785)
@@ -127,7 +127,7 @@ SW-02 的来源侧候选细设见 [模拟运行指纹、预热快照与重置设
 
 ## 扩展与发布
 
-Rust 内核、服务与行业模型包使用独立依赖边界。后续 DES 能力在 MOM-MCP 的 `mom-des` 演进。AgentNexus 系列 的 `crates/des` 和 `an-des-mcp` 冻结为 M2 回归基线。先经 World Adapter 接入 `mom-des` 并完成同场景轨迹对比，再评审基线退役。 [D-53](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/decisions/2026-12-04-mom-mcp-alignment.md)
+Rust 内核、服务与行业模型包使用独立依赖边界。后续 DES 能力在 MOM-MCP 的 `mom-des` 演进。旧版宿主的 `crates/des` 和 `an-des-mcp` 冻结为 M2 回归基线。先经 World Adapter 接入 `mom-des` 并完成同场景轨迹对比，再评审基线退役。 [D-53](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/decisions/2026-12-04-mom-mcp-alignment.md)
 
 至少在 CNC 与 SMT 同用新接口、且模型注册无需更新内核后，评估拆仓或发布独立版本。拆仓时固定模型与运行协议的版本矩阵，并为既有记录保留重放途径。验收与实施依赖见 [实施计划](IMPLEMENTATION_PLAN.md)。
 

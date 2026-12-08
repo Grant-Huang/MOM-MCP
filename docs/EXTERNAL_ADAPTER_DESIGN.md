@@ -2,13 +2,13 @@
 
 隔离 Odoo 作为模拟来源的候选方案另见 [SW-06](ODOO_SIMULATION_SOURCE_DESIGN.md)。
 
-状态为待评审。首个切片验证 AgentNexus 系列 对三种异构生产来源执行同一工单读取意图。需求见 [双主轴需求](FEATURES.md#双主轴需求与验收目标)，执行状态见 [外部适配器实施计划](IMPLEMENTATION_PLAN.md#外部适配器实施计划)。
+状态为待评审。首个切片验证 AgentDeck 对三种异构生产来源执行同一工单读取意图。需求见 [双主轴需求](FEATURES.md#双主轴需求与验收目标)，执行状态见 [外部适配器实施计划](IMPLEMENTATION_PLAN.md#外部适配器实施计划)。
 
 本文定义短期只读切片。中期沿同一 Adapter 边界逐步扩大三源业务覆盖。连接器按来源版本登记，通用层维护业务意图、能力、规范对象及结构化错误。每项能力记录源入口、映射版本、查询/执行/核验支持、限制与真实调用证据。ERP/CRM 扩展从有可核验依据的订单关系开始。独立 MCP 客户端的首期工具入口在联审确认。中期末段开始 Mock 联调，后期验证新增 MES 和 Mock 两项接入。 [两线阶段与准出](IMPLEMENTATION_PLAN.md#双主轴路线与准出)
 
 ## 职责与调用边界
 
-AgentNexus 系列 的 MOM／World Adapter 负责服务端绑定、租户与站点范围、调用身份、能力发现及用户侧错误。MOM-MCP 外部适配层负责调用站点配置选定的数据源，并把响应转换为版本化的生产观测。外部系统保有业务数据权威性。首期对接 World Adapter 的 Observe 路径，具体传输与认证方式在设计联审时冻结。已有模拟 run 和公开 MCP 工具按现有契约运行。 [World Adapter 设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) · [上游 M3 计划](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/43014db/docs/mom/WORLD_ADAPTER_PLAN.md)
+AgentDeck 的 MOM／World Adapter 负责服务端绑定、租户与站点范围、调用身份、能力发现及用户侧错误。MOM-MCP 外部适配层负责调用站点配置选定的数据源，并把响应转换为版本化的生产观测。外部系统保有业务数据权威性。首期对接 World Adapter 的 Observe 路径，具体传输与认证方式在设计联审时冻结。已有模拟 run 和公开 MCP 工具按现有契约运行。 [World Adapter 设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) · [上游 M3 计划](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/43014db/docs/mom/WORLD_ADAPTER_PLAN.md)
 
 | 绑定状态 | 处理 |
 |---|---|
@@ -59,7 +59,7 @@ Odoo 已观测到的空数组和 OpenMES 的 403／404 须分别解释。适配�
 
 在同一命令额外设置 `MOM_OPENMES_LIFECYCLE=1`，可验证实际来源状态转换。脚本只在新建的隔离 SQLite 实例中授权临时 Admin 接受第一张合成工单。 同一产线 Operator 先尝试接受其可见工单，实际端点返回 403。用原凭据经 Adapter 复读仍为 `PENDING`，源更新时间保持原值。转换前后分别用原 Operator 凭据读取相同工单 ID，Adapter 读回 `PENDING → ACCEPTED`。另一条产线工单保持 `PENDING`，两个方向跨产线仍返回 `NotVisible`。固定 OpenMES 版本、PHP 8.5.13 和 MOM-MCP `8298bea` 的 Rust 示例实测通过。 时间复验为两张合成工单设置固定的初始更新时间，避免同一秒内创建与接受导致比较不稳定。两位 Operator 在接受前后各执行一次 Rust 读取，断言 `source_updated_at` 为 UTC 且与对应 HTTP `data.updated_at` 表示同一时刻。被接受工单的时间推进，见证工单的时间保持原值。固定 OpenMES 版本和 PHP 8.5.13 下，六项基础 HTTP 检查、Operator 写入拒绝及五次 Adapter 回读通过。
 
-AgentNexus 系列 `8debd3e` 已合并 M2-5 远程 DES 浏览器验收。其 DES Observe 当前按 `world_id` 读取已发布的模拟快照。生产工单读取需要 M3 绑定与对象选择契约，联审需确认生产身份、授权范围、适配调用位置和响应错误归属。 [DES Observe 实现](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/crates/server/src/mom_world_des.rs#L680)
+旧版宿主提交 `8debd3e` 已合并 M2-5 远程 DES 浏览器验收。其 DES Observe 当前按 `world_id` 读取已发布的模拟快照。生产工单读取需要 M3 绑定与对象选择契约，联审需确认生产身份、授权范围、适配调用位置和响应错误归属。 [DES Observe 实现](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/crates/server/src/mom_world_des.rs#L680)
 
 ## Carbon 样本验证
 
@@ -75,7 +75,7 @@ Carbon 上游 MCP 路由要求 Business 权益，默认 ERP 镜像下载也返�
 
 ## M3 Observe 的宿主与来源边界
 
-AgentNexus 系列 对外的世界绑定、能力声明、Observe／Execute 数据结构和公开错误以 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 为准。MOM-MCP 维护连接器实现、源字段映射、源错误分类和[工单观测本体](WORK_ORDER_ONTOLOGY.md)。首站的身份、凭据和出站见 [Odoo 首站审批](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WA_M3_ODOO_PILOT_REVIEW.md)，真源与回环的验收证据见[三源验收台账](acceptance/ADAPTER_READ.md)。
+旧版宿主对外的世界绑定、能力声明、Observe／Execute 数据结构和公开错误以 [World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 为准。MOM-MCP 维护连接器实现、源字段映射、源错误分类和[工单观测本体](WORK_ORDER_ONTOLOGY.md)。首站的身份、凭据和出站见 [Odoo 首站审批](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WA_M3_ODOO_PILOT_REVIEW.md)，真源与回环的验收证据见[三源验收台账](acceptance/ADAPTER_READ.md)。
 
 ### 来源字段与语义映射
 
@@ -142,9 +142,9 @@ Observe 候选结果保留不透明引用、来源别名、观测时点、显示
 
 运行 `cargo test --locked --test external_observe`。回环测试覆盖每次调用重新授权、撤权、未配置及故障来源不向其他来源发送请求、重复配置拒绝，以及输出中省略内部绑定字段。AgentNexus 系列 M3 的认证世界绑定、引用签发、公开 DTO 和真实来源联调仍待接线；当前组件不提供公开 HTTP 入口。
 
-### AgentNexus 系列 M3 接线提案
+### 旧版宿主 M3 接线提案
 
-核对 AgentNexus 系列 `8debd3e`。当前 World Adapter 路由挂在 MOM 模拟路径，生产世界尚无真实身份入口。已有 DES Observe 接收 `world_id` 并读取模拟快照。身份契约明确真实登录仍待决定。 [宿主路由](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/crates/server/src/main.rs#L135) · [身份契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/docs/contracts/identity-and-approval.md#5-待决定)
+核对 AgentNexus 系列 `8debd3e`。该提交的 World Adapter 路由挂在 MOM 模拟路径，生产世界尚无真实身份入口。已有 DES Observe 接收 `world_id` 并读取模拟快照。身份契约明确真实登录仍待决定。 [宿主路由](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/crates/server/src/main.rs#L135) · [身份契约](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/8debd3e/docs/contracts/identity-and-approval.md#5-待决定)
 
 候选接线先采用已认证的受信服务身份做 M3 只读联调。联审须确认哪一服务签发凭证、AgentNexus 系列 如何校验签发方、受众与时效、绑定存储与撤权来源，以及后续如何接企业会话。生产 Observe 入口仅在上述事项获批并有可用配置后开放。模拟角色头和客户端提交的租户、站点或来源地址均不构成生产授权。
 
@@ -177,9 +177,9 @@ MOM-MCP 侧已用 `cargo test --locked --test external_observe one_observe_entry
 
 独立包名为 `mom-external-adapter`，版本为 `0.1.0`。宿主可用 Git 仓库及完整提交 SHA 固定依赖。包包含工单本体投影、只读 HTTP／MCP 传输和逐请求授权的 `ExternalObserve`。MOM-MCP 继续通过原模块路径导出同一实现。
 
-执行 `bash scripts/check-external-adapter-consumer.sh FULL_COMMIT_SHA [GIT_URL]`。脚本在临时 Cargo 项目中从固定 Git 提交解析 adapter，并连接 AgentNexus 系列 当前采用的 `rusqlite 0.43`。它检查 adapter 的依赖子树，从该 Git 版本投影一条已绑定的 OpenMES 工单，确认错配记录返回 `UnexpectedRecord`，并将投影的源 ID 传入宿主 SQLite 内存查询，核对返回值。省略 URL 时使用当前 Git 仓库的文件传输。Acceptance 工作流的 `adapter-contracts` 任务以检出的完整 SHA 运行该检查。正式宿主接线时提供可访问的远端 Git URL 并更新宿主锁文件。 远端 Git 复验固定于 MOM-MCP 提交 `f059dfc976c3297abbd33b4e5036e19577904c7b`，绑定投影、错配拒绝和宿主 SQLite 查询均通过。
+执行 `bash scripts/check-external-adapter-consumer.sh FULL_COMMIT_SHA [GIT_URL]`。脚本在临时 Cargo 项目中从固定 Git 提交解析 adapter，并连接 旧版宿主采用的 `rusqlite 0.43`。它检查 adapter 的依赖子树，从该 Git 版本投影一条已绑定的 OpenMES 工单，确认错配记录返回 `UnexpectedRecord`，并将投影的源 ID 传入宿主 SQLite 内存查询，核对返回值。省略 URL 时使用当前 Git 仓库的文件传输。Acceptance 工作流的 `adapter-contracts` 任务以检出的完整 SHA 运行该检查。正式宿主接线时提供可访问的远端 Git URL 并更新宿主锁文件。 远端 Git 复验固定于 MOM-MCP 提交 `f059dfc976c3297abbd33b4e5036e19577904c7b`，绑定投影、错配拒绝和宿主 SQLite 查询均通过。
 
-### AgentNexus 系列 整仓依赖复跑
+### 旧版宿主整仓依赖复跑
 
 执行 `bash scripts/check-external-adapter-agentnexus.sh ADAPTER_SHA AGENTNEXUS_CHECKOUT HOST_SHA [ADAPTER_GIT_URL]`。两个 SHA 均为完整提交。脚本按宿主 SHA 导出干净源码，在临时项目的 `an-server` 测试依赖中新增或替换 adapter 的 Git revision，并更新该临时项目的锁文件。用同一个宿主工作区执行正式 M3 桩合同及 adapter 的工单投影、HTTP／MCP 传输、逐请求绑定和 Odoo 关系回归。移植测试只调整导入名。来源请求使用回环协议夹具，真实生产凭据及出站接线按宿主方案评审。
 

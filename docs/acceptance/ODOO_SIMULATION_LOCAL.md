@@ -1,5 +1,7 @@
 # 隔离 Odoo 模拟来源本机部署与取证
 
+旧仓 #800 是这份本地验收的原始派工，保留供追溯。
+
 供第 6 线按 [#800](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/800) 执行。实例放在用户的 Mac，使用 Docker Desktop 的本地 Unix socket，仍按派工单的依赖开工。整体设计见 [SW-06 方案](../ODOO_SIMULATION_SOURCE_DESIGN.md)。
 
 ## 本机准备
