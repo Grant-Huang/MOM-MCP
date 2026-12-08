@@ -88,6 +88,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 - 受信 `read_production_trend` 以 `run_id`、独占下界 `after_minute` 和可选 `limit` 读取已提交分钟，默认与上限均为 1,000 点。回执包含 `committed_minute`、`next_after_minute`、`has_more` 和 `trend.series[]`。首批 `good_output_cum` 按带成品批次的合格检验事件累计件数。自动检验与入库和该业务事件在同一事务提交。缺少自动检验或逐分钟运行记录的场景返回 `TREND_UNAVAILABLE`。快照恢复携带已提交历史，基础重置从空序列开始。 [#759](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/759)
 - 宿主在核验登录员工和世界访问权后，可用 `stdio --world-read-only --world-read-run <run_id> --production-site <site> --production-settings-db <path>` 启动单运行只读进程。启动时校验运行被冻结到指定站点；随后该进程只接受绑定运行的请求。未知或越界运行按不可见处理。省略 `--world-read-run` 时保持原只读入口行为，生产趋势仍不出现。该参数由宿主设置。
 - 已绑定的只读进程可枚举和直接调用 `read_production_trend`，也可通过 `search_tools`、`describe_tool` 和 `call_tool` 使用同一工具。通过 `call_tool` 调用时，运行编号取外层，业务参数只传 `after_minute` 和可选 `limit`。首个切片仅发布累计合格产出。后续设备状态、在制数量、超期未完工单数沿用本单运行绑定，各自完成字段会签后开放。世界时钟由只读 `get_run.clock` 提供，已提交的趋势分钟由 `committed_minute` 提供。调速比例由宿主调度，当前两个读取工具均不返回该值。 [权限会签](https://github.com/Grant-Huang/MOM-MCP/issues/251) · [P25-25 验收](acceptance/P25.md#有运行绑定的只读生产趋势)
+- 同种子的独立运行、指纹核对和只读连接的完整步骤见 [W-A 宿主启动说明](WA_HOST_STARTUP.md)。
 - 进程分离由宿主管理。受信通道、运行库和隔离工具入口由宿主限制访问。正式 Agent 经 World Adapter 使用该世界。隔离测试以 `stdio --scenario-tools` 启动，按需加 `--control-tools` 使用评测数据及控制工具。 [写入边界任务](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/683)
 
 MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用独立于 Agent 工具面的控制入口。细粒度业务角色与审批的模拟是后续契约设计项。测试进程从隔离的控制接口读取答案和未来轨迹。可预期的业务拒绝使用结构化结果，包含稳定错误码、相关对象、是否可重试及可公开的阻塞原因。MCP 协议工具错误由 AgentNexus 系列 统一映射为宿主错误。
