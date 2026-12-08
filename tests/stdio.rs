@@ -15982,12 +15982,8 @@ async fn p25_24_wb_layout_validates_serial_parallel_and_linked_lines() {
     assert!(public.get("scenario_fingerprint").is_none());
 }
 
-#[tokio::test]
-async fn p25_25_read_only_trend_is_scoped_to_the_bound_run() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("runs.sqlite");
-    let settings_path = directory.path().join("settings.sqlite");
-    let settings_db = settings_path.to_str().unwrap();
+// Give the default W-A route its six required centers before creating a site-bound run.
+async fn configure_wa_site_a(settings_db: &str) {
     let mut editor = Command::new(acceptance_binary());
     editor.args([
         "settings-stdio",
@@ -16039,11 +16035,20 @@ async fn p25_25_read_only_trend_is_scoped_to_the_bound_run() {
         "activate_mes_settings_draft",
         json!({
             "draft_id":"WA-READ","idempotency_key":"wa-read-activate",
-            "reason":"W-A trend test","candidate_fingerprint":preview["candidate_fingerprint"]
+            "reason":"W-A acceptance settings","candidate_fingerprint":preview["candidate_fingerprint"]
         }),
     )
     .await;
     assert_eq!(activated["ok"], true, "{activated}");
+}
+
+#[tokio::test]
+async fn p25_25_read_only_trend_is_scoped_to_the_bound_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("runs.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings_db = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings_db).await;
 
     let (host, _host_child) = connect_with_flags(
         &db,
@@ -16305,4 +16310,163 @@ async fn p25_25_read_only_trend_is_scoped_to_the_bound_run() {
     );
     let legacy_closed = business(&legacy, &json!(run), tool, json!({"after_minute":0})).await;
     assert_eq!(legacy_closed["code"], "RUN_CLOSED");
+}
+
+#[tokio::test]
+async fn p25_26_host_starts_two_seeded_wa_runs_with_separate_readers() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("seeded-runs.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let (host, _host_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let rejected = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-cnc","version":1,"seed":43}),
+    )
+    .await;
+    assert_eq!(rejected["code"], "INVALID_ARGUMENT");
+    let source = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-cnc","version":1}),
+    )
+    .await;
+    assert_eq!(source["ok"], true, "{source}");
+
+    // The seed is set on a new run through the trusted host, never on the read connection.
+    let seeded = |key| json!({"run_id":source["run_id"],"seed":43,"idempotency_key":key});
+    let left = call(&host, "open_from_base", seeded("wa-seeded-left")).await;
+    let right = call(&host, "open_from_base", seeded("wa-seeded-right")).await;
+    let repeated = call(&host, "open_from_base", seeded("wa-seeded-left")).await;
+    assert_eq!(left, repeated);
+    for opened in [&left, &right] {
+        assert_eq!(opened["ok"], true, "{opened}");
+        assert_eq!(opened["committed_minute"], 0);
+        assert_eq!(
+            opened["scenario_fingerprint"],
+            source["scenario_fingerprint"]
+        );
+        assert!(
+            opened["scenario_fingerprint"]
+                .as_str()
+                .unwrap()
+                .starts_with("factory-v1:sha256:")
+        );
+    }
+    let run_left = left["run_id"].as_str().unwrap();
+    let run_right = right["run_id"].as_str().unwrap();
+    assert_ne!(run_left, run_right);
+    assert_ne!(left["run_id"], source["run_id"]);
+    assert_ne!(right["run_id"], source["run_id"]);
+
+    let db = db.as_path();
+    let open_reader = |run| async move {
+        connect_with_flags(
+            db,
+            "0",
+            &[
+                "--world-read-only",
+                "--world-read-run",
+                run,
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                settings,
+            ],
+        )
+        .await
+    };
+    let (control, _control_child) = connect_with_flags(
+        db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    // Check the stored seed through the private test control channel.
+    for run in [run_left, run_right] {
+        let inspected = call(&control, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(inspected["seed"], "43", "{inspected}");
+    }
+
+    let (left_reader, _left_child) = open_reader(run_left).await;
+    let (right_reader, _right_child) = open_reader(run_right).await;
+
+    for minute in 1..=180 {
+        // Both runs are independently advanced, with the same committed horizon.
+        for run in [run_left, run_right] {
+            let advanced = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(advanced["committed_minute"], minute, "{advanced}");
+        }
+    }
+    let mut left_clock = call(&left_reader, "get_run", json!({"run_id":run_left})).await;
+    let mut right_clock = call(&right_reader, "get_run", json!({"run_id":run_right})).await;
+    for clock in [&mut left_clock, &mut right_clock] {
+        assert_eq!(clock["ok"], true, "{clock}");
+        assert_eq!(clock["clock"], 180);
+        assert_eq!(clock["scenario_id"], "wa-cnc");
+        assert_eq!(clock["version"], 1);
+        for private in ["seed", "scenario_fingerprint", "diagnosis", "fixture"] {
+            assert!(clock.get(private).is_none(), "{clock}");
+        }
+        clock.as_object_mut().unwrap().remove("run_id");
+    }
+    assert_eq!(left_clock, right_clock);
+
+    let mut left_trend = call(
+        &left_reader,
+        "read_production_trend",
+        json!({"run_id":run_left,"after_minute":175}),
+    )
+    .await;
+    let mut right_trend = call(
+        &right_reader,
+        "read_production_trend",
+        json!({"run_id":run_right,"after_minute":175}),
+    )
+    .await;
+    for trend in [&mut left_trend, &mut right_trend] {
+        assert_eq!(trend["ok"], true, "{trend}");
+        assert_eq!(trend["committed_minute"], 180);
+        assert_eq!(trend["trend"]["series"][0]["points"][4], json!([180, 20]));
+        trend.as_object_mut().unwrap().remove("run_id");
+    }
+    assert_eq!(left_trend, right_trend);
+
+    for (reader, forbidden) in [(&left_reader, run_right), (&right_reader, run_left)] {
+        let rejected = call(reader, "get_run", json!({"run_id":forbidden})).await;
+        assert_eq!(rejected["code"], "RUN_NOT_FOUND");
+        let rejected = call(
+            reader,
+            "read_production_trend",
+            json!({"run_id":forbidden,"after_minute":0}),
+        )
+        .await;
+        assert_eq!(rejected["code"], "RUN_NOT_FOUND");
+    }
 }
