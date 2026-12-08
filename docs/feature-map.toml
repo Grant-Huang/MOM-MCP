@@ -1985,3 +1985,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F06", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_24_wb_layout_validates_serial_parallel_and_linked_lines" }
+
+[[case]]
+id = "P25-25"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F09"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_25_read_only_trend_is_scoped_to_the_bound_run" }

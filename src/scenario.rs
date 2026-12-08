@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    catalog::{self, Action, ScenarioAccess},
+    catalog::{self, Action, PRODUCTION_TREND, ScenarioAccess},
     production_settings::{self, RunSettings, Source},
     run_snapshots::{self, Watermarks},
     simulation::{self, Command, Simulation},
@@ -117,6 +117,7 @@ const fn model_version() -> u32 {
 pub struct Scenarios {
     db: PathBuf,
     production: Option<Source>,
+    read_only_run: Option<String>,
 }
 
 pub struct Rejection {
@@ -829,7 +830,11 @@ fn read_work_order(
 
 impl Scenarios {
     pub fn new(db: PathBuf, production: Option<Source>) -> anyhow::Result<Self> {
-        let store = Self { db, production };
+        let store = Self {
+            db,
+            production,
+            read_only_run: None,
+        };
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1231,13 +1236,45 @@ impl Scenarios {
         Ok(())
     }
 
+    /// Only the host startup arguments can enable a run-bound read channel.
+    pub fn bind_read_only_run(mut self, selector: Option<String>) -> anyhow::Result<Self> {
+        if let Some(run) = selector {
+            let snapshot: Option<String> = self
+                .connect()?
+                .query_row(
+                    "SELECT s.snapshot FROM scenario_run_settings s
+                     JOIN scenario_runs r ON r.id = s.run WHERE r.id = ?1",
+                    [&run],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let settings = snapshot
+                .as_deref()
+                .map(serde_json::from_str::<RunSettings>)
+                .transpose()?;
+            let site = self.production.as_ref().map(|source| source.site.id());
+            anyhow::ensure!(
+                site.is_some() && settings.as_ref().map(RunSettings::site) == site,
+                "Cannot bind read channel to the requested production run"
+            );
+            self.read_only_run = Some(run);
+        }
+        Ok(self)
+    }
+
+    pub fn has_read_only_binding(&self) -> bool {
+        self.read_only_run.is_some()
+    }
+
     pub fn invoke(
         &self,
         name: &str,
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
-        let Some(tool) = catalog::gateway(name).filter(|tool| tool.available(access)) else {
+        let Some(tool) = catalog::gateway(name)
+            .filter(|tool| tool.available(access, self.has_read_only_binding()))
+        else {
             return Ok(reject("UNKNOWN_TOOL", "name").json());
         };
         let write = !matches!(access, ScenarioAccess::Test { .. })
@@ -1252,6 +1289,26 @@ impl Scenarios {
         }
         if let Err(error) = catalog::validate(&tool.input_schema(access), &args) {
             return Ok(error.json());
+        }
+        if access == ScenarioAccess::ReadOnly {
+            if let Some(bound) = &self.read_only_run
+                && let Some(requested) = args.get("run_id").and_then(Value::as_str)
+                && requested != bound
+            {
+                return Ok(reject("RUN_NOT_FOUND", "run_id").json());
+            }
+            if self.has_read_only_binding()
+                && name == "call_tool"
+                && args["name"] == PRODUCTION_TREND
+            {
+                let mut parameters = args["arguments"].as_object().unwrap().clone();
+                if parameters.contains_key("run_id") {
+                    return Ok(Rejection::invalid("run_id").json());
+                }
+                // The nested form must use the enclosing run and the same direct read path.
+                parameters.insert("run_id".into(), args["run_id"].clone());
+                return self.invoke(PRODUCTION_TREND, parameters, access);
+            }
         }
         let authorization = if access == ScenarioAccess::Execute && name == "call_tool" && write {
             let Some(reference) = args.get("authorization_ref").and_then(Value::as_str) else {
@@ -1478,7 +1535,7 @@ impl Scenarios {
 
         let run = args["run_id"].as_str().unwrap();
         let tx = conn.transaction_with_behavior(
-            if access == ScenarioAccess::ReadOnly || name == "read_production_trend" {
+            if access == ScenarioAccess::ReadOnly || name == PRODUCTION_TREND {
                 TransactionBehavior::Deferred
             } else {
                 TransactionBehavior::Immediate
@@ -1511,8 +1568,10 @@ impl Scenarios {
             .optional()?
             .map(|snapshot| serde_json::from_str(&snapshot))
             .transpose()?;
-        if let Some(snapshot) = &snapshot
-            && self.production.as_ref().map(|source| source.site.id()) != Some(snapshot.site())
+        let frozen_site = snapshot.as_ref().map(RunSettings::site);
+        if (frozen_site.is_some()
+            || (access == ScenarioAccess::ReadOnly && self.has_read_only_binding()))
+            && self.production.as_ref().map(|source| source.site.id()) != frozen_site
         {
             return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
         }
@@ -1692,7 +1751,19 @@ impl Scenarios {
                 |state| state.page(after, limit, control),
             )));
         }
-        if closed && name != "read_production_trend" {
+        let include_trend = access == ScenarioAccess::ReadOnly && self.has_read_only_binding();
+        if include_trend && name == "describe_tool" && args["name"] == PRODUCTION_TREND {
+            return Ok(Ok(
+                json!({"ok":true,"tool":catalog::production_trend_spec()}),
+            ));
+        }
+        if include_trend && closed && name == "search_tools" {
+            // Closed runs have no callable business actions apart from the retained trend.
+            return Ok(Ok(
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true)}),
+            ));
+        }
+        if closed && name != PRODUCTION_TREND {
             return Ok(Err(reject("RUN_CLOSED", "run_id")));
         }
         let source: String = tx.query_row(
@@ -1701,7 +1772,7 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
-        if name == "read_production_trend" {
+        if name == PRODUCTION_TREND {
             if !definition
                 .manufacturing
                 .as_ref()
@@ -1958,7 +2029,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend)}),
             ));
         }
         let action = args["name"].as_str().unwrap();

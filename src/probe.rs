@@ -26,10 +26,12 @@ impl Probe {
         response_delay_ms: u64,
         access: Option<ScenarioAccess>,
         production: Option<crate::production_settings::Source>,
+        world_read_run: Option<String>,
     ) -> anyhow::Result<Self> {
         let scenarios = access
             .map(|access| {
                 crate::scenario::Scenarios::new(db.clone(), production)
+                    .and_then(|scenarios| scenarios.bind_read_only_run(world_read_run))
                     .map(|scenarios| (scenarios, access))
             })
             .transpose()?;
@@ -129,9 +131,10 @@ impl ServerHandler for Probe {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        if let Some((_, access)) = &self.scenarios {
+        if let Some((scenarios, access)) = &self.scenarios {
             return Ok(ListToolsResult::with_all_items(crate::catalog::tools(
                 *access,
+                scenarios.has_read_only_binding(),
             )));
         }
         let output = json!({"type":"object","required":["ok","code","revision","value"],"properties":{
