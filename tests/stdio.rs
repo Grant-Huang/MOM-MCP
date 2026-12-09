@@ -15541,13 +15541,10 @@ async fn p25_21_open_preheat_snapshot_creates_isolated_replayable_runs() {
     assert_eq!(call(&reopened, new_run, fork_args("fork-a")).await, first);
 }
 
-#[tokio::test]
-async fn p25_22_cnc_fault_and_repair_follow_configured_device() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("wa-device-fault.sqlite");
+fn wa_device_fault_definition(scenario_id: &str) -> Value {
     let mut definition: Value =
         serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
-    definition["scenario_id"] = json!("wa-device-fault");
+    definition["scenario_id"] = json!(scenario_id);
     definition["model_parameters"] = json!({"asset":"VMC-01","alarm_mean_minutes":45,
         "stop_on_alarm":true,"repair_mean_minutes":0.001});
     definition["manufacturing"]["equipment_events"] = json!(true);
@@ -15558,6 +15555,14 @@ async fn p25_22_cnc_fault_and_repair_follow_configured_device() {
         .as_array_mut()
         .unwrap()
         .push(json!("request_maintenance"));
+    definition
+}
+
+#[tokio::test]
+async fn p25_22_cnc_fault_and_repair_follow_configured_device() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("wa-device-fault.sqlite");
+    let mut definition = wa_device_fault_definition("wa-device-fault");
     let registered = register_definition(&db, definition.clone());
     assert!(
         registered.status.success(),
@@ -16482,4 +16487,180 @@ async fn p25_26_host_starts_two_seeded_wa_runs_with_separate_readers() {
         .await;
         assert_eq!(rejected["code"], "RUN_NOT_FOUND");
     }
+}
+
+#[tokio::test]
+async fn p25_27_wa_repair_comparison_replays_from_one_snapshot() {
+    const SNAPSHOT_MINUTE: u64 = 8;
+    const END_MINUTE: u64 = 10;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("wa-repair-comparison.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-repair-comparison";
+    let registered = register_definition(&db, wa_device_fault_definition(scenario));
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _host_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let source = open(&host, scenario).await;
+    let advance = async |run: &Value, minute: u64| {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    };
+    for minute in 1..=SNAPSHOT_MINUTE {
+        advance(&source, minute).await;
+    }
+
+    let state = call(&host, "get_run", json!({"run_id":source})).await;
+    let snapshot = call(&host, "save_snapshot", json!({
+        "run_id":source,"expected_committed_minute":state["clock"],
+        "expected_event_cursor":state["event_cursor"],"expected_business_cursor":state["cursor"],
+        "idempotency_key":"repair-comparison-source"
+    })).await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+
+    let compare = async |iteration| {
+        let mut runs = Vec::new();
+        let mut readers = Vec::new();
+        for label in ["repair", "untreated"] {
+            let forked = call(&host, "open_from_snapshot", json!({
+                "snapshot_id":snapshot["snapshot_id"],"idempotency_key":format!("{label}-{iteration}")
+            })).await;
+            assert_eq!(forked["ok"], true, "{forked}");
+            for field in [
+                "scenario_fingerprint",
+                "committed_minute",
+                "event_cursor",
+                "business_cursor",
+            ] {
+                assert_eq!(forked[field], snapshot[field], "{field}: {forked}");
+            }
+            let run = forked["run_id"].as_str().expect("fork has a run ID");
+            readers.push(
+                connect_with_flags(
+                    &db,
+                    "0",
+                    &[
+                        "--world-read-only",
+                        "--world-read-run",
+                        run,
+                        "--production-site",
+                        "SITE-A",
+                        "--production-settings-db",
+                        settings,
+                    ],
+                )
+                .await,
+            );
+            runs.push(forked["run_id"].clone());
+        }
+        assert_ne!(runs[0], runs[1]);
+        let repair = call(
+            &host,
+            "call_tool",
+            json!({
+                "run_id":runs[0],"name":"request_maintenance","authorization_ref":"approved-repair",
+                "arguments":{"asset":"VMC-01","expected_cursor":snapshot["business_cursor"],
+                "idempotency_key":"repair-comparison-action"}
+            }),
+        )
+        .await;
+        assert_eq!(repair["status"], "maintenance_requested", "{repair}");
+
+        let mut observations = Vec::new();
+        for (index, (reader, _child)) in readers.iter().enumerate() {
+            let run = &runs[index];
+            for minute in SNAPSHOT_MINUTE + 1..=END_MINUTE {
+                advance(run, minute).await;
+            }
+            // Derive downtime from the bound reader's committed events and the shared horizon.
+            let page = call(reader, "read_events", json!({"run_id":run,"limit":100})).await;
+            assert_eq!(page["clock"], END_MINUTE, "{page}");
+            assert_eq!(page["has_more"], false, "{page}");
+            let events = page["events"].as_array().expect("event page");
+            let event_minute = |kind| {
+                events
+                    .iter()
+                    .find(|event| event["kind"] == kind && event["payload"]["asset"] == "VMC-01")
+                    .map(|event| event["minute"].as_u64().expect("event has a minute"))
+            };
+            let stop = event_minute("cnc_equipment_stopped").expect("shared fault");
+            assert!(
+                stop <= SNAPSHOT_MINUTE,
+                "fault must predate the fork: {page}"
+            );
+            let completed = event_minute("cnc_repair_completed");
+            assert_eq!(completed.is_some(), index == 0, "{page}");
+            let blocked = business(
+                reader,
+                run,
+                "get_operation",
+                json!({"work_order":"ARRIVAL-1","operation":"machining"}),
+            )
+            .await;
+            let independent = business(
+                reader,
+                run,
+                "get_operation",
+                json!({"work_order":"ARRIVAL-2","operation":"machining"}),
+            )
+            .await;
+            assert_eq!(
+                independent["operation"]["status"], "completed",
+                "{independent}"
+            );
+            if index == 0 {
+                assert_eq!(blocked["operation"]["status"], "completed", "{blocked}");
+            } else {
+                assert_eq!(
+                    blocked["operation"]["blocking"], "EQUIPMENT_UNAVAILABLE",
+                    "{blocked}"
+                );
+            }
+            let wrong_run = call(reader, "read_events", json!({"run_id":runs[1 - index]})).await;
+            assert_eq!(wrong_run["code"], "RUN_NOT_FOUND", "{wrong_run}");
+            observations.push(json!({
+                "fault_minute":stop,"repair_completed_minute":completed,
+                "downtime_minutes":completed.unwrap_or(END_MINUTE) - stop,
+                "target_operation_status":blocked["operation"]["status"],
+                "target_operation_blocking":blocked["operation"]["blocking"],
+                "other_operation_status":independent["operation"]["status"]
+            }));
+        }
+        observations
+    };
+    let first = compare(1).await;
+    assert_eq!(first, compare(2).await);
+    assert_eq!(first[0]["fault_minute"], first[1]["fault_minute"]);
+    let treated = first[0]["downtime_minutes"].as_u64().unwrap();
+    let untreated = first[1]["downtime_minutes"].as_u64().unwrap();
+    assert!(untreated > treated, "{first:?}");
+    write_acceptance_evidence(
+        "p25-27-repair-comparison.json",
+        json!({
+            "snapshot_minute":SNAPSHOT_MINUTE,"end_minute":END_MINUTE,"repeat_count":2,
+            "repair":first[0],"untreated":first[1],"downtime_minutes_saved":untreated - treated
+        }),
+    );
 }

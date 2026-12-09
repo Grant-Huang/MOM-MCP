@@ -2001,3 +2001,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_26_host_starts_two_seeded_wa_runs_with_separate_readers" }
+
+[[case]]
+id = "P25-27"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_27_wa_repair_comparison_replays_from_one_snapshot" }
