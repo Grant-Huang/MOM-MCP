@@ -366,6 +366,14 @@ it.each(["status guard", "release workflow"] as const)(
 						expect(result.error).toBeNull();
 						return result.data;
 					};
+					const stockAtLocation = () =>
+						pg
+							.selectFrom("itemLedger")
+							.select(["storageUnitId", "quantity"])
+							.where("locationId", "=", releaseLocationId!)
+							.where("companyId", "=", company)
+							.where("itemId", "=", item.data!.id)
+							.execute();
 					try {
 						await setReleaseSettings({
 							requireBackflushStorageUnit: true,
@@ -381,6 +389,9 @@ it.each(["status guard", "release workflow"] as const)(
 							.select("id")
 							.single();
 						expect(updated.error).toBeNull();
+						// A valid Pull From location can be empty. Release and physical
+						// replenishment are separate operations in this configuration.
+						expect(await stockAtLocation()).toEqual([]);
 						const ready = await releaseJobs(ctx, { jobIds: [id] });
 						expect(ready.error).toBeNull();
 						expect(ready.data?.failed).toEqual([]);
@@ -423,6 +434,9 @@ it.each(["status guard", "release workflow"] as const)(
 					expect(await readPickingLines()).toEqual(picking);
 					const line = picking![0];
 					expect(line.toStorageUnitId).not.toBe(bin.data!.id);
+					expect(await stockAtLocation()).toEqual([]);
+					// Seed material for the positive path. Do not post an untracked
+					// draw while empty: upstream planning permits a shortfall draw.
 					await pg
 						.insertInto("itemLedger")
 						.values({
@@ -436,6 +450,8 @@ it.each(["status guard", "release workflow"] as const)(
 							createdBy: actorId,
 						})
 						.execute();
+					expect((await stockAtLocation()).map((row) => [row.storageUnitId, Number(row.quantity)]))
+						.toEqual([[bin.data!.id, 2]]);
 					const post = () =>
 						postPicking(ctx, {
 							type: "inventory",
