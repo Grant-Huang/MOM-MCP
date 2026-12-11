@@ -213,12 +213,18 @@ pub struct CycleCount {
     counted_on_hand: Option<u64>,
     /// Complete net movement after the book snapshot through the actual count.
     movement_to_count: Option<i64>,
+    /// The source can retain the count's book basis without an actual-count timestamp.
+    recorded_book_at_count: Option<i64>,
 }
 
 impl CycleCount {
     pub fn validate(&self, observed_at: Time) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.book_as_of <= observed_at
+                && (self.recorded_book_at_count.is_none()
+                    || (self.counted_on_hand.is_some()
+                        && self.counted_at.is_none()
+                        && self.movement_to_count.is_none()))
                 && self.counted_at.is_none_or(|time| self.book_as_of <= time
                     && time <= observed_at
                     && (self.book_as_of != time || self.movement_to_count.unwrap_or(0) == 0)),
@@ -235,10 +241,11 @@ impl CycleCount {
                 self.movement_to_count
             }
         });
-        let at_count = self
-            .book_on_hand
-            .zip(delta)
-            .map(|(book, delta)| i128::from(book) + i128::from(delta));
+        let at_count = self.recorded_book_at_count.map(i128::from).or_else(|| {
+            self.book_on_hand
+                .zip(delta)
+                .map(|(book, delta)| i128::from(book) + i128::from(delta))
+        });
         let variance = self
             .counted_on_hand
             .zip(at_count)
