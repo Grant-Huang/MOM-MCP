@@ -4,6 +4,8 @@
 
 项目按两条主线推进：异构 MES/MOM 通用 Adapter 与语义本体，以及由 DES 驱动的 Mock MOM-MCP。阶段目标、联合设计审查和联调时点见 [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出)。
 
+外部来源的业务对照与复跑方法见 [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md)。
+
 ## 启动验收台
 
 使用仓库固定的 Rust 工具链，在仓库根目录运行：

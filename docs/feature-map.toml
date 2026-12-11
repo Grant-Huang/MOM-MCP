@@ -2009,3 +2009,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_27_wa_repair_comparison_replays_from_one_snapshot" }
+
+[[case]]
+id = "P25-28"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F08", "F09", "F10"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_28_wa_replenishment_contrast" }

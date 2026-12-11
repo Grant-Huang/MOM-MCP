@@ -5725,7 +5725,12 @@ async fn move_and_consume_wip(
         "WIP_QUANTITY_MISMATCH"
     );
     report["quantity"] = json!(4);
-    if version == 43 {
+    let isolation = if version == 43 {
+        let initial_stock = invoke(
+            "get_stock_balance",
+            json!({"item_id":"WIRE","location":"RAW-02"}),
+        )
+        .await;
         let mut hold = json!({"hold_id":"HQ-2","lot_id":"LOT-2","reason":"supplier review","idempotency_key":"hold-second","expected_cursor":cursor().await});
         let held = invoke("hold_stock_lot", hold.clone()).await;
         assert_eq!(held["held"], true, "{held}");
@@ -5743,10 +5748,8 @@ async fn move_and_consume_wip(
         let mut blocked = movement.clone();
         blocked["wip_id"] = second_id.clone();
         let before = cursor().await;
-        assert_eq!(
-            write("move_wip", "hold-blocks-handoff", blocked).await["code"],
-            "MATERIAL_HELD"
-        );
+        let blocked_move = write("move_wip", "hold-blocks-handoff", blocked).await;
+        assert_eq!(blocked_move["code"], "MATERIAL_HELD");
         assert_eq!(cursor().await, before);
         hold["hold_id"] = json!("HQ-1");
         hold["lot_id"] = json!("LOT-1");
@@ -5772,6 +5775,10 @@ async fn move_and_consume_wip(
         )
         .await;
         assert_eq!(stock["balance"]["on_hand"], "0.5");
+        assert_eq!(
+            stock["balance"]["on_hand"],
+            initial_stock["balance"]["on_hand"]
+        );
         assert_eq!(stock["balance"]["held_unallocated"], "0.5");
         assert_eq!(stock["balance"]["available"], "0");
         assert_eq!(
@@ -5785,7 +5792,16 @@ async fn move_and_consume_wip(
         )
         .await;
         assert_eq!(released["held"], false);
-    }
+        Some(json!({
+            "blocked_action":"move_wip","blocking":blocked_move["code"],
+            "raw_on_hand_before":initial_stock["balance"]["on_hand"],
+            "raw_on_hand_during_both_holds":stock["balance"]["on_hand"],
+            "raw_held_during_both_holds":stock["balance"]["held_unallocated"],
+            "raw_available_during_both_holds":stock["balance"]["available"]
+        }))
+    } else {
+        None
+    };
     let consume_key = if quality_recovery == Some(QualityCheckpoint::CrossShop) {
         Box::pin(recover_quality(
             client,
@@ -5893,7 +5909,7 @@ async fn move_and_consume_wip(
     apply("move_wip", "move-second", movement).await;
     report["quantity"] = json!(6);
     report["wip_inputs"] = json!([second_id]);
-    apply("post_operation_report", "consume-second", report).await;
+    let consumed_second = apply("post_operation_report", "consume-second", report).await;
     apply("complete_operation", "complete-assembly", assembly).await;
     if version >= 42 {
         apply(
@@ -5958,18 +5974,32 @@ async fn move_and_consume_wip(
         ))
         .await;
     }
+    let final_stock = invoke(
+        "get_stock_balance",
+        json!({"item_id":"WIRE","location":"RAW-02"}),
+    )
+    .await;
     assert_eq!(
-        invoke(
-            "get_stock_balance",
-            json!({"item_id":"WIRE","location":"RAW-02"})
-        )
-        .await["balance"]["on_hand"],
+        final_stock["balance"]["on_hand"],
         match version {
             42..=46 => "1.5",
             40 => "0.75",
             _ => "0.5",
         }
     );
+    if let Some(isolation) = isolation {
+        write_acceptance_evidence(
+            "p9d-24-batch-isolation.json",
+            json!({
+                "case":"selective_batch_isolation","origin":"mom-mcp-mock",
+                "work_order":order,"isolated_source_lot":"LOT-2","isolated_wip":second_id,
+                "unaffected_source_lot":"LOT-1","unaffected_wip":first_id,
+                "isolation":isolation,"raw_on_hand_after":final_stock["balance"]["on_hand"],
+                "unaffected_reported_serials":reconsumed["report"]["serial_numbers"],
+                "released":true,"resumed_reported_serials":consumed_second["report"]["serial_numbers"]
+            }),
+        );
+    }
 }
 
 #[test]
@@ -16661,6 +16691,142 @@ async fn p25_27_wa_repair_comparison_replays_from_one_snapshot() {
         json!({
             "snapshot_minute":SNAPSHOT_MINUTE,"end_minute":END_MINUTE,"repeat_count":2,
             "repair":first[0],"untreated":first[1],"downtime_minutes_saved":untreated - treated
+        }),
+    );
+}
+
+#[tokio::test]
+async fn p25_28_wa_replenishment_contrast() {
+    const END: u64 = 20;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("replenishment-contrast.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["event_rules"] = json!([{
+        "event":"work_order_arrival","repeat":false,
+        "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}
+    }]);
+    definition["scenario_id"] = json!("wa-without-replenishment");
+    assert!(
+        register_definition(&db, definition.clone())
+            .status
+            .success()
+    );
+    definition["scenario_id"] = json!("wa-with-replenishment");
+    definition["event_rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "event":"receipt_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}
+        }));
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let observe = async |scenario, replenished| {
+        let run = open(&host, scenario).await;
+        let advance = async |minute| {
+            let receipt = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+            receipt
+        };
+        for minute in 1..=6 {
+            advance(minute).await;
+        }
+        let order = json!({"work_order":"ARRIVAL-1"});
+        let before = business(&reader, &run, "list_operations", order.clone()).await;
+        assert_eq!(
+            before["operations"][0]["blocking"], "MATERIAL_SHORTAGE",
+            "{before}"
+        );
+        let seventh = advance(7).await;
+        let stock_at_receipt = business(&reader, &run, "mes_status", order.clone()).await;
+        assert_eq!(advance(7).await, seventh);
+        assert_eq!(
+            business(&reader, &run, "mes_status", order.clone()).await,
+            stock_at_receipt
+        );
+        let events = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+        let receipt_minutes: Vec<_> = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "receipt_arrival")
+            .map(|event| event["minute"].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            receipt_minutes.as_slice(),
+            if replenished { &[7][..] } else { &[] },
+            "{events}"
+        );
+        for minute in 8..=END {
+            advance(minute).await;
+        }
+        let status = business(&reader, &run, "mes_status", order).await;
+        assert_eq!(status["ok"], true, "{status}");
+        let ledger = status["ledger"].as_array().unwrap();
+        let entries = |kind| {
+            ledger
+                .iter()
+                .filter(|entry| entry["kind"] == kind)
+                .collect::<Vec<_>>()
+        };
+        let expected = usize::from(replenished);
+        let released = entries("work_order_release");
+        let receipts = entries("receipt");
+        let issues = entries("operation_material_issue");
+        let output = entries("finished_output_receipt");
+        assert_eq!(released.len(), expected, "{status}");
+        assert_eq!(receipts.len(), expected, "{status}");
+        assert_eq!(issues.len(), expected, "{status}");
+        assert_eq!(output.len(), expected, "{status}");
+        let sum = |rows: &[&Value], field: &str| {
+            rows.iter()
+                .map(|entry| entry[field].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        let received = sum(&receipts, "delta");
+        let issued = sum(&issues, "quantity");
+        let finished = sum(&output, "quantity");
+        assert_eq!(received, (expected * 10) as u64, "{status}");
+        assert_eq!(issued, received, "{status}");
+        assert_eq!(finished, received, "{status}");
+        assert_eq!(status["on_hand"], received - issued, "{status}");
+        let trend = call(
+            &host,
+            "read_production_trend",
+            json!({"run_id":run,"after_minute":END - 1}),
+        )
+        .await;
+        let units = &trend["trend"]["series"][0]["points"][0][1];
+        assert_eq!(units, &json!(expected * 10), "{trend}");
+        json!({"blocking_before":before["operations"][0]["blocking"],"release_count":released.len(),
+            "receipt_minute":receipt_minutes.first(),
+            "receipt_count":receipts.len(),"issue_count":issues.len(),"output_receipt_count":output.len(),
+            "received_quantity":received,"issued_quantity":issued,"finished_quantity":finished,
+            "qualified_units":units,"raw_on_hand":status["on_hand"]})
+    };
+    let baseline = observe("wa-without-replenishment", false).await;
+    let replenished = observe("wa-with-replenishment", true).await;
+    write_acceptance_evidence(
+        "p25-28-replenishment-contrast.json",
+        json!({
+            "case":"shortage_and_replenishment","origin":"mom-mcp-mock","end_minute":END,
+            "baseline":baseline,"replenished":replenished
         }),
     );
 }
