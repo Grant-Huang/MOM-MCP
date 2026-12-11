@@ -1,0 +1,21 @@
+{
+  "source": "training-cell",
+  "site": "WA-DEMO",
+  "observed_at": "2030-01-01T16:00:00+08:00",
+  "material": {
+    "NEED-101": {"work_order":"WO-101", "material":"STEEL-A", "location":"WH-1", "unit":"piece", "required":120, "available":80},
+    "NEED-102": {"work_order":"WO-102", "material":"STEEL-A", "location":"WH-2", "unit":"piece", "required":30, "available":0},
+    "NEED-103": {"work_order":"WO-103", "material":"INSERT-B", "location":"WH-1", "unit":"piece", "required":20, "available":45},
+    "NEED-104": {"work_order":"WO-104", "material":"INSERT-C", "location":"WH-1", "unit":"piece", "required":12, "available":null}
+  },
+  "lots": {
+    "LOT-A": {"material":"STEEL-A", "status":"quarantine", "booked_quantity":120, "issuable_quantity":0, "unit":"piece", "affected_work_orders":["WO-101","WO-102"]},
+    "LOT-B": {"material":"STEEL-A", "status":"released", "booked_quantity":80, "issuable_quantity":80, "unit":"piece", "affected_work_orders":[]},
+    "LOT-C": {"material":"INSERT-C", "status":"received", "booked_quantity":12, "issuable_quantity":null, "unit":"piece", "affected_work_orders":null}
+  },
+  "equipment": {
+    "MILL-01-DAY": {"resource":"MILL-01", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":21600, "ideal_seconds_per_piece":180, "total_pieces":100, "good_pieces":95},
+    "MILL-02-DAY": {"resource":"MILL-02", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":18000, "ideal_seconds_per_piece":null, "total_pieces":80, "good_pieces":76},
+    "MILL-03-DAY": {"resource":"MILL-03", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":0, "ideal_seconds_per_piece":180, "total_pieces":0, "good_pieces":0}
+  }
+}
