@@ -14,6 +14,7 @@ const domains = {
   erp: { label: "ERP", sources: ["Odoo", "Carbon"] },
 };
 const roles = { operator: "车间员工", inventory: "库存员工", analyst: "运营分析员" };
+const versions = { OpenMES: "faccc52", Odoo: "19.0 Community", Carbon: "05bd067c" };
 const operationSamples = [
   { domain: "mes", capability: "工单执行", operation: "读工单状态", id: "mes.work_order.read_status", roles: ["operator", "analyst"], maps: {
     OpenMES: ["工单详情 HTTP", "隔离接口验证"], Odoo: ["制造单 JSON-2", "隔离接口验证"], Carbon: ["Job 社区 REST", "隔离接口验证"],
@@ -41,10 +42,10 @@ function options(values, selected) {
 function providerCatalog() {
   return title("能力映射清单", "按业务域、能力和操作查阅各系统的来源映射与验证状态。", "MOM-MCP 提供者", "映射样本 · 只读")
     + panel("厂商能力映射", "同一业务操作可以有多个候选来源。厂商原始目录及版本仍以厂商资料为准。",
-      table("能力目录样本", ["业务域与能力", "业务操作", "候选来源", "原生入口", "验证状态"],
+      table("能力目录样本", ["业务域与能力", "业务操作", "候选来源与版本", "原生入口", "验证状态"],
         operationSamples.flatMap(({ domain, capability, operation, id, maps }) =>
           Object.entries(maps).map(([source, [endpoint, status]]) => [
-            `${domains[domain].label} · ${capability}`, `${operation}<br><code>${id}</code>`, source, endpoint,
+            `${domains[domain].label} · ${capability}`, `${operation}<br><code>${id}</code>`, `${source}<br><code>${versions[source]}</code>`, endpoint,
             chip(status, status === "后端夹具验证" ? "check" : ""),
           ]))))
     + `<p class="callout">例如「读工单状态」可映射到 Odoo、OpenMES 或 Carbon。工厂绑定 MES/MOM 后，客户端只看到该域选定的一个来源。<a href="#factory-tools">试一试工厂绑定 ↗</a></p>`;
