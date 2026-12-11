@@ -10,19 +10,29 @@
 <body>
   <aside class="sidebar">
     <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>MOM-MCP<span>制造运营分析</span></div></div>
-    <nav aria-label="分析工作台">
+    <nav id="factory-navigation" aria-label="模拟工厂">
       <a href="#overview" aria-current="page"><span aria-hidden="true">▦</span>车间概览</a>
       <a href="#flow"><span aria-hidden="true">⇥</span>工单流转</a>
       <a href="#quality"><span aria-hidden="true">◇</span>质量与返工</a>
       <a href="#equipment"><span aria-hidden="true">⌁</span>设备运维</a>
       <a href="#inventory"><span aria-hidden="true">▤</span>供需与库存</a>
       <a href="#workforce"><span aria-hidden="true">◉</span>动线与技能</a>
+      <a href="#factory-tools"><span aria-hidden="true">≡</span>启用工具自测</a>
+    </nav>
+    <nav id="provider-navigation" aria-label="MOM-MCP 提供者" hidden>
+      <a href="#provider"><span aria-hidden="true">▤</span>能力映射清单</a>
     </nav>
     <nav class="secondary" aria-label="接入"><a href="#sources"><span aria-hidden="true">↔</span>数据来源与接入</a></nav>
     <div class="sidebar-footer"><span class="online-dot"></span><div>只读分析原型<br><small>使用固定验收数据</small></div></div>
   </aside>
   <main>
-    <header class="topbar"><span>运营工作台</span><a href="#sources" class="source-link">数据来源 <span aria-hidden="true">↗</span></a></header>
+    <header class="topbar">
+      <nav class="view-switch" aria-label="工作视图">
+        <a href="#overview" id="factory-view" aria-current="true">模拟工厂</a>
+        <a href="#provider" id="provider-view">MOM-MCP 提供者</a>
+      </nav>
+      <a href="#sources" class="source-link">数据来源 <span aria-hidden="true">↗</span></a>
+    </header>
     <div class="shell" id="screen" aria-live="polite"></div>
   </main>
 </body>

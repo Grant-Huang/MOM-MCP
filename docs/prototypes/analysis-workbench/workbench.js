@@ -7,6 +7,86 @@ const table = (caption, columns, rows) => `<div class="table-wrap"><table class=
 const title = (heading, detail, mode = "演练样本", scope = "W-A · 合成业务数据") => `<div class="heading"><div><p class="context">${mode}</p><h1>${heading}</h1><p>${detail}</p></div><div class="scope"><strong>${scope}</strong>${mode === "演练样本" ? "各指标按所属记录窗口展示" : "固定验收记录 · 非实时"}</div></div>`;
 const panel = (heading, detail, content) => `<section class="panel"><h2>${heading}</h2><p>${detail}</p>${content}</section>`;
 const chip = (text, type = "") => `<span class="badge ${type}">${text}</span>`;
+
+// These are scoped catalog samples. Source names and operation IDs are illustrative.
+const domains = {
+  mes: { label: "MES/MOM", sources: ["OpenMES", "Odoo", "Carbon"] },
+  erp: { label: "ERP", sources: ["Odoo", "Carbon"] },
+};
+const roles = { operator: "车间员工", inventory: "库存员工", analyst: "运营分析员" };
+const operationSamples = [
+  { domain: "mes", capability: "工单执行", operation: "读工单状态", id: "mes.work_order.read_status", roles: ["operator", "analyst"], maps: {
+    OpenMES: ["工单详情 HTTP", "隔离接口验证"], Odoo: ["制造单 JSON-2", "隔离接口验证"], Carbon: ["Job 社区 REST", "隔离接口验证"],
+  } },
+  { domain: "mes", capability: "设备效率", operation: "读产线日 OEE", id: "mes.line.read_oee_day", roles: ["analyst"], maps: {
+    OpenMES: ["日产线 OEE HTTP", "隔离接口验证"],
+  } },
+  { domain: "erp", capability: "库存台账", operation: "读实物盘点差异", id: "erp.inventory.read_cycle_count", roles: ["inventory", "analyst"], maps: {
+    Odoo: ["库存量 JSON-2", "隔离接口验证"],
+  } },
+  { domain: "erp", capability: "库存台账", operation: "读台账余额变化", id: "erp.inventory.read_balance_change", roles: ["inventory", "analyst"], maps: {
+    Carbon: ["原生余额 SQL / PostgREST", "后端夹具验证"],
+  } },
+];
+const factory = {
+  bindings: { mes: "OpenMES", erp: "Odoo" },
+  enabled: new Set(operationSamples.map(({ id }) => id)),
+  role: "analyst",
+};
+
+function options(values, selected) {
+  return values.map(([value, label]) => `<option value="${value}"${value === selected ? " selected" : ""}>${label}</option>`).join("");
+}
+
+function providerCatalog() {
+  return title("能力映射清单", "按业务域、能力和操作查阅各系统的来源映射与验证状态。", "MOM-MCP 提供者", "映射样本 · 只读")
+    + panel("厂商能力映射", "同一业务操作可以有多个候选来源。厂商原始目录及版本仍以厂商资料为准。",
+      table("能力目录样本", ["业务域与能力", "业务操作", "候选来源", "原生入口", "验证状态"],
+        operationSamples.flatMap(({ domain, capability, operation, id, maps }) =>
+          Object.entries(maps).map(([source, [endpoint, status]]) => [
+            `${domains[domain].label} · ${capability}`, `${operation}<br><code>${id}</code>`, source, endpoint,
+            chip(status, status === "后端夹具验证" ? "check" : ""),
+          ]))))
+    + `<p class="callout">例如「读工单状态」可映射到 Odoo、OpenMES 或 Carbon。工厂绑定 MES/MOM 后，客户端只看到该域选定的一个来源。<a href="#factory-tools">试一试工厂绑定 ↗</a></p>`;
+}
+
+function factoryTools() {
+  const field = (name, label, values, selected) => `<div class="tool-field"><label for="factory-${name}">${label}</label>
+    <select id="factory-${name}" name="${name}">${options(values, selected)}</select></div>`;
+  const bindingFields = Object.entries(domains).map(([domain, { label, sources }]) => field(
+    domain, `${label} 来源`, [["", "未绑定"], ...sources.map(source => [source, source])], factory.bindings[domain],
+  )).join("");
+  const enableFields = operationSamples.map(({ domain, id, operation }) =>
+    `<label class="tool-toggle"><input type="checkbox" name="operation" value="${id}"${factory.enabled.has(id) ? " checked" : ""}> <span>${operation}<small>${domains[domain].label}</small></span></label>`).join("");
+  return title("启用工具自测", "为每个业务域选一个来源，再切换员工角色核对可见工具。", "模拟工厂", "W-A · 本页自测配置")
+    + `<form id="factory-tool-form" class="grid">
+      ${panel("业务域与员工", "同一个系统可分别绑定到 ERP 和 MES/MOM。", `<div class="tool-controls">${bindingFields}
+      ${field("role", "员工角色", Object.entries(roles), factory.role)}</div>`)}
+      ${panel("工厂启用的操作", "启用后仍需检查所选来源的映射和员工权限。", `<div class="tool-choices">${enableFields}</div>`)}
+    </form><div id="factory-tool-results" aria-live="polite"></div>`;
+}
+
+function renderFactoryToolResults() {
+  const visible = [];
+  const excluded = [];
+  for (const item of operationSamples) {
+    const source = factory.bindings[item.domain];
+    const mapping = item.maps[source];
+    let reason;
+    if (!factory.enabled.has(item.id)) reason = "工厂未启用";
+    else if (!source) reason = "业务域未绑定";
+    else if (!mapping) reason = "所选来源未接入此操作";
+    else if (!item.roles.includes(factory.role)) reason = "当前角色无权限";
+    if (reason) excluded.push([item.operation, domains[item.domain].label, source || "—", reason]);
+    else visible.push([item.operation, `<code>${item.id}</code>`, source, mapping[1]]);
+  }
+  document.querySelector("#factory-tool-results").innerHTML = `<div class="grid tool-results">
+    ${panel("客户端可见工具", `${roles[factory.role]}可见 ${visible.length} 项。此处是发现预览。`, visible.length
+      ? table("此角色的工具列表", ["操作", "工具 ID", "唯一来源", "验证状态"], visible) : `<p class="empty-state">当前条件下没有可见工具。</p>`)}
+    ${panel("未出现的操作", "查看当前配置下各操作未显示的首个原因。", excluded.length
+      ? table("排除记录", ["操作", "业务域", "已选来源", "原因"], excluded) : `<p class="empty-state">当前样本操作均可见。</p>`)}
+    </div><p class="callout">预览取工厂启用、所选来源已接入和角色有权限的交集。来源缺少映射时，该操作留在排除记录中。自测配置仅在本页会话生效。</p>`;
+}
 const phases = [
   ["等物料", 60, "waiting"], ["换型", 20, "other"], ["加工", 120, "process"],
   ["待检", 40, "waiting"], ["返工", 30, "rework"], ["移交", 30, "other"],
@@ -28,6 +108,8 @@ const sourceCards = () => `<div class="sources">
 </div>`;
 
 const pages = {
+  provider: providerCatalog,
+  "factory-tools": factoryTools,
   overview: () => title("车间运营概览", "从等待、质量、停机和库存异常进入证据明细。") + `<div class="metrics">
     ${metric("记录到的工单等待", "100", "分钟", "WO-101 · 等物料与待检", "flow")}
     ${metric("一次通过率", "89.80%", "", "首检结果覆盖 98 / 100 件", "quality")}
@@ -49,7 +131,26 @@ const pages = {
 function render() {
   const hash = location.hash.slice(1);
   const page = Object.hasOwn(pages, hash) ? hash : "overview";
+  const provider = page === "provider";
+  document.querySelector("#factory-navigation").hidden = provider;
+  document.querySelector("#provider-navigation").hidden = !provider;
+  for (const [id, active] of [["factory-view", !provider], ["provider-view", provider]]) {
+    const link = document.getElementById(id);
+    if (active) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
+  }
   screen.innerHTML = pages[page]();
+  if (page === "factory-tools") {
+    renderFactoryToolResults();
+    document.querySelector("#factory-tool-form").addEventListener("change", ({ target }) => {
+      if (target.name === "operation") {
+        if (target.checked) factory.enabled.add(target.value);
+        else factory.enabled.delete(target.value);
+      } else if (target.name === "role") factory.role = target.value;
+      else factory.bindings[target.name] = target.value;
+      renderFactoryToolResults();
+    });
+  }
   for (const link of document.querySelectorAll(".sidebar nav a")) {
     if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
