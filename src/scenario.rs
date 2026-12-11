@@ -1266,6 +1266,28 @@ impl Scenarios {
         self.read_only_run.is_some()
     }
 
+    /// 世界协议专用：只读地读取已交付事件页。
+    ///
+    /// 与公开网关 `read_events` 的区别只有一点：不受网关输入里 `after ≤ 10000` 的上限约束，
+    /// 这样长运行的事件游标不会越过上限而无法续读。仍然只读、仍然按事件位置返回，行为与网关一致。
+    pub(crate) fn world_read_events(
+        &self,
+        run: &str,
+        after: u64,
+        limit: u64,
+    ) -> anyhow::Result<Value> {
+        let args = json!({"run_id": run, "after": after, "limit": limit})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        Ok(
+            match self.dispatch("read_events", &args, ScenarioAccess::ReadOnly, None)? {
+                Ok(value) => value,
+                Err(rejection) => rejection.json(),
+            },
+        )
+    }
+
     pub fn invoke(
         &self,
         name: &str,

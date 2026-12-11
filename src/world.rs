@@ -1,0 +1,331 @@
+//! World Protocol v1 服务端（只读）。
+//!
+//! 协议规范：AgentPod 仓库 `docs/WORLD_PROTOCOL.md`；本仓说明见 `docs/WORLD_PROTOCOL.md`。
+//! 本服务把"工厂世界"的差异（运行、事件游标、业务读工具）收在内部，对外只给三个工具：
+//! `world.describe`、`world.observe`、`world.subscribe`。
+//!
+//! 约束：
+//! - 一个连接绑定一个运行，由启动参数 `--world-run` 决定；协议里没有 run 选择参数，调用方无法读别的运行。
+//! - 只读：内部只经只读网关（`ScenarioAccess::ReadOnly`）取数，不暴露任何写、推进、干预或评测工具。
+//! - 公开侧只用制造业务语义：对象类型 `work_order`，不出现种子、模型、夹具等。
+//! - 底层失败显式报错，不回退到缓存或其他运行。
+
+use rmcp::model::{Tool, ToolAnnotations};
+use serde_json::{Map, Value, json};
+
+use crate::{catalog::ScenarioAccess, scenario::Scenarios};
+
+pub const DESCRIBE: &str = "world.describe";
+pub const OBSERVE: &str = "world.observe";
+pub const SUBSCRIBE: &str = "world.subscribe";
+
+const PROTOCOL_VERSION: u64 = 1;
+const OBJECT_WORK_ORDER: &str = "work_order";
+/// 单次 observe 默认返回的工单数与协议允许的上限。
+const DEFAULT_OBSERVE: usize = 50;
+const MAX_LIMIT: u64 = 1000;
+/// 业务读工具 `list_work_orders` 的单页上限。
+const LIST_PAGE: usize = 100;
+const DEFAULT_EVENTS: u64 = 100;
+
+/// 一个绑定了运行的世界。
+#[derive(Clone)]
+pub struct World {
+    scenarios: Scenarios,
+    run: String,
+}
+
+fn fail(code: &str, message: &str) -> Value {
+    json!({"ok": false, "code": code, "message": message})
+}
+
+/// 底层网关的失败码 → 协议错误码。
+fn map_failure(source: &Value) -> Value {
+    let code = match source["code"].as_str().unwrap_or("") {
+        "INVALID_ARGUMENT" => "INVALID_ARGUMENT",
+        "ACCESS_DENIED" => "ACCESS_DENIED",
+        "INVALID_CURSOR" => "CURSOR_EXPIRED",
+        // 运行关闭、不存在或其他内部原因：底层不可用，不回退
+        _ => "WORLD_UNAVAILABLE",
+    };
+    fail(code, "world source rejected the request")
+}
+
+fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
+impl World {
+    /// 绑定到指定运行；运行不存在则启动失败（不静默降级）。
+    pub fn new(scenarios: Scenarios, run: String) -> anyhow::Result<Self> {
+        let world = Self { scenarios, run };
+        let view = world.gateway("get_run", json!({"run_id": world.run}))?;
+        anyhow::ensure!(
+            view["ok"] == true,
+            "Cannot bind the world to the requested run"
+        );
+        Ok(world)
+    }
+
+    /// 协议公开的三个工具（均只读）。
+    pub fn tools() -> Vec<Tool> {
+        let schemas = [
+            (
+                DESCRIBE,
+                "Describe what this world offers: access level, object types, event kinds.",
+                json!({"type":"object","additionalProperties":false}),
+            ),
+            (
+                OBSERVE,
+                "Read the current state of objects in this world as a snapshot, with a cursor for later events.",
+                json!({"type":"object","additionalProperties":false,"required":["selection"],"properties":{
+                    "selection":{"type":"object","additionalProperties":false,"required":["type"],
+                        "properties":{"type":{"type":"string","minLength":1,"maxLength":64},
+                                      "id":{"type":"string","minLength":1,"maxLength":256}}},
+                    "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
+            ),
+            (
+                SUBSCRIBE,
+                "Read events published after a cursor. Events carry stable ids; an empty page still returns a cursor.",
+                json!({"type":"object","additionalProperties":false,"required":["cursor"],"properties":{
+                    "cursor":{"type":"string","minLength":1,"maxLength":64},
+                    "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
+            ),
+        ];
+        schemas
+            .into_iter()
+            .map(|(name, description, input)| {
+                let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
+                tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
+                tool
+            })
+            .collect()
+    }
+
+    /// 调用一个协议工具。业务失败以 `{ok:false, code}` 返回；`Err` 只表示内部故障。
+    pub fn invoke(&self, name: &str, args: Map<String, Value>) -> anyhow::Result<Value> {
+        match name {
+            DESCRIBE if args.is_empty() => Ok(self.describe()),
+            DESCRIBE => Ok(fail("INVALID_ARGUMENT", "no arguments expected")),
+            OBSERVE => self.observe(&args),
+            SUBSCRIBE => self.subscribe(&args),
+            _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
+        }
+    }
+
+    pub fn is_world_tool(name: &str) -> bool {
+        matches!(name, DESCRIBE | OBSERVE | SUBSCRIBE)
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "ok": true, "protocol_version": PROTOCOL_VERSION,
+            "capabilities": {
+                // 只读世界通道：可观测、可订阅，没有写。写入阶段另行设计
+                "access_mode": "evented",
+                "object_types": [OBJECT_WORK_ORDER],
+                // 事件种类随场景变化，不在此限定
+                "event_kinds": [],
+                // 快照由多次读取拼成，与游标不在同一边界；客户端按事件 id 去重
+                "snapshot_consistency": "per_source",
+                "actions": []
+            }
+        })
+    }
+
+    fn observe(&self, args: &Map<String, Value>) -> anyhow::Result<Value> {
+        if args.keys().any(|k| k != "selection" && k != "limit") {
+            return Ok(fail("INVALID_ARGUMENT", "unknown field"));
+        }
+        let Some(selection) = args.get("selection").and_then(Value::as_object) else {
+            return Ok(fail("INVALID_ARGUMENT", "selection is required"));
+        };
+        if selection.keys().any(|k| k != "type" && k != "id") {
+            return Ok(fail("INVALID_ARGUMENT", "unknown selection field"));
+        }
+        let Some(kind) = selection
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(fail("INVALID_ARGUMENT", "selection.type is required"));
+        };
+        let id = match selection.get("id") {
+            None => None,
+            Some(v) => match v.as_str().filter(|s| !s.is_empty()) {
+                Some(s) => Some(s.to_owned()),
+                None => {
+                    return Ok(fail(
+                        "INVALID_ARGUMENT",
+                        "selection.id must be a non-empty string",
+                    ));
+                }
+            },
+        };
+        let limit = match args.get("limit") {
+            None => DEFAULT_OBSERVE,
+            Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
+                Some(n) => n as usize,
+                None => return Ok(fail("INVALID_ARGUMENT", "limit out of range")),
+            },
+        };
+        if kind != OBJECT_WORK_ORDER {
+            return Ok(fail("UNSUPPORTED_CAPABILITY", "object type is not offered"));
+        }
+
+        // 先取事件游标，再读业务数据：期间若有新事件，客户端续读时会重复收到已体现在快照里的事件
+        //（按事件 id 去重即可）；反过来则会漏事件。
+        let run = self.gateway("get_run", json!({"run_id": self.run}))?;
+        if run["ok"] != true || run["closed"] == true {
+            return Ok(fail("WORLD_UNAVAILABLE", "world source is not available"));
+        }
+        let Some(cursor) = run["event_cursor"].as_u64() else {
+            return Ok(fail("WORLD_UNAVAILABLE", "world source returned no cursor"));
+        };
+        let observed_at = now_rfc3339();
+
+        let orders = match id {
+            Some(id) => match self.business("get_work_order", json!({"work_order": id}))? {
+                Ok(order) => vec![order],
+                // 不存在与不可见不区分：返回空，不泄露存在性
+                Err(e) if e["code"] == "WORK_ORDER_NOT_FOUND" => Vec::new(),
+                Err(e) => return Ok(map_failure(&e)),
+            },
+            None => match self.list_orders(limit)? {
+                Ok(v) => v,
+                Err(e) => return Ok(map_failure(&e)),
+            },
+        };
+        let mut objects = Vec::with_capacity(orders.len());
+        for order in orders {
+            let Some(number) = order["work_order"].as_str() else {
+                return Ok(fail("INVALID_SOURCE_RESPONSE", "work order without number"));
+            };
+            let mut state = order.as_object().cloned().unwrap_or_default();
+            state.remove("ok");
+            objects.push(json!({
+                "ref": {"type": OBJECT_WORK_ORDER, "id": number},
+                "state": state,
+                "observed_at": observed_at,
+            }));
+        }
+        let mut out = json!({
+            "ok": true, "protocol_version": PROTOCOL_VERSION,
+            "objects": objects, "as_of": observed_at,
+            "cursor": cursor.to_string(), "consistency": "per_source",
+        });
+        if let Some(clock) = run["clock"].as_u64() {
+            out["clock"] = clock.into();
+        }
+        Ok(out)
+    }
+
+    fn subscribe(&self, args: &Map<String, Value>) -> anyhow::Result<Value> {
+        if args.keys().any(|k| k != "cursor" && k != "limit") {
+            return Ok(fail("INVALID_ARGUMENT", "unknown field"));
+        }
+        let Some(cursor) = args.get("cursor").and_then(Value::as_str) else {
+            return Ok(fail("INVALID_ARGUMENT", "cursor is required"));
+        };
+        let limit = match args.get("limit") {
+            None => DEFAULT_EVENTS,
+            Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
+                Some(n) => n,
+                None => return Ok(fail("INVALID_ARGUMENT", "limit out of range")),
+            },
+        };
+        // 游标是不透明字符串；本实现内部是事件位置。无法识别的一律按过期处理，不当成功
+        let Some(after) = cursor
+            .chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| cursor.parse::<u64>().ok())
+            .flatten()
+        else {
+            return Ok(fail("CURSOR_EXPIRED", "cursor not recognised"));
+        };
+        // 经专用入口读取：不受公开网关 `after ≤ 10000` 的限制，长运行也能续读
+        let page = self.scenarios.world_read_events(&self.run, after, limit)?;
+        if page["ok"] != true {
+            return Ok(map_failure(&page));
+        }
+        let (Some(events), Some(next)) = (page["events"].as_array(), page["event_cursor"].as_u64())
+        else {
+            return Ok(fail("INVALID_SOURCE_RESPONSE", "event page malformed"));
+        };
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            let (Some(position), Some(kind)) = (event["cursor"].as_u64(), event["kind"].as_str())
+            else {
+                return Ok(fail("INVALID_SOURCE_RESPONSE", "event malformed"));
+            };
+            let payload = match &event["payload"] {
+                Value::Object(_) => event["payload"].clone(),
+                other => json!({"value": other}),
+            };
+            let mut item = json!({
+                // 来源事件没有独立 id：用"运行 + 位置"构造，同一位置永远是同一事件
+                "id": format!("{}:{position}", self.run),
+                "kind": kind,
+                "payload": payload,
+            });
+            // 来源只有虚拟分钟，没有 UTC 时间：放进 clock，不伪造 occurred_at
+            if let Some(minute) = event["minute"].as_u64() {
+                item["clock"] = minute.into();
+            }
+            out.push(item);
+        }
+        // 空页时 event_cursor 等于入参 after：游标不回退
+        Ok(json!({
+            "ok": true, "protocol_version": PROTOCOL_VERSION,
+            "events": out, "next_cursor": next.to_string(),
+        }))
+    }
+
+    /// 经只读网关调用一个网关工具。
+    fn gateway(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        self.scenarios.invoke(
+            name,
+            args.as_object().cloned().unwrap_or_default(),
+            ScenarioAccess::ReadOnly,
+        )
+    }
+
+    /// 经只读网关代调一个业务读工具；业务失败放在内层 Err。
+    fn business(&self, name: &str, arguments: Value) -> anyhow::Result<Result<Value, Value>> {
+        let v = self.gateway(
+            "call_tool",
+            json!({"run_id": self.run, "name": name, "arguments": arguments}),
+        )?;
+        Ok(if v["ok"] == false { Err(v) } else { Ok(v) })
+    }
+
+    /// 翻页读取工单，直到凑够 `limit` 或没有下一页。
+    fn list_orders(&self, limit: usize) -> anyhow::Result<Result<Vec<Value>, Value>> {
+        let mut out: Vec<Value> = Vec::new();
+        let mut after: Option<String> = None;
+        while out.len() < limit {
+            let mut args = json!({"limit": LIST_PAGE.min(limit - out.len())});
+            if let Some(a) = &after {
+                args["after_work_order"] = a.clone().into();
+            }
+            let page = match self.business("list_work_orders", args)? {
+                Ok(p) => p,
+                Err(e) => return Ok(Err(e)),
+            };
+            let Some(orders) = page["orders"].as_array() else {
+                return Ok(Err(json!({"ok": false, "code": "INVALID_SOURCE_RESPONSE"})));
+            };
+            out.extend(orders.iter().cloned());
+            match page["next_after_work_order"].as_str() {
+                Some(next) if !orders.is_empty() => after = Some(next.to_owned()),
+                _ => break,
+            }
+        }
+        Ok(Ok(out))
+    }
+}
