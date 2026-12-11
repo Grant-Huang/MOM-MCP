@@ -66,5 +66,32 @@
       "opening_on_hand":30, "closing_on_hand":36, "closing_issuable":30,
       "movements":{"receipts":10, "production_issues":5, "transfers_in":0, "transfers_out":0, "other_net":0}, "layers":null
     }
+  },
+  "demand": {
+    "GEAR-A-DAY": {"item":"GEAR-A", "fulfillment_scope":"WA-FINISHED", "unit":"piece", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "firm_due_quantity":120, "opening_eligible_quantity":30, "other_eligible_receipts":20, "released_good_production":100},
+    "GEAR-B-DAY": {"item":"GEAR-B", "fulfillment_scope":"WA-FINISHED", "unit":"piece", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "firm_due_quantity":100, "opening_eligible_quantity":10, "other_eligible_receipts":0, "released_good_production":60},
+    "GEAR-C-DAY": {"item":"GEAR-C", "fulfillment_scope":"WA-FINISHED", "unit":"piece", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "firm_due_quantity":null, "opening_eligible_quantity":20, "other_eligible_receipts":0, "released_good_production":40}
+  },
+  "quality": {
+    "GEAR-A-MILL": {"item":"GEAR-A", "operation":"FINAL-GAUGE", "work_center":"MILL", "entered_from":"2030-01-01T08:00:00+08:00", "entered_until":"2030-01-01T14:00:00+08:00", "outcomes_as_of":"2030-01-01T16:00:00+08:00", "outcomes":{"entered":100, "passed_first":88, "passed_after_rework":6, "scrapped_after_rework":2, "scrapped_without_rework":1, "in_rework":1, "failed_awaiting_disposition":0, "passed_with_first_result_unknown":0, "scrapped_with_first_result_unknown":0, "both_results_unknown":2}},
+    "GEAR-B-MILL": {"item":"GEAR-B", "operation":"FINAL-GAUGE", "work_center":"MILL", "entered_from":"2030-01-01T08:00:00+08:00", "entered_until":"2030-01-01T14:00:00+08:00", "outcomes_as_of":"2030-01-01T16:00:00+08:00", "outcomes":{"entered":12, "passed_first":0, "passed_after_rework":0, "scrapped_after_rework":0, "scrapped_without_rework":0, "in_rework":0, "failed_awaiting_disposition":0, "passed_with_first_result_unknown":3, "scrapped_with_first_result_unknown":1, "both_results_unknown":8}}
+  },
+  "preventive": {
+    "MILL-01-PM": {
+      "equipment":"MILL-01", "cutoff":"2030-01-01T15:00:00+08:00",
+      "due_tasks":[
+        {"task_ref":"PM-01", "due_at":"2029-12-31T12:00:00+08:00", "completed_at":null, "cancelled_at":null},
+        {"task_ref":"PM-02", "due_at":"2030-01-01T13:00:00+08:00", "completed_at":"2030-01-01T15:30:00+08:00", "cancelled_at":null},
+        {"task_ref":"PM-03", "due_at":"2030-01-01T10:00:00+08:00", "completed_at":"2030-01-01T09:45:00+08:00", "cancelled_at":null},
+        {"task_ref":"PM-04", "due_at":"2030-01-01T11:00:00+08:00", "completed_at":"2030-01-01T11:25:00+08:00", "cancelled_at":null},
+        {"task_ref":"PM-05", "due_at":"2030-01-01T12:00:00+08:00", "completed_at":null, "cancelled_at":"2030-01-01T10:00:00+08:00"},
+        {"task_ref":"PM-06", "due_at":"2030-01-01T15:00:00+08:00", "completed_at":null, "cancelled_at":null}
+      ]
+    },
+    "MILL-02-PM": {"equipment":"MILL-02", "cutoff":"2030-01-01T15:00:00+08:00", "due_tasks":null}
+  },
+  "cycle_counts": {
+    "STEEL-A-COUNT": {"item":"STEEL-A", "location":"WH-1", "unit":"piece", "book_as_of":"2030-01-01T08:00:00+08:00", "counted_at":"2030-01-01T10:00:00+08:00", "book_on_hand":150, "counted_on_hand":139, "movement_to_count":-6},
+    "INSERT-B-COUNT": {"item":"INSERT-B", "location":"WH-2", "unit":"piece", "book_as_of":"2030-01-01T08:00:00+08:00", "counted_at":"2030-01-01T10:00:00+08:00", "book_on_hand":20, "counted_on_hand":20, "movement_to_count":null}
   }
 }
