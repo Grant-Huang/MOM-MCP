@@ -427,6 +427,19 @@ mod tests {
             .clone();
         assert_eq!(missing_time["book_at_count"], Value::Null);
         assert_eq!(missing_time["physical_variance"], Value::Null);
+        let source_count = &mut data["cycle_counts"]["INSERT-B-COUNT"];
+        source_count["movement_to_count"] = Value::Null;
+        source_count["recorded_book_at_count"] = json!(18);
+        let source_basis = Analysis::load(&serde_json::to_vec(&data).unwrap())
+            .unwrap()
+            .read(CYCLE_COUNT, "INSERT-B-COUNT")
+            .unwrap()["evidence"]
+            .clone();
+        assert_eq!(source_basis["book_at_count"], "18");
+        assert_eq!(source_basis["physical_variance"], "-18");
+        assert_eq!(source_basis["count"]["counted_at"], Value::Null);
+        data["cycle_counts"]["INSERT-B-COUNT"]["movement_to_count"] = json!(1);
+        assert!(Analysis::load(&serde_json::to_vec(&data).unwrap()).is_err());
     }
 
     #[test]
@@ -521,6 +534,7 @@ mod tests {
         let analysis = Analysis::load(SNAPSHOT).unwrap();
         let steel = analysis.read(INVENTORY, "STEEL-A-WH-1-WEEK").unwrap()["evidence"].clone();
         assert_eq!(steel["closing_variance"], "0");
+        assert_eq!(steel["net_on_hand_change"], "-30");
         assert_eq!(
             steel["age_quantities"],
             json!({"under_30_days":70,"from_30_to_89_days":45,"at_least_90_days":20,"unknown_age":15})

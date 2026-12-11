@@ -305,6 +305,7 @@ impl Inventory {
         // fit the output contract without integer JSON range loss.
         json!({"stock_window":self,"closing_variance":variance.map(|v| v.to_string()),
             "negative_closing_balance":self.closing_on_hand < 0,
+            "net_on_hand_change":self.opening_on_hand.map(|opening| (i128::from(self.closing_on_hand)-i128::from(opening)).to_string()),
             "historical_coverage_days":coverage,"age_quantities":age})
     }
 }
