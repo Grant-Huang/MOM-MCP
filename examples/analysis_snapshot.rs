@@ -13,9 +13,43 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[path = "analysis_snapshot/operations.rs"]
+mod operations;
+use operations::{Flow, Inventory, Maintenance};
+
 const MATERIAL: &str = "read_material_readiness";
 const LOT: &str = "read_batch_impact";
 const EQUIPMENT: &str = "read_equipment_efficiency";
+const FLOW: &str = "read_work_order_flow";
+const MAINTENANCE: &str = "read_equipment_maintenance";
+const INVENTORY: &str = "read_inventory_window";
+
+const TOOLS: [(&str, &str); 6] = [
+    (
+        MATERIAL,
+        "Read material required, available and short for one work order and location.",
+    ),
+    (
+        LOT,
+        "Read a material batch's status, issuable quantity and affected work orders.",
+    ),
+    (
+        EQUIPMENT,
+        "Read the inputs and ratios for a production window on one line or equipment.",
+    ),
+    (
+        FLOW,
+        "Read one work order's processing, waits, changeover, rework and delivery timing.",
+    ),
+    (
+        MAINTENANCE,
+        "Read equipment failures, outage time and restoration metrics for one window.",
+    ),
+    (
+        INVENTORY,
+        "Read one item's stock balances, movements, receipt age and historical coverage at a location.",
+    ),
+];
 
 #[derive(Parser)]
 struct Args {
@@ -32,6 +66,12 @@ struct Snapshot {
     material: BTreeMap<String, Material>,
     lots: BTreeMap<String, Lot>,
     equipment: BTreeMap<String, Equipment>,
+    #[serde(default)]
+    flow: BTreeMap<String, Flow>,
+    #[serde(default)]
+    maintenance: BTreeMap<String, Maintenance>,
+    #[serde(default)]
+    inventory: BTreeMap<String, Inventory>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -117,7 +157,7 @@ struct Analysis(Arc<Snapshot>);
 
 impl Analysis {
     fn load(snapshot: &[u8]) -> anyhow::Result<Self> {
-        let data: Snapshot = serde_json::from_slice(snapshot)?;
+        let mut data: Snapshot = serde_json::from_slice(snapshot)?;
         anyhow::ensure!(
             !data.site.trim().is_empty() && !data.source.trim().is_empty(),
             "Missing site or source"
@@ -128,6 +168,15 @@ impl Analysis {
                 .all(|window| window.from < window.until && window.until <= data.observed_at),
             "Invalid or unclosed production window"
         );
+        for flow in data.flow.values_mut() {
+            flow.validate(data.observed_at)?;
+        }
+        for maintenance in data.maintenance.values() {
+            maintenance.validate(data.observed_at)?;
+        }
+        for inventory in data.inventory.values() {
+            inventory.validate(data.observed_at)?;
+        }
         Ok(Self(Arc::new(data)))
     }
 
@@ -151,6 +200,9 @@ impl Analysis {
                 let window = data.equipment.get(reference)?;
                 json!({"window":window,"ratios":window.figures()})
             }
+            FLOW => data.flow.get(reference)?.evidence(data.observed_at),
+            MAINTENANCE => data.maintenance.get(reference)?.evidence(),
+            INVENTORY => data.inventory.get(reference)?.evidence(),
             _ => return None,
         };
         Some(
@@ -174,27 +226,14 @@ impl ServerHandler for Analysis {
     ) -> Result<ListToolsResult, ErrorData> {
         let input = json!({"type":"object","additionalProperties":false,"required":["reference"],
             "properties":{"reference":{"type":"string","minLength":1,"maxLength":128}}});
-        let tools = [
-            (
-                MATERIAL,
-                "Read material required, available and short for one work order and location.",
-            ),
-            (
-                LOT,
-                "Read a material batch's status, issuable quantity and affected work orders.",
-            ),
-            (
-                EQUIPMENT,
-                "Read the inputs and ratios for a production window on one line or equipment.",
-            ),
-        ]
-        .into_iter()
-        .map(|(name, description)| {
-            let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
-            tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
-            tool
-        })
-        .collect();
+        let tools = TOOLS
+            .into_iter()
+            .map(|(name, description)| {
+                let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
+                tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
+                tool
+            })
+            .collect();
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -203,7 +242,7 @@ impl ServerHandler for Analysis {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if !matches!(request.name.as_ref(), MATERIAL | LOT | EQUIPMENT) {
+        if !TOOLS.iter().any(|(name, _)| *name == request.name.as_ref()) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let args = request.arguments.unwrap_or_default();
@@ -239,6 +278,138 @@ mod tests {
     use super::*;
 
     const SNAPSHOT: &[u8] = include_bytes!("../fixtures/analysis-snapshot.json");
+
+    #[test]
+    fn treats_unclassified_time_and_missing_flow_as_gaps() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let complete = analysis.read(FLOW, "WO-101").unwrap()["evidence"].clone();
+        assert_eq!(complete["elapsed_seconds"], 21600.0);
+        assert_eq!(complete["overdue_seconds"], 1800.0);
+        assert_eq!(complete["on_time"], false);
+        assert_eq!(complete["time_breakdown"]["unclassified_seconds"], 1200.0);
+        assert_eq!(
+            complete["time_breakdown"]["observed_waiting_seconds"],
+            6000.0
+        );
+        assert_eq!(
+            complete["time_breakdown"]["by_activity_seconds"]["processing"],
+            9600.0
+        );
+        assert_eq!(
+            complete["time_breakdown"]["by_work_center_seconds"]["QC"]["waiting_for_quality"],
+            2400.0
+        );
+        let open = analysis.read(FLOW, "WO-102").unwrap()["evidence"].clone();
+        assert_eq!(open["on_time"], Value::Null);
+        assert_eq!(open["overdue_seconds"], 3600.0);
+        assert_eq!(open["time_breakdown"], Value::Null);
+
+        let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        let segments = snapshot["flow"]["WO-101"]["segments"]
+            .as_array_mut()
+            .unwrap();
+        segments.reverse();
+        let sorted = Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert_eq!(sorted.read(FLOW, "WO-101").unwrap()["evidence"], complete);
+        snapshot["flow"]["WO-101"]["segments"][0]["from"] = json!("2030-01-01T12:50:00+08:00");
+        assert!(Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).is_err());
+    }
+
+    #[test]
+    fn counts_overlapping_stops_once_and_averages_completed_restorations() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let metrics = |reference| {
+            analysis.read(MAINTENANCE, reference).unwrap()["evidence"]["metrics"].clone()
+        };
+        let noisy = metrics("MILL-01-SHIFT");
+        assert_eq!(noisy["observed_failure_downtime_seconds"], 4200.0);
+        assert_eq!(noisy["reported_seconds_by_reason"]["coolant"], 600.0);
+        assert_eq!(noisy["open_failure_count"], 1);
+        assert_eq!(noisy["mean_time_to_restore_seconds"], 1500.0);
+        assert_eq!(noisy["observed_operating_seconds_per_failure"], 7200.0);
+        assert_eq!(metrics("MILL-02-SHIFT")["failure_count"], 0);
+        assert_eq!(
+            metrics("MILL-02-SHIFT")["observed_operating_seconds_per_failure"],
+            Value::Null
+        );
+        assert_eq!(metrics("MILL-03-SHIFT"), Value::Null);
+        let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        snapshot["maintenance"]["MILL-01-SHIFT"]["failures"][0]["stopped_at"] =
+            json!("2030-01-01T07:40:00+08:00");
+        let carry_in = Analysis::load(&serde_json::to_vec(&snapshot).unwrap())
+            .unwrap()
+            .read(MAINTENANCE, "MILL-01-SHIFT")
+            .unwrap()["evidence"]["metrics"]
+            .clone();
+        assert_eq!(carry_in["carry_in_failure_count"], 1);
+        assert_eq!(carry_in["failure_count"], 2);
+        assert_eq!(carry_in["observed_failure_downtime_seconds"], 7800.0);
+        assert_eq!(carry_in["mean_time_to_restore_seconds"], 3900.0);
+        assert_eq!(
+            carry_in["observed_operating_seconds_per_failure"],
+            Value::Null
+        );
+        let mut earlier: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        let window = &mut earlier["maintenance"]["MILL-01-SHIFT"];
+        window["until"] = json!("2030-01-01T09:30:00+08:00");
+        window["operating_seconds"] = Value::Null;
+        window["failures"].as_array_mut().unwrap().truncate(1);
+        let carry_out = Analysis::load(&serde_json::to_vec(&earlier).unwrap())
+            .unwrap()
+            .read(MAINTENANCE, "MILL-01-SHIFT")
+            .unwrap()["evidence"]["metrics"]
+            .clone();
+        assert_eq!(carry_out["observed_failure_downtime_seconds"], 1800.0);
+        assert_eq!(carry_out["open_failure_count"], 1);
+        assert_eq!(carry_out["mean_time_to_restore_seconds"], Value::Null);
+        snapshot["maintenance"]["MILL-01-SHIFT"]["failures"][1]["failure_ref"] = json!("F-1");
+        assert!(Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).is_err());
+    }
+
+    #[test]
+    fn reconciles_stock_and_preserves_unknown_age_at_band_boundaries() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let steel = analysis.read(INVENTORY, "STEEL-A-WH-1-WEEK").unwrap()["evidence"].clone();
+        assert_eq!(steel["closing_variance"], "0");
+        assert_eq!(
+            steel["age_quantities"],
+            json!({"under_30_days":70,"from_30_to_89_days":45,"at_least_90_days":20,"unknown_age":15})
+        );
+        assert!(
+            (steel["historical_coverage_days"].as_f64().unwrap() - 96.0 * 7.0 / 90.0).abs() < 1e-12
+        );
+        let insert = analysis.read(INVENTORY, "INSERT-B-WH-2-WEEK").unwrap()["evidence"].clone();
+        assert_eq!(insert["closing_variance"], "1");
+        assert_eq!(insert["historical_coverage_days"], Value::Null);
+        assert_eq!(insert["age_quantities"], Value::Null);
+
+        let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        let window = &mut snapshot["inventory"]["INSERT-B-WH-2-WEEK"];
+        window["closing_on_hand"] = json!(-5);
+        window["closing_issuable"] = json!(0);
+        window["movements"]["production_issues"] = json!(45);
+        let negative = Analysis::load(&serde_json::to_vec(&snapshot).unwrap())
+            .unwrap()
+            .read(INVENTORY, "INSERT-B-WH-2-WEEK")
+            .unwrap()["evidence"]
+            .clone();
+        assert_eq!(negative["closing_variance"], "0");
+        assert_eq!(negative["negative_closing_balance"], true);
+        assert_eq!(negative["historical_coverage_days"], Value::Null);
+        snapshot["inventory"]["STEEL-A-WH-1-WEEK"]["layers"][0]["quantity"] = json!(151);
+        assert!(Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).is_err());
+    }
+
+    #[test]
+    fn retains_the_previous_snapshot_shape() {
+        let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        for collection in ["flow", "maintenance", "inventory"] {
+            snapshot.as_object_mut().unwrap().remove(collection);
+        }
+        let analysis = Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert!(analysis.read(EQUIPMENT, "MILL-01-DAY").is_some());
+        assert!(analysis.read(FLOW, "WO-101").is_none());
+    }
 
     #[test]
     fn preserves_zero_stock_and_unknown_availability() {
@@ -329,7 +500,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
-            [MATERIAL, LOT, EQUIPMENT]
+            [MATERIAL, LOT, EQUIPMENT, FLOW, MAINTENANCE, INVENTORY]
         );
         assert!(listed.tools.iter().all(|tool| {
             tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)
@@ -346,6 +517,19 @@ mod tests {
             .structured_content
             .unwrap();
         assert_eq!(known["evidence"]["shortage"], 30);
+        for (name, reference, field) in [
+            (FLOW, "WO-101", "overdue_seconds"),
+            (MAINTENANCE, "MILL-01-SHIFT", "metrics"),
+            (INVENTORY, "STEEL-A-WH-1-WEEK", "closing_variance"),
+        ] {
+            let reply = read(name, json!({"reference":reference}))
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            assert_eq!(reply["reference"], reference);
+            assert!(!reply["evidence"][field].is_null());
+        }
         let hidden = read(LOT, json!({"reference":"other-site:LOT-A"}))
             .await
             .unwrap()

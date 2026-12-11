@@ -17,5 +17,54 @@
     "MILL-01-DAY": {"resource":"MILL-01", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":21600, "ideal_seconds_per_piece":180, "total_pieces":100, "good_pieces":95},
     "MILL-02-DAY": {"resource":"MILL-02", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":18000, "ideal_seconds_per_piece":null, "total_pieces":80, "good_pieces":76},
     "MILL-03-DAY": {"resource":"MILL-03", "scope":"equipment", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "planned_seconds":27000, "running_seconds":0, "ideal_seconds_per_piece":180, "total_pieces":0, "good_pieces":0}
+  },
+  "flow": {
+    "WO-101": {
+      "work_order":"WO-101", "released_at":"2030-01-01T08:00:00+08:00", "due_at":"2030-01-01T13:30:00+08:00", "completed_at":"2030-01-01T14:00:00+08:00",
+      "finished_quantity":96, "scrapped_quantity":4, "unit":"piece",
+      "segments":[
+        {"from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T09:00:00+08:00", "work_center":"MILL", "activity":"waiting_for_material"},
+        {"from":"2030-01-01T09:00:00+08:00", "until":"2030-01-01T09:20:00+08:00", "work_center":"MILL", "activity":"changeover"},
+        {"from":"2030-01-01T09:20:00+08:00", "until":"2030-01-01T11:20:00+08:00", "work_center":"MILL", "activity":"processing"},
+        {"from":"2030-01-01T11:20:00+08:00", "until":"2030-01-01T12:00:00+08:00", "work_center":"QC", "activity":"waiting_for_quality"},
+        {"from":"2030-01-01T12:00:00+08:00", "until":"2030-01-01T12:30:00+08:00", "work_center":"MILL", "activity":"rework"},
+        {"from":"2030-01-01T12:30:00+08:00", "until":"2030-01-01T13:00:00+08:00", "work_center":"ASSEMBLY", "activity":"transport"},
+        {"from":"2030-01-01T13:20:00+08:00", "until":"2030-01-01T14:00:00+08:00", "work_center":"ASSEMBLY", "activity":"processing"}
+      ]
+    },
+    "WO-102": {
+      "work_order":"WO-102", "released_at":"2030-01-01T14:00:00+08:00", "due_at":"2030-01-01T15:00:00+08:00", "completed_at":null,
+      "finished_quantity":0, "scrapped_quantity":null, "unit":"piece", "segments":null
+    }
+  },
+  "maintenance": {
+    "MILL-01-SHIFT": {
+      "equipment":"MILL-01", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "operating_seconds":21600,
+      "failures":[
+        {"failure_ref":"F-1", "reason":"spindle", "stopped_at":"2030-01-01T09:00:00+08:00", "restored_at":"2030-01-01T09:40:00+08:00"},
+        {"failure_ref":"F-2", "reason":"coolant", "stopped_at":"2030-01-01T09:20:00+08:00", "restored_at":"2030-01-01T09:30:00+08:00"},
+        {"failure_ref":"F-3", "reason":"spindle", "stopped_at":"2030-01-01T15:30:00+08:00", "restored_at":null}
+      ]
+    },
+    "MILL-02-SHIFT": {"equipment":"MILL-02", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "operating_seconds":21600, "failures":[]},
+    "MILL-03-SHIFT": {"equipment":"MILL-03", "from":"2030-01-01T08:00:00+08:00", "until":"2030-01-01T16:00:00+08:00", "operating_seconds":null, "failures":null}
+  },
+  "inventory": {
+    "STEEL-A-WH-1-WEEK": {
+      "item":"STEEL-A", "location":"WH-1", "unit":"piece", "from":"2029-12-25T16:00:00+08:00", "until":"2030-01-01T16:00:00+08:00",
+      "opening_on_hand":180, "closing_on_hand":150, "closing_issuable":96,
+      "movements":{"receipts":70, "production_issues":90, "transfers_in":20, "transfers_out":30, "other_net":0},
+      "layers":[
+        {"quantity":70, "received_at":"2029-12-29T10:00:00+08:00"},
+        {"quantity":45, "received_at":"2029-12-02T16:00:00+08:00"},
+        {"quantity":20, "received_at":"2029-10-03T16:00:00+08:00"},
+        {"quantity":10, "received_at":null}
+      ]
+    },
+    "INSERT-B-WH-2-WEEK": {
+      "item":"INSERT-B", "location":"WH-2", "unit":"piece", "from":"2029-12-25T16:00:00+08:00", "until":"2030-01-01T16:00:00+08:00",
+      "opening_on_hand":30, "closing_on_hand":36, "closing_issuable":30,
+      "movements":{"receipts":10, "production_issues":5, "transfers_in":0, "transfers_out":0, "other_net":0}, "layers":null
+    }
   }
 }
