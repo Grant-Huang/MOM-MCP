@@ -13,8 +13,11 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[path = "analysis_snapshot/decision.rs"]
+mod decision;
 #[path = "analysis_snapshot/operations.rs"]
 mod operations;
+use decision::{CycleCount, DemandBalance, PreventiveBacklog, QualityCohort};
 use operations::{Flow, Inventory, Maintenance};
 
 const MATERIAL: &str = "read_material_readiness";
@@ -23,8 +26,12 @@ const EQUIPMENT: &str = "read_equipment_efficiency";
 const FLOW: &str = "read_work_order_flow";
 const MAINTENANCE: &str = "read_equipment_maintenance";
 const INVENTORY: &str = "read_inventory_window";
+const DEMAND: &str = "read_demand_supply_balance";
+const QUALITY: &str = "read_quality_cohort";
+const PREVENTIVE: &str = "read_preventive_backlog";
+const CYCLE_COUNT: &str = "read_inventory_cycle_count";
 
-const TOOLS: [(&str, &str); 6] = [
+const TOOLS: [(&str, &str); 10] = [
     (
         MATERIAL,
         "Read material required, available and short for one work order and location.",
@@ -49,6 +56,22 @@ const TOOLS: [(&str, &str); 6] = [
         INVENTORY,
         "Read one item's stock balances, movements, receipt age and historical coverage at a location.",
     ),
+    (
+        DEMAND,
+        "Compare firm demand with eligible opening stock, receipts and good production in one fulfillment window.",
+    ),
+    (
+        QUALITY,
+        "Read first-pass results, rework, scrap and final yield for one inspection cohort.",
+    ),
+    (
+        PREVENTIVE,
+        "Read overdue and completed preventive maintenance tasks as of a cutoff.",
+    ),
+    (
+        CYCLE_COUNT,
+        "Compare one physical inventory count to its aligned book balance.",
+    ),
 ];
 
 #[derive(Parser)]
@@ -72,6 +95,14 @@ struct Snapshot {
     maintenance: BTreeMap<String, Maintenance>,
     #[serde(default)]
     inventory: BTreeMap<String, Inventory>,
+    #[serde(default)]
+    demand: BTreeMap<String, DemandBalance>,
+    #[serde(default)]
+    quality: BTreeMap<String, QualityCohort>,
+    #[serde(default)]
+    preventive: BTreeMap<String, PreventiveBacklog>,
+    #[serde(default)]
+    cycle_counts: BTreeMap<String, CycleCount>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -177,6 +208,18 @@ impl Analysis {
         for inventory in data.inventory.values() {
             inventory.validate(data.observed_at)?;
         }
+        for demand in data.demand.values() {
+            demand.validate(data.observed_at)?;
+        }
+        for quality in data.quality.values() {
+            quality.validate(data.observed_at)?;
+        }
+        for preventive in data.preventive.values() {
+            preventive.validate(data.observed_at)?;
+        }
+        for count in data.cycle_counts.values() {
+            count.validate(data.observed_at)?;
+        }
         Ok(Self(Arc::new(data)))
     }
 
@@ -203,6 +246,10 @@ impl Analysis {
             FLOW => data.flow.get(reference)?.evidence(data.observed_at),
             MAINTENANCE => data.maintenance.get(reference)?.evidence(),
             INVENTORY => data.inventory.get(reference)?.evidence(),
+            DEMAND => data.demand.get(reference)?.evidence(),
+            QUALITY => data.quality.get(reference)?.evidence(),
+            PREVENTIVE => data.preventive.get(reference)?.evidence(),
+            CYCLE_COUNT => data.cycle_counts.get(reference)?.evidence(),
             _ => return None,
         };
         Some(
@@ -278,6 +325,109 @@ mod tests {
     use super::*;
 
     const SNAPSHOT: &[u8] = include_bytes!("../fixtures/analysis-snapshot.json");
+
+    #[test]
+    fn separates_production_above_due_from_shortfall_and_unknown_demand() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let balance = |reference| {
+            analysis.read(DEMAND, reference).unwrap()["evidence"]["quantity_balance"].clone()
+        };
+        assert_eq!(
+            balance("GEAR-A-DAY"),
+            json!({"due_quantity_uncovered":"0",
+            "eligible_quantity_above_due":"30","new_production_above_remaining_due":"30"})
+        );
+        assert_eq!(balance("GEAR-B-DAY")["due_quantity_uncovered"], "30");
+        assert_eq!(
+            balance("GEAR-B-DAY")["new_production_above_remaining_due"],
+            "0"
+        );
+        assert_eq!(balance("GEAR-C-DAY"), Value::Null);
+        let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        data["demand"]["GEAR-A-DAY"]["other_eligible_receipts"] = json!(100);
+        let analysis = Analysis::load(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let balance = &analysis.read(DEMAND, "GEAR-A-DAY").unwrap()["evidence"]["quantity_balance"];
+        assert_eq!(balance["eligible_quantity_above_due"], "110");
+        assert_eq!(balance["new_production_above_remaining_due"], "100");
+    }
+
+    #[test]
+    fn distinguishes_first_pass_and_final_yields_with_coverage() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let metrics =
+            |reference| analysis.read(QUALITY, reference).unwrap()["evidence"]["metrics"].clone();
+        let known = metrics("GEAR-A-MILL");
+        assert_eq!(known["first_result_count"], 98);
+        assert_eq!(known["first_result_coverage"], 0.98);
+        assert_eq!(known["closed_count"], 97);
+        assert_eq!(known["reworked_count"], 9);
+        assert_eq!(known["scrapped_count"], 3);
+        assert!((known["first_pass_yield_observed"].as_f64().unwrap() - 88.0 / 98.0).abs() < 1e-12);
+        assert!((known["final_yield_observed"].as_f64().unwrap() - 94.0 / 97.0).abs() < 1e-12);
+        let unknown = metrics("GEAR-B-MILL");
+        assert_eq!(unknown["first_result_coverage"], 0.0);
+        assert_eq!(unknown["first_pass_yield_observed"], Value::Null);
+        assert_eq!(unknown["closed_count"], 4);
+        assert_eq!(unknown["final_yield_observed"], 0.75);
+        let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        data["quality"]["GEAR-A-MILL"]["outcomes"]["passed_after_rework"] = json!(7);
+        assert!(Analysis::load(&serde_json::to_vec(&data).unwrap()).is_err());
+    }
+
+    #[test]
+    fn preventive_backlog_uses_the_cutoff_and_keeps_older_open_tasks() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let metrics = |reference| {
+            analysis.read(PREVENTIVE, reference).unwrap()["evidence"]["metrics"].clone()
+        };
+        let open = metrics("MILL-01-PM");
+        assert_eq!(open["completed_on_time"], 1);
+        assert_eq!(open["completed_late"], 1);
+        assert_eq!(open["cancelled"], 1);
+        assert_eq!(open["due_now"], 1);
+        let overdue = open["overdue_open"].as_array().unwrap();
+        assert_eq!(overdue.len(), 2);
+        assert_eq!(overdue[0]["task_ref"], "PM-01");
+        assert_eq!(overdue[0]["overdue_seconds"], 27 * 3600);
+        assert_eq!(overdue[1]["task_ref"], "PM-02");
+        assert_eq!(overdue[1]["overdue_seconds"], 2 * 3600);
+        assert_eq!(metrics("MILL-02-PM"), Value::Null);
+        let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        data["preventive"]["MILL-01-PM"]["due_tasks"][1]["task_ref"] = json!("PM-01");
+        assert!(Analysis::load(&serde_json::to_vec(&data).unwrap()).is_err());
+    }
+
+    #[test]
+    fn aligns_physical_counts_only_when_movement_is_known() {
+        let analysis = Analysis::load(SNAPSHOT).unwrap();
+        let count = |reference| analysis.read(CYCLE_COUNT, reference).unwrap()["evidence"].clone();
+        let steel = count("STEEL-A-COUNT");
+        assert_eq!(steel["book_at_count"], "144");
+        assert_eq!(steel["physical_variance"], "-5");
+        assert_eq!(steel["status"], "shortage");
+        assert_eq!(count("INSERT-B-COUNT")["physical_variance"], Value::Null);
+        assert_eq!(count("INSERT-B-COUNT")["status"], "unknown");
+
+        let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        let same_instant = &mut data["cycle_counts"]["INSERT-B-COUNT"];
+        same_instant["book_as_of"] = json!("2030-01-01T02:00:00Z");
+        same_instant["counted_on_hand"] = json!(0);
+        let analysis = Analysis::load(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(
+            analysis.read(CYCLE_COUNT, "INSERT-B-COUNT").unwrap()["evidence"]["physical_variance"],
+            "-20"
+        );
+        data["cycle_counts"]["INSERT-B-COUNT"]["movement_to_count"] = json!(1);
+        assert!(Analysis::load(&serde_json::to_vec(&data).unwrap()).is_err());
+        data["cycle_counts"]["INSERT-B-COUNT"]["counted_at"] = Value::Null;
+        let missing_time = Analysis::load(&serde_json::to_vec(&data).unwrap())
+            .unwrap()
+            .read(CYCLE_COUNT, "INSERT-B-COUNT")
+            .unwrap()["evidence"]
+            .clone();
+        assert_eq!(missing_time["book_at_count"], Value::Null);
+        assert_eq!(missing_time["physical_variance"], Value::Null);
+    }
 
     #[test]
     fn treats_unclassified_time_and_missing_flow_as_gaps() {
@@ -403,12 +553,21 @@ mod tests {
     #[test]
     fn retains_the_previous_snapshot_shape() {
         let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
-        for collection in ["flow", "maintenance", "inventory"] {
+        for collection in [
+            "flow",
+            "maintenance",
+            "inventory",
+            "demand",
+            "quality",
+            "preventive",
+            "cycle_counts",
+        ] {
             snapshot.as_object_mut().unwrap().remove(collection);
         }
         let analysis = Analysis::load(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
         assert!(analysis.read(EQUIPMENT, "MILL-01-DAY").is_some());
         assert!(analysis.read(FLOW, "WO-101").is_none());
+        assert!(analysis.read(DEMAND, "GEAR-A-DAY").is_none());
     }
 
     #[test]
@@ -500,7 +659,18 @@ mod tests {
                 .iter()
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
-            [MATERIAL, LOT, EQUIPMENT, FLOW, MAINTENANCE, INVENTORY]
+            [
+                MATERIAL,
+                LOT,
+                EQUIPMENT,
+                FLOW,
+                MAINTENANCE,
+                INVENTORY,
+                DEMAND,
+                QUALITY,
+                PREVENTIVE,
+                CYCLE_COUNT
+            ]
         );
         assert!(listed.tools.iter().all(|tool| {
             tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)
@@ -521,6 +691,10 @@ mod tests {
             (FLOW, "WO-101", "overdue_seconds"),
             (MAINTENANCE, "MILL-01-SHIFT", "metrics"),
             (INVENTORY, "STEEL-A-WH-1-WEEK", "closing_variance"),
+            (DEMAND, "GEAR-A-DAY", "quantity_balance"),
+            (QUALITY, "GEAR-A-MILL", "metrics"),
+            (PREVENTIVE, "MILL-01-PM", "metrics"),
+            (CYCLE_COUNT, "STEEL-A-COUNT", "physical_variance"),
         ] {
             let reply = read(name, json!({"reference":reference}))
                 .await
