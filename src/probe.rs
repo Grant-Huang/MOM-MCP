@@ -18,6 +18,8 @@ pub struct Probe {
     db: PathBuf,
     response_delay_ms: u64,
     scenarios: Option<(crate::scenario::Scenarios, ScenarioAccess)>,
+    /// 世界协议模式：设置后只暴露 world.* 三个工具
+    world: Option<crate::world::World>,
 }
 
 impl Probe {
@@ -37,6 +39,7 @@ impl Probe {
             .transpose()?;
         let probe = Self {
             scenarios,
+            world: None,
             db,
             response_delay_ms,
         };
@@ -45,6 +48,21 @@ impl Probe {
             [],
         )?;
         Ok(probe)
+    }
+
+    /// 世界协议模式：绑定一个运行，只暴露 `world.describe / observe / subscribe`。
+    pub fn world(
+        db: PathBuf,
+        production: Option<crate::production_settings::Source>,
+        run: String,
+    ) -> anyhow::Result<Self> {
+        let scenarios = crate::scenario::Scenarios::new(db.clone(), production)?;
+        Ok(Self {
+            scenarios: None,
+            world: Some(crate::world::World::new(scenarios, run)?),
+            db,
+            response_delay_ms: 0,
+        })
     }
 
     fn connect(&self) -> rusqlite::Result<Connection> {
@@ -131,6 +149,9 @@ impl ServerHandler for Probe {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        if self.world.is_some() {
+            return Ok(ListToolsResult::with_all_items(crate::world::World::tools()));
+        }
         if let Some((scenarios, access)) = &self.scenarios {
             return Ok(ListToolsResult::with_all_items(crate::catalog::tools(
                 *access,
@@ -175,6 +196,19 @@ impl ServerHandler for Probe {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(world) = self.world.clone() {
+            // 世界协议模式下只认 world.* 三个工具，其他名字一律当作未知工具
+            if !crate::world::World::is_world_tool(&request.name) {
+                return Err(ErrorData::invalid_params("Unknown tool", None));
+            }
+            let result = tokio::task::spawn_blocking(move || {
+                world.invoke(&request.name, request.arguments.unwrap_or_default())
+            })
+            .await
+            .map_err(|_| ErrorData::internal_error("World worker failed", None))?
+            .map_err(|_| ErrorData::internal_error("World operation failed", None))?;
+            return Ok(CallToolResult::structured(result).into());
+        }
         if self.scenarios.is_some() || !matches!(request.name.as_ref(), "get_probe" | "set_probe") {
             let Some((scenarios, access)) = self.scenarios.clone() else {
                 return Err(ErrorData::invalid_params("Unknown tool", None));
