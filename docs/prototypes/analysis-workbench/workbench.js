@@ -4,7 +4,7 @@ const metric = (label, value, unit, note, href) => {
   return href ? `<a class="metric" href="#${href}">${body}<span class="arrow" aria-hidden="true">↗</span></a>` : `<div class="metric">${body}</div>`;
 };
 const table = (caption, columns, rows) => `<div class="table-wrap"><table class="data-table"><caption>${caption}</caption><thead><tr>${columns.map(column => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-const title = (heading, detail, mode = "演练样本", scope = "W-A · 合成业务数据") => `<div class="heading"><div><p class="context">${mode}</p><h1>${heading}</h1><p>${detail}</p></div><div class="scope"><strong>${scope}</strong>${mode === "演练样本" ? "各指标按所属记录窗口展示" : "固定验收记录 · 非实时"}</div></div>`;
+const title = (heading, detail, mode = "演练样本", scope = "W-A · 合成业务数据", scopeDetail = mode === "演练样本" ? "各指标按所属记录窗口展示" : "固定验收记录 · 非实时") => `<div class="heading"><div><p class="context">${mode}</p><h1>${heading}</h1><p>${detail}</p></div><div class="scope"><strong>${scope}</strong>${scopeDetail}</div></div>`;
 const panel = (heading, detail, content) => `<section class="panel"><h2>${heading}</h2><p>${detail}</p>${content}</section>`;
 const chip = (text, type = "") => `<span class="badge ${type}">${text}</span>`;
 
@@ -15,18 +15,22 @@ const domains = {
 };
 const roles = { operator: "车间员工", inventory: "库存员工", analyst: "运营分析员" };
 const versions = { OpenMES: "faccc52", Odoo: "19.0 Community", Carbon: "05bd067c" };
+
+function mappingID(item, source) {
+  return `${item.id} / ${source}`;
+}
 const operationSamples = [
   { domain: "mes", capability: "工单执行", operation: "读工单状态", id: "mes.work_order.read_status", roles: ["operator", "analyst"], maps: {
-    OpenMES: ["工单详情 HTTP", "隔离接口验证"], Odoo: ["制造单 JSON-2", "隔离接口验证"], Carbon: ["Job 社区 REST", "隔离接口验证"],
+    OpenMES: ["工单详情 HTTP", "隔离接口验证", "示例 v1"], Odoo: ["制造单 JSON-2", "隔离接口验证", "示例 v2"], Carbon: ["Job 社区 REST", "隔离接口验证", "示例 v1"],
   } },
   { domain: "mes", capability: "设备效率", operation: "读产线日 OEE", id: "mes.line.read_oee_day", roles: ["analyst"], maps: {
-    OpenMES: ["日产线 OEE HTTP", "隔离接口验证"],
+    OpenMES: ["日产线 OEE HTTP", "隔离接口验证", "示例 v1"],
   } },
   { domain: "erp", capability: "库存台账", operation: "读实物盘点差异", id: "erp.inventory.read_cycle_count", roles: ["inventory", "analyst"], maps: {
-    Odoo: ["库存量 JSON-2", "隔离接口验证"],
+    Odoo: ["库存量 JSON-2", "隔离接口验证", "示例 v1"],
   } },
   { domain: "erp", capability: "库存台账", operation: "读台账余额变化", id: "erp.inventory.read_balance_change", roles: ["inventory", "analyst"], maps: {
-    Carbon: ["原生余额 SQL / PostgREST", "后端夹具验证"],
+    Carbon: ["原生余额 SQL / PostgREST", "后端夹具验证", "示例 v1"],
   } },
 ];
 const factory = {
@@ -40,12 +44,12 @@ function options(values, selected) {
 }
 
 function providerCatalog() {
-  return title("能力映射清单", "按业务域、能力和操作查阅各系统的来源映射与验证状态。", "MOM-MCP 提供者", "映射样本 · 只读")
+  return title("能力映射清单", "按业务域、能力和操作查阅各系统的来源映射与验证状态。", "MOM-MCP 提供者", "映射样本 · 只读", "软件证据与示例映射版本")
     + panel("厂商能力映射", "同一业务操作可以有多个候选来源。厂商原始目录及版本仍以厂商资料为准。",
-      table("能力目录样本", ["业务域与能力", "业务操作", "候选来源与版本", "原生入口", "验证状态"],
+      table("能力目录样本", ["业务域与能力", "业务操作", "候选来源与软件版本", "映射版本 · 示例", "原生入口", "验证状态"],
         operationSamples.flatMap(({ domain, capability, operation, id, maps }) =>
-          Object.entries(maps).map(([source, [endpoint, status]]) => [
-            `${domains[domain].label} · ${capability}`, `${operation}<br><code>${id}</code>`, `${source}<br><code>${versions[source]}</code>`, endpoint,
+          Object.entries(maps).map(([source, [endpoint, status, revision]]) => [
+            `${domains[domain].label} · ${capability}`, `${operation}<br><code>${id}</code>`, `${source}<br><code>${versions[source]}</code>`, revision, endpoint,
             chip(status, status === "后端夹具验证" ? "check" : ""),
           ]))))
     + `<p class="callout">例如「读工单状态」可映射到 Odoo、OpenMES 或 Carbon。工厂绑定 MES/MOM 后，客户端只看到该域选定的一个来源。<a href="#factory-tools">试一试工厂绑定 ↗</a></p>`;
@@ -59,25 +63,36 @@ function factoryTools() {
   )).join("");
   const enableFields = operationSamples.map(({ domain, id, operation }) =>
     `<label class="tool-toggle"><input type="checkbox" name="operation" value="${id}"${factory.enabled.has(id) ? " checked" : ""}> <span>${operation}<small>${domains[domain].label}</small></span></label>`).join("");
-  return title("启用工具自测", "为每个业务域选一个来源，再切换员工角色核对可见工具。", "模拟工厂", "W-A · 本页自测配置")
+  return title("启用工具自测", "为每个业务域选一个来源，再切换员工角色核对可见工具。", "模拟工厂", "W-A · 本页自测配置", "浏览器会话 · 仅演练")
     + `<form id="factory-tool-form" class="grid">
       ${panel("业务域与员工", "同一个系统可分别绑定到 ERP 和 MES/MOM。", `<div class="tool-controls">${bindingFields}
       ${field("role", "员工角色", Object.entries(roles), factory.role)}</div>`)}
       ${panel("工厂启用的操作", "启用后仍需检查所选来源的映射和员工权限。", `<div class="tool-choices">${enableFields}</div>`)}
-    </form><div id="factory-tool-results" aria-live="polite"></div>`;
+    </form><div id="factory-tool-results" aria-live="polite"></div>
+    ${panel("试走一次只读调用", "按当前配置判断是否能派发。测试记录会保留当时的绑定和映射版本。", `
+      <form id="factory-call-form" class="inline-form">
+        <label class="tool-field">操作<select name="operation">${options(operationSamples.map(item => [item.id, item.operation]), operationSamples[0].id)}</select></label>
+        <button class="inline-action" type="submit">模拟一次调用</button>
+      </form><p id="factory-call-status" class="small-note" role="status"></p>
+      <a class="context-link" href="#factory-calls">查看本厂调用记录 ↗</a>`)}`;
+}
+
+function resolveFactoryOperation(item) {
+  const source = factory.bindings[item.domain];
+  const mapping = item.maps[source];
+  let reason;
+  if (!factory.enabled.has(item.id)) reason = "工厂未启用";
+  else if (!source) reason = "业务域未绑定";
+  else if (!mapping) reason = "所选来源未接入此操作";
+  else if (!item.roles.includes(factory.role)) reason = "当前角色无权限";
+  return { source, mapping, reason };
 }
 
 function renderFactoryToolResults() {
   const visible = [];
   const excluded = [];
   for (const item of operationSamples) {
-    const source = factory.bindings[item.domain];
-    const mapping = item.maps[source];
-    let reason;
-    if (!factory.enabled.has(item.id)) reason = "工厂未启用";
-    else if (!source) reason = "业务域未绑定";
-    else if (!mapping) reason = "所选来源未接入此操作";
-    else if (!item.roles.includes(factory.role)) reason = "当前角色无权限";
+    const { source, mapping, reason } = resolveFactoryOperation(item);
     if (reason) excluded.push([item.operation, domains[item.domain].label, source || "—", reason]);
     else visible.push([item.operation, `<code>${item.id}</code>`, source, mapping[1]]);
   }
@@ -111,7 +126,8 @@ const sourceCards = () => `<div class="sources">
 const pages = {
   provider: providerCatalog,
   "factory-tools": factoryTools,
-  overview: () => title("车间运营概览", "从等待、质量、停机和库存异常进入证据明细。") + `<div class="metrics">
+  overview: () => title("车间运营概览", "从等待、质量、停机和库存异常进入证据明细。") + `
+    <div class="run-context"><span>${chip("固定验收样本", "gap")} 各指标保留各自的数据范围与时间窗口。</span><a class="context-link" href="#preheat">仿真与预热 ↗</a></div><div class="metrics">
     ${metric("记录到的工单等待", "100", "分钟", "WO-101 · 等物料与待检", "flow")}
     ${metric("一次通过率", "89.80%", "", "首检结果覆盖 98 / 100 件", "quality")}
     ${metric("故障停机覆盖", "70", "分钟", "MILL-01 · 重叠时段只计一次", "equipment")}
@@ -120,7 +136,7 @@ const pages = {
     <li><strong><a href="#flow">核对缺料等待</a></strong><span>WO-101 等物料 60 分钟，先查看供料时间和库位。</span></li>
     <li><strong><a href="#quality">核对返工造成的损失</a></strong><span>一次通过率 89.80%，最终良率 96.91%，查看返工记录。</span></li>
     <li><strong><a href="#equipment">复核逾期保养</a></strong><span>MILL-01 两项过期，最长一项逾期 27 小时。</span></li></ul>`)}</div>
-    ${panel("跨来源的验证记录", "以下是隔离验收读数，各自保留其来源和观察窗口。", sourceCards())}`,
+    ${panel("本厂数据核对", "工单、质量、设备和库存使用各自的验收样本。切换自测绑定或预热方案后，样本读数仍对应原验收记录。", `<a class="context-link" href="#factory-calls">查看本厂绑定及调用 ↗</a>`)}`,
   flow: () => title("工单流转", "查看耗时发生在哪个环节，以及交期差异。") + `<div class="metrics">${metric("下达至完成", "6", "小时", "WO-101 · 08:00–14:00")}${metric("记录到的等待", "100", "分钟", "等物料 60，待检 40")}${metric("超出交期", "30", "分钟", "计划交期 13:30")}${metric("未分类", "20", "分钟", "原始事件未覆盖")}</div><div class="grid">${timeline()}${panel("用这些数据判断什么", "本样本使用单工单的主时间线。", `<ul class="decisions"><li><strong>缺料与等检分开处理</strong><span>优先核对供料时点，质量等待单独检查检验排队。</span></li><li><strong>保留无记录的区间</strong><span>13:00–13:20 无可归类记录，暂留证据缺口。</span></li></ul>`)}</div>${panel("阶段明细", "来自合成业务演练。", table("WO-101", ["活动","分钟"], phases.map(([label, duration]) => [label,duration])))}`,
   quality: () => title("质量与返工", "同时查看首次判定、最终处置和记录覆盖。") + `<div class="metrics">${metric("一次通过率", "89.80%", "", "88 / 98 件首次结果已知")}${metric("结案良率", "96.91%", "", "94 / 97 件已结案")}${metric("有返工记录", "9", "件", "本工序 · 去重件数")}${metric("最终报废", "3", "件", "含返工后报废")}</div><div class="grid">${panel("工序质量样本", "GEAR-A-MILL · 100 件进入同一工序。", table("结算口径", ["记录","件数"], [["首次通过",88],["返工后通过",6],["报废",3],["仍在返工",1],["两种结果均未知",2]]))}${panel("用这些数据判断什么", "先核对同一批次的首次和最终结果。", `<ul class="decisions"><li><strong>找出被返工弥补的初次损失</strong><span>两项良率的分母不同，比较时同时看件数和覆盖。</span></li><li><strong>避免把无首检当作首检失败</strong><span>无首检仍可有最终处置，分别计入各自证据。</span></li></ul>`)}</div>` ,
   equipment: () => title("设备运维", "查看真实停机覆盖和预防保养的到期执行。") + `<div class="metrics">${metric("故障停机覆盖", "70", "分钟", "MILL-01 · 重叠合并")}${metric("平均恢复时间", "25", "分钟", "两项本窗内已恢复")}${metric("未恢复故障", "1", "起", "班次窗口结束时")}${metric("保养过期", "2", "项", "15:00 截点 · 最长 27 小时")}</div><div class="grid">${panel("故障与恢复", "MILL-01-SHIFT · 08:00–16:00。", table("合成停机记录", ["记录","停机","在窗口内恢复"], [["主轴 F-1","09:00","09:40"],["冷却 F-2","09:20","09:30"],["主轴 F-3","15:30",chip("未恢复","check")]]))}${panel("保养积压", "任务按过期时间排序。", table("15:00 时的保养状态", ["任务","状态"], [["PM-01","过期 27 小时"],["PM-02","过期 2 小时"],["PM-06","刚到期"]]))}</div><div class="callout"><strong>源证据</strong>　OpenMES 有隔离工位 30 分钟故障读回和全产线 81.25% OEE 读回。两份结果的范围各自独立。</div>` ,
@@ -132,7 +148,7 @@ const pages = {
 function render() {
   const hash = location.hash.slice(1);
   const page = Object.hasOwn(pages, hash) ? hash : "overview";
-  const provider = page === "provider";
+  const provider = page.startsWith("provider") || page === "sources";
   document.querySelector("#factory-navigation").hidden = provider;
   document.querySelector("#provider-navigation").hidden = !provider;
   for (const [id, active] of [["factory-view", !provider], ["provider-view", provider]]) {
@@ -156,8 +172,6 @@ function render() {
     if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  bindOperationsPage(page);
   window.scrollTo(0, 0);
 }
-
-window.addEventListener("hashchange", render);
-render();
