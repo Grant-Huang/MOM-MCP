@@ -10,6 +10,8 @@
 
 固定来源为 OpenMES `faccc52a543382922aa8b7d9d79b89e6a30b28d3`、Carbon `05bd067c0a72ca9f0983f6278d2a7c9bb48b716c` 和 Odoo `19.0-20261112`。Carbon 的 `from` 和 `until` 取锚点记录的 `createdAt`，属创建时间。两个余额来自独立的请求，无法证明使用同一个数据库事务快照。状态更正或迟提交可能改变读回，历史关账需独立凭证。[Carbon 原生余额函数](https://github.com/crbnos/carbon/blob/05bd067c0a72ca9f0983f6278d2a7c9bb48b716c/packages/database/supabase/migrations/20261002153931_item-ledger-running-balance.sql)
 
+完整环境的双员工会话探针、用工指标定义及工作台接入职责见 [分析工作台设计](ANALYSIS_WORKBENCH_DESIGN.md)。
+
 ## 开发者复跑
 
 每次准备一份绑定文件。下例为隔离环境示意，真实值由部署方提供。`reference`、`site`、`item`、`location`、`line` 是应用侧引用。`quantId`、`companyId`、`productId`、`locationId`、`uomId`、`lineId`、`recordId` 及台账锚点来自经授权的源记录。Carbon 还需要公开项目键，秘密凭据由启动环境注入，绑定文件只含标识。OpenMES 当前只支持固定偏移量的 24 小时当地业务日，两端都是相同偏移的午夜，且只验收一条全产线、无单工位和无班次的日记录。夏令时切换日需额外校验源时区后再支持。

@@ -6,6 +6,8 @@
 
 外部来源的业务对照与复跑方法见 [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md)。
 
+分析指标、动线与技能的数据要求，以及 AgentPod 接入分工见 [运营工作台设计及原型](docs/ANALYSIS_WORKBENCH_DESIGN.md)。
+
 ## 启动验收台
 
 使用仓库固定的 Rust 工具链，在仓库根目录运行：
