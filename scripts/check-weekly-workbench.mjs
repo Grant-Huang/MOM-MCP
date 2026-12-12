@@ -7,10 +7,11 @@ import { chromium } from "playwright";
 const folder = resolve("docs/prototypes/analysis-workbench");
 const evidence = JSON.parse(await readFile(process.argv[2], "utf8"));
 const artifacts = resolve(process.argv[3] ?? "test-results/weekly-workbench");
+const comparison = process.argv[4] ? JSON.parse(await readFile(process.argv[4], "utf8")) : null;
 const assetTypes = new Map([
   ["/", ["index.html", "text/html"]],
   ["/workbench.css", ["workbench.css", "text/css"]],
-  ...["workbench.js", "workbench-operations.js", "weekly-view.js", "weekly-evidence.js"]
+  ...["workbench.js", "workbench-operations.js", "weekly-view.js", "weekly-evidence.js", "kpi-comparison.js", "kpi-evidence.js"]
     .map(file => [`/${file}`, [file, "text/javascript"]]),
 ]);
 const server = createServer(async (request, response) => {
@@ -67,14 +68,40 @@ try {
   await page.getByLabel("车间方案").selectOption("weekly");
   assert.match(await page.locator("#preheat-plan").innerText(), /已验收.*7 个日历日/s);
   assert.equal(await page.getByLabel("推进分钟").inputValue(), String(evidence.minutes));
+  if (comparison) {
+    await page.getByRole("button", { name: "展开侧栏" }).click();
+    await page.getByRole("link", { name: "异常影响对照", exact: true }).click();
+    await page.getByRole("heading", { name: "异常影响对照" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => kpiEvidence), comparison);
+    const labels = ["正常", "仅缺料", "仅设备故障", "仅质量返工", "综合异常"];
+    for (const [index, group] of comparison.groups.entries()) {
+      const button = page.getByRole("button", { name: labels[index], exact: true });
+      await button.click();
+      assert.equal(await button.getAttribute("aria-pressed"), "true");
+      const metrics = await page.locator("#kpi-detail .metric strong").allTextContents();
+      assert.deepEqual(metrics, [
+        `${(group.oee * 100).toFixed(2)}%`,
+        `${(group.onTimeRate * 100).toFixed(2)}%`,
+        `${group.coverageDays.toFixed(2)}天`,
+      ]);
+      await page.screenshot({ path: join(artifacts, `kpi-${group.name}.png`), fullPage: true });
+    }
+  }
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   mobile.on("pageerror", error => errors.push(error.message));
   await mobile.goto(url);
   await mobile.getByRole("button", { name: "设备运维", exact: true }).click();
   assert.ok(await mobile.evaluate(() => document.body.scrollWidth === document.documentElement.clientWidth));
   await mobile.screenshot({ path: join(artifacts, "06-mobile.png"), fullPage: true });
+  if (comparison) {
+    await mobile.goto(`${url}#kpi-comparison`);
+    await mobile.getByRole("button", { name: "仅质量返工", exact: true }).click();
+    assert.ok(await mobile.evaluate(() => document.body.scrollWidth === document.documentElement.clientWidth));
+    await mobile.screenshot({ path: join(artifacts, "kpi-mobile.png"), fullPage: true });
+  }
   assert.deepEqual(errors, []);
   console.log("PASS: five weekly sections, seven data points each, source snapshot equality, navigation and mobile.");
+  if (comparison) console.log("PASS: five matched KPI scenarios, metrics against verified output, desktop and mobile.");
 } finally {
   await browser.close();
   server.close();

@@ -150,6 +150,8 @@ function refreshPreheatPlan(id) {
 function bindOperationsPage(page) {
   if (page === "weekly") {
     bindWeeklyView();
+  } else if (page === "kpi-comparison") {
+    bindKpiComparison();
   } else if (page === "provider-calls") {
     refreshProviderCalls("all");
     document.querySelector("#consumer-filter").addEventListener("change", event => refreshProviderCalls(event.target.value));
@@ -195,6 +197,7 @@ Object.assign(pages, {
   "factory-calls": factoryCalls,
   preheat: preheatView,
   weekly: weeklyView,
+  "kpi-comparison": kpiComparisonView,
 });
 
 const sidebarToggle = document.querySelector("#sidebar-toggle");

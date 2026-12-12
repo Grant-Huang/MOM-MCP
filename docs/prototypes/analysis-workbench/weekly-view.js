@@ -86,7 +86,8 @@ function weeklyView() {
   return title("七天运营分析", "同一次车间运行，核对进单、生产、停机、原料和质量的相互影响。",
     "模拟工厂 · W-A", "已完成并复核 · 独立运行", "10,080 分钟 · UTC")
     + `<div class="run-context"><span><strong>运行区间</strong> ${weeklyEvidence.from.slice(0, 10)} 06:00 至 ${weeklyEvidence.until.slice(0, 10)} 06:00 UTC</span>
-      <a class="context-link" href="#preheat">仿真与预热 ↗</a></div>
+      <div class="run-links"><a class="context-link" href="#preheat">仿真与预热 ↗</a>
+      <a class="context-link" href="#kpi-comparison">查看异常影响对照 ↗</a></div></div>
     <div class="weekly-topic-picker" role="group" aria-label="分析主题">${Object.entries(weeklyTopics).map(([id, item]) =>
       `<button type="button" aria-pressed="${id === "lean"}" data-topic="${id}">${item.label}</button>`).join("")}</div>
     <div id="weekly-panel" aria-live="polite">${renderWeeklyPanel("lean")}</div>
