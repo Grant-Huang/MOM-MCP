@@ -1,6 +1,8 @@
 # MOM-MCP
 
-MOM-MCP 提供离散制造仿真、模拟 MES（制造执行系统）及外部系统的只读适配。模拟车间覆盖 CNC（数控加工）、SMT（表面贴装）、按单装配、钣金和线束。外部适配已针对 Odoo、OpenMES 和 Carbon 分别验证部分能力。 [制造能力边界](docs/MES_SCOPE.md) · [三源分析覆盖与验证状态](docs/acceptance/NATIVE_ANALYSIS_READS.md)
+MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统）、ERP（企业资源计划）和经审核的第三方 MCP 来源映射为一致的业务能力，并保留来源、权限、时间窗和证据。客户可通过普通 MCP 工具接入。世界能力卡片将为支持该扩展的宿主提供已启用的业务能力。 [架构设计](docs/DESIGN.md#适配器与组件边界) · [三源分析覆盖](docs/acceptance/NATIVE_ANALYSIS_READS.md)
+
+DES（离散事件仿真）与模拟 MES 提供独立的模拟来源和验收数据，覆盖数控加工、表面贴装、按单装配、钣金和线束。看板与验收界面通过只读业务结果或已验收快照展示。 [制造能力边界](docs/MES_SCOPE.md) · [世界能力卡片 v1.2 改造方案](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
 ## 外部系统接入
 
