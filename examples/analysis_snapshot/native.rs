@@ -30,6 +30,29 @@ pub struct ProductionDue {
 }
 
 impl ProductionDue {
+    pub fn work_order(&self) -> &str {
+        &self.work_order
+    }
+
+    pub fn deadline(&self) -> Option<Time> {
+        self.deadline
+    }
+
+    pub fn completed_at(&self) -> Option<Time> {
+        self.completed_at
+    }
+
+    pub fn late_seconds(&self, observed_at: Time) -> Option<i64> {
+        if self.cancelled {
+            return None;
+        }
+        self.deadline.map(|deadline| {
+            (self.completed_at.unwrap_or(observed_at) - deadline)
+                .num_seconds()
+                .max(0)
+        })
+    }
+
     pub fn validate(&self, observed_at: Time) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.work_order.trim().is_empty()

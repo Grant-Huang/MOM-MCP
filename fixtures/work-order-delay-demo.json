@@ -1,0 +1,41 @@
+{
+  "source": "openmes",
+  "site": "WA",
+  "observed_at": "2026-12-12T03:35:00.146Z",
+  "material": {},
+  "lots": {},
+  "equipment": {},
+  "production_due": {
+    "ORDER-123": {
+      "work_order": "WO-123",
+      "basis": "work_order_due_timestamp",
+      "deadline": "2026-05-15T12:00:00.000000Z",
+      "completed_at": "2026-05-15T12:30:00.000000Z",
+      "cancelled": false
+    },
+    "ORDER-124": {
+      "work_order": "WO-124",
+      "basis": "work_order_due_timestamp",
+      "deadline": "2026-05-15T12:00:00.000000Z",
+      "completed_at": "2026-05-15T12:30:00.000000Z",
+      "cancelled": false
+    }
+  },
+  "work_order_delays": {
+    "ORDER-123": {
+      "line": "LINE-A",
+      "stops": [
+        {
+          "evidence_ref": "STOP-1",
+          "category": "material_shortage",
+          "stopped_at": "2026-05-15T11:25:00.000000Z",
+          "resumed_at": "2026-05-15T12:10:00.000000Z"
+        }
+      ]
+    },
+    "ORDER-124": {
+      "line": "LINE-A",
+      "stops": []
+    }
+  }
+}

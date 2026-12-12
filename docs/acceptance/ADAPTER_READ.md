@@ -4,7 +4,7 @@
 
 依据 [产品目标](../FEATURES.md#双主轴需求与验收目标)、[两线接口边界](../DESIGN.md#两条主线的接口边界) 和 [双主轴路线](../IMPLEMENTATION_PLAN.md#双主轴路线与准出)。此表用于短期证据复查和宿主接口联审。正式 Fxx、用例 ID 和 feature map 登记随契约冻结。
 
-运营分析读数的隔离验证另见[三源运营分析增量](NATIVE_ANALYSIS_READS.md)。
+运营分析读数的隔离验证另见[三源运营分析增量](NATIVE_ANALYSIS_READS.md)。员工从工单号查找至交期和阻塞证据的候选闭环见[工单迟交只读验收](WORK_ORDER_DELAY.md)。
 
 ## 同一业务意图
 

@@ -19,9 +19,12 @@ mod decision;
 mod native;
 #[path = "analysis_snapshot/operations.rs"]
 mod operations;
+#[path = "analysis_snapshot/work_order.rs"]
+mod work_order;
 use decision::{CycleCount, DemandBalance, PreventiveBacklog, QualityCohort};
 use native::{MaintenanceObservation, ProductionDue, QualityObservation, StockPosition};
 use operations::{Flow, Inventory, Maintenance};
+use work_order::{DelayEvidence, valid_order_number};
 
 const MATERIAL: &str = "read_material_readiness";
 const LOT: &str = "read_batch_impact";
@@ -40,7 +43,18 @@ const STOCK_POSITION: &str = "read_stock_position";
 
 const MAINTENANCE_OBSERVATION: &str = "read_maintenance_observation";
 
-const TOOLS: [(&str, &str); 14] = [
+const FIND_WORK_ORDER: &str = "find_work_order";
+const WORK_ORDER_DELAY: &str = "read_work_order_delay";
+
+const TOOLS: [(&str, &str); 16] = [
+    (
+        FIND_WORK_ORDER,
+        "Find a work order by its exact displayed order number. Returns the reference for read_work_order_delay.",
+    ),
+    (
+        WORK_ORDER_DELAY,
+        "Read a work order's deadline, actual completion and recorded production stops. Stop evidence alone does not establish root cause.",
+    ),
     (
         MAINTENANCE_OBSERVATION,
         "Read one equipment maintenance request or work-center dispatch.",
@@ -103,6 +117,9 @@ const TOOLS: [(&str, &str); 14] = [
 struct Args {
     /// One authorized business snapshot to serve over standard input/output.
     snapshot: PathBuf,
+    /// Offer only order lookup and delay evidence on the employee connection.
+    #[arg(long)]
+    work_order_assistant: bool,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +147,8 @@ struct Snapshot {
     cycle_counts: BTreeMap<String, CycleCount>,
     #[serde(default)]
     production_due: BTreeMap<String, ProductionDue>,
+    #[serde(default)]
+    work_order_delays: BTreeMap<String, DelayEvidence>,
     #[serde(default)]
     quality_observations: BTreeMap<String, QualityObservation>,
     #[serde(default)]
@@ -218,7 +237,10 @@ impl Equipment {
 }
 
 #[derive(Clone)]
-struct Analysis(Arc<Snapshot>);
+struct Analysis {
+    snapshot: Arc<Snapshot>,
+    work_order_assistant: bool,
+}
 
 impl Analysis {
     fn load(snapshot: &[u8]) -> anyhow::Result<Self> {
@@ -263,21 +285,61 @@ impl Analysis {
         for observation in data.maintenance_observations.values() {
             observation.validate(data.observed_at)?;
         }
-        Ok(Self(Arc::new(data)))
+        for (reference, delay) in &data.work_order_delays {
+            let due = data.production_due.get(reference).ok_or_else(|| {
+                anyhow::anyhow!("Work-order delay evidence has no deadline record")
+            })?;
+            anyhow::ensure!(
+                valid_order_number(reference),
+                "Invalid delay record reference"
+            );
+            delay.validate(due, data.observed_at)?;
+        }
+        Ok(Self {
+            snapshot: Arc::new(data),
+            work_order_assistant: false,
+        })
     }
 
     fn supports(&self, name: &str) -> bool {
+        if self.work_order_assistant && !matches!(name, FIND_WORK_ORDER | WORK_ORDER_DELAY) {
+            return false;
+        }
         match name {
-            DUE => !self.0.production_due.is_empty(),
-            QUALITY_OBSERVATION => !self.0.quality_observations.is_empty(),
-            STOCK_POSITION => !self.0.stock_positions.is_empty(),
-            MAINTENANCE_OBSERVATION => !self.0.maintenance_observations.is_empty(),
+            FIND_WORK_ORDER | WORK_ORDER_DELAY => !self.snapshot.work_order_delays.is_empty(),
+            DUE => !self.snapshot.production_due.is_empty(),
+            QUALITY_OBSERVATION => !self.snapshot.quality_observations.is_empty(),
+            STOCK_POSITION => !self.snapshot.stock_positions.is_empty(),
+            MAINTENANCE_OBSERVATION => !self.snapshot.maintenance_observations.is_empty(),
             _ => TOOLS.iter().any(|(tool, _)| *tool == name),
         }
     }
 
+    fn find_work_order(&self, order_number: &str) -> Value {
+        let data = &self.snapshot;
+        let mut matches = data
+            .work_order_delays
+            .iter()
+            .filter_map(|(reference, detail)| {
+                let due = &data.production_due[reference];
+                due.work_order()
+                    .eq_ignore_ascii_case(order_number)
+                    .then_some((reference, due, detail))
+            });
+        match (matches.next(), matches.next()) {
+            (Some((reference, due, detail)), None) => json!({
+                "reference":reference,"work_order":due.work_order(),"line":detail.line,
+                "site":data.site,"source":data.source,"observed_at":data.observed_at
+            }),
+            (Some(_), Some(_)) => {
+                json!({"code":"AMBIGUOUS","message":"More than one visible work order matches"})
+            }
+            _ => not_visible(),
+        }
+    }
+
     fn read(&self, name: &str, reference: &str) -> Option<Value> {
-        let data = &self.0;
+        let data = &self.snapshot;
         let evidence = match name {
             MATERIAL => {
                 let material = data.material.get(reference)?;
@@ -302,6 +364,10 @@ impl Analysis {
             DEMAND => data.demand.get(reference)?.evidence(),
             QUALITY => data.quality.get(reference)?.evidence(),
             PREVENTIVE => data.preventive.get(reference)?.evidence(),
+            WORK_ORDER_DELAY => data
+                .work_order_delays
+                .get(reference)?
+                .evidence(data.production_due.get(reference)?, data.observed_at),
             DUE => data
                 .production_due
                 .get(reference)?
@@ -319,6 +385,10 @@ impl Analysis {
             "observed_at":data.observed_at,"evidence":evidence}),
         )
     }
+}
+
+fn not_visible() -> Value {
+    json!({"code":"NOT_VISIBLE","message":"Production record is not visible"})
 }
 
 impl ServerHandler for Analysis {
@@ -339,7 +409,15 @@ impl ServerHandler for Analysis {
             .into_iter()
             .filter(|(name, _)| self.supports(name))
             .map(|(name, description)| {
-                let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
+                let parameters = if name == FIND_WORK_ORDER {
+                    json!({"type":"object","additionalProperties":false,"required":["order_number"],
+                        "properties":{"order_number":{"type":"string","minLength":1,"maxLength":64,
+                            "pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}}})
+                } else {
+                    input.clone()
+                };
+                let mut tool =
+                    Tool::new(name, description, parameters.as_object().unwrap().clone());
                 tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
                 tool
             })
@@ -356,6 +434,16 @@ impl ServerHandler for Analysis {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let args = request.arguments.unwrap_or_default();
+        if request.name.as_ref() == FIND_WORK_ORDER {
+            let number = args
+                .get("order_number")
+                .and_then(Value::as_str)
+                .filter(|value| args.len() == 1 && valid_order_number(value))
+                .ok_or_else(|| {
+                    ErrorData::invalid_params("An exact work order number is required", None)
+                })?;
+            return Ok(CallToolResult::structured(self.find_work_order(number)).into());
+        }
         let reference = args
             .get("reference")
             .and_then(Value::as_str)
@@ -365,17 +453,20 @@ impl ServerHandler for Analysis {
             .ok_or_else(|| {
                 ErrorData::invalid_params("A single production reference is required", None)
             })?;
-        let result = self.read(&request.name, reference).unwrap_or_else(
-            || json!({"code":"NOT_VISIBLE","message":"Production record is not visible"}),
-        );
+        let result = self
+            .read(&request.name, reference)
+            .unwrap_or_else(not_visible);
         Ok(CallToolResult::structured(result).into())
     }
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let snapshot = std::fs::read(Args::parse().snapshot)?;
-    Analysis::load(&snapshot)?
+    let args = Args::parse();
+    let snapshot = std::fs::read(args.snapshot)?;
+    let mut service = Analysis::load(&snapshot)?;
+    service.work_order_assistant = args.work_order_assistant;
+    service
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()
@@ -740,6 +831,24 @@ mod tests {
             "completed_at":"2026-05-15T16:20:00Z"
         }});
         assert!(Analysis::load(&serde_json::to_vec(&source).unwrap()).is_err());
+    }
+
+    #[test]
+    fn duplicate_order_numbers_require_disambiguation_without_references() {
+        let mut data: Value =
+            serde_json::from_str(include_str!("../fixtures/work-order-delay-demo.json")).unwrap();
+        data["production_due"]["ORDER-124"]["work_order"] = json!("wo-123");
+        let service = Analysis::load(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let found = service.find_work_order("WO-123");
+        assert_eq!(found["code"], "AMBIGUOUS");
+        assert!(found.get("reference").is_none());
+        assert_eq!(service.find_work_order("WO-UNKNOWN"), not_visible());
+
+        data["production_due"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ORDER-124");
+        assert!(Analysis::load(&serde_json::to_vec(&data).unwrap()).is_err());
     }
 
     #[tokio::test]

@@ -85,6 +85,12 @@ Odoo、OpenMES、Carbon 的制造截止或 Job 硬交期已进入同一只读快
 
 新增的 `read_production_due`、`read_quality_observation`、`read_maintenance_observation`、`read_stock_position` 只在授权快照有相应证据时发现。OpenMES 有原生 HTTP 读回，Odoo 新字段使用原生 ORM 隔离夹具，Carbon 新字段通过固定结构的协议夹具。完整 OEE 仍以 OpenMES 日产线记录为已验来源。正式 AgentPod 接线前按来源会签权限、字段、时间与组织范围。 [连接状态、字段和复跑](acceptance/NATIVE_ANALYSIS_READS.md)
 
+## 员工工单迟交核查
+
+Agent 收到员工问题后提取一个完整工单号，用 `find_work_order` 在员工已授权的快照里取得引用，再用 `read_work_order_delay` 读取交期、完工与停工时序。工作台联调页实际走这两次只读调用。首版来源为 OpenMES，交期和停工分别来自工单及其关联停工接口。越界和不存在同样呈现为不可见。回答中列出来源、范围、观察时间及证据状态。迟交是时间比较，缺料停工是来源记录，根因需要额外业务证据。停工记录可用于复核，停工时长不能直接归算为迟交时长。 [场景、接口和验证](acceptance/WORK_ORDER_DELAY.md)
+
+AgentPod 配合项包括「连接 MOM-MCP」的启用与验证入口、从登录会话取得员工及工厂身份、将其与现有 MES 权限匹配、启动和回收专属只读连接、按授权刷新快照并处理撤权。Agent 仅传工单号和返回的查询引用。不可把一个员工的快照或工具缓存复用给另一个员工。正式部署的身份验证、访问审计、快照过期与撤权后禁止读旧快照，由双方联调验收。首版的回环桥绑定一个既定快照用于界面验证，当前没有 AgentPod 代码改动或在线模型调用。
+
 ## 原型验收清单
 
 - 在桌面折叠左栏后仍能切换视图、访问导航。主区不显示额外的视图切换栏。在窄屏下仅宽表内部可横向滚动。

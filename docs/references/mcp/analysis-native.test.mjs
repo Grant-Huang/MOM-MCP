@@ -143,3 +143,31 @@ test("bundles merge scoped records but reject mixed organizations and duplicate 
     () => assert.fail("mixed organizations reached the source")), /share one origin/);
   await assert.rejects(readAnalysisBundle([first, first], credentials, fixture), /Duplicate/);
 });
+
+test("delay evidence binds the displayed order and parent ID before reading stops", async () => {
+  const binding = { source: "openmes", operation: "work_order_delay", orderId: 2, lineId: 7,
+    workOrder: "WO-123", line: "LINE-A" };
+  const order = { id: 2, line_id: 7, order_no: "WO-123", status: "DONE",
+    due_date: "2026-05-15T12:00:00Z", completed_at: "2026-05-15T12:30:00Z" };
+  const stop = { id: 1, work_order_id: 2, type: "MATERIAL_SHORTAGE", reason: "private note",
+    stopped_at: "2026-05-15T11:25:00Z", resumed_at: "2026-05-15T12:10:00Z" };
+  const responses = (parent, stops) => url =>
+    response({ data: url.pathname.endsWith("/stops") ? stops : parent });
+  const snapshot = await read(binding, responses(order, [stop]));
+  assert.equal(snapshot.work_order_delays.REF.stops[0].category, "material_shortage");
+  assert.ok(!JSON.stringify(snapshot).includes("private note"));
+  let requests = 0;
+  await assert.rejects(read(binding, url => {
+    requests++;
+    return responses({ ...order, order_no: "WO-777" }, [stop])(url);
+  }), /displayed order number/);
+  assert.equal(requests, 1);
+  await assert.rejects(read(binding, responses(order, [{ ...stop, work_order_id: 8 }])), /does not match/);
+  await assert.rejects(read(binding, responses(order, [{ ...stop, resumed_at: "2026-05-15T12:31:00Z" }])), /chronology/);
+  const slash = await read({ ...binding, workOrder: "WO-123/A" }, responses({ ...order, order_no: "WO-123/A" }, []));
+  assert.equal(slash.production_due.REF.work_order, "WO-123/A");
+  await assert.rejects(read(binding, url => url.pathname.endsWith("/stops")
+    ? response({ data: [], meta: { total: 1 } }) : response({ data: order })), /Incomplete/);
+  const empty = await read(binding, responses(order, []));
+  assert.deepEqual(empty.work_order_delays.REF.stops, []);
+});
