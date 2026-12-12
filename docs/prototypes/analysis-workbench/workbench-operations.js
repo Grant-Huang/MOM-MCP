@@ -86,6 +86,11 @@ function refreshMappingImpact(value) {
 
 // Scenarios cite existing acceptance evidence and distinguish future targets from passed cases.
 const preheatScenarios = {
+  weekly: {
+    label: "W-A 七天运营", minutes: 10080, status: "已验收 · 独立运行",
+    window: "两班连续推进 7 个日历日",
+    evidence: "订单、故障与维修间隔采用正值截断正态分布。运行涵盖缺料补料、质检拒收和振动停机，业务结果见七天运营分析。",
+  },
   checkpoint: {
     label: "W-A 快照分支", minutes: 170, status: "已验收 · 固定记录", window: "170 分钟保存，原运行推进至 180 分钟",
     evidence: "P25-21 已验证从快照开新运行，且原运行与分支独立。P25-23 验证了恢复基线。",
@@ -130,7 +135,7 @@ function preheatView() {
         ["测", "首检、最终处置、抽样范围 · 一次通过率、返工", "合成质量样本，现场连续测量待验"],
       ],
     ))}</div>
-    <p class="callout">分析视图目前使用固定验收样本。正式使用某个预热快照时，需要明确切换运行并重读指标。<a href="#overview">查看车间概览 ↗</a></p>`;
+    <p class="callout">当前选项用于预览预热计划。七天运营分析使用一次独立的已验证运行。<a href="#weekly">查看已运行的七天分析 ↗</a></p>`;
 }
 
 function refreshPreheatPlan(id) {
@@ -138,12 +143,14 @@ function refreshPreheatPlan(id) {
   document.querySelector("#preheat-form").elements.minutes.value = scenario.minutes;
   document.querySelector("#preheat-status").textContent = "";
   document.querySelector("#preheat-plan").innerHTML = table("方案证据", ["状态", "时间范围"], [
-    [chip(scenario.status, id === "checkpoint" ? "" : "check"), scenario.window],
+    [chip(scenario.status, id === "odoo" ? "check" : ""), scenario.window],
   ]) + `<p class="small-note">${scenario.evidence}</p>`;
 }
 
 function bindOperationsPage(page) {
-  if (page === "provider-calls") {
+  if (page === "weekly") {
+    bindWeeklyView();
+  } else if (page === "provider-calls") {
     refreshProviderCalls("all");
     document.querySelector("#consumer-filter").addEventListener("change", event => refreshProviderCalls(event.target.value));
   } else if (page === "provider-changes") {
@@ -187,6 +194,7 @@ Object.assign(pages, {
   "provider-changes": providerChanges,
   "factory-calls": factoryCalls,
   preheat: preheatView,
+  weekly: weeklyView,
 });
 
 const sidebarToggle = document.querySelector("#sidebar-toggle");

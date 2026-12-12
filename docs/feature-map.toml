@@ -2017,3 +2017,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F09", "F10"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_28_wa_replenishment_contrast" }
+
+[[case]]
+id = "P25-29"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_29_cnc_normal_fault_and_repair_delays_are_replayable" }
