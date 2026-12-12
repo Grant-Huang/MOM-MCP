@@ -1,0 +1,52 @@
+# 三源运营分析只读增量验收
+
+受信启动方选择一个软件来源、业务操作、站点及具体记录范围。启动文件可用单个绑定，也可用最多 32 个记录绑定的数组。数组成员必须同源、同组织、同站点，快照内同类型引用不能重复。多次读回各自独立提交，不能视为来源数据库的原子快照。读取器仍生成单站点分析快照，公开调用方只提交已授权的记录引用。每个业务域继续只启用一个来源。新增工具按快照实际包含的记录类别发现。既有工具及旧快照继续兼容。
+
+| 分析 | Odoo Community 19 | OpenMES | Carbon Community |
+| --- | --- | --- | --- |
+| OEE（设备综合效率） | `read_equipment_efficiency` 读 `mrp.workcenter.productivity` 的生产／性能时段，按工作中心裁切、合并，给出已关闭生产计时器的观察秒数。窗口内存在未关闭计时器时留空。缺同口径计划、标准节拍、产量和良品时，OEE 留空。 | 保留已有 `/api/v1/oee` 日产线完整读数。 | 缺同设备、同窗口计划开机、实动、标准节拍及首次良品数据的对账，暂留空。 |
+| 准交 | `read_production_due` 取 `mrp.production.date_deadline`，完工状态才取 `date_finished`。 | 同一工具读取工单 `due_date` 和完成状态的 `completed_at`。 | 同一工具读取 Job 的硬交期和 `completedDate`，业务日按固定偏移的次日零点排他判断。软交期、ASAP 和无交期留空。 |
+| 质量 | 当前 Community 隔离库无已验证的质量模块。 | `read_quality_observation` 读单批检查、时间、是否通过、关联生产量。 | 同一工具读单张不合格单、状态和受影响数量。 |
+| 维护 | `read_maintenance_observation` 可读安装维护模块的 `maintenance.request`，保留计划和关单日期。隔离库未启用该模块，此路径仅协议验证。 | `read_equipment_maintenance` 从授权工位完整停机页按配置的故障原因筛选，覆盖跨窗停机。 | `read_maintenance_observation` 读原生维护派工的计划、作业起止和关单，时间不当作设备停复机。 |
+| 库存 | `read_stock_position` 读授权单库存行的账面、预留和未预留数量，保留单行粒度。保留既有盘点。 | `read_batch_impact` 读授权仓库批次剩余量和隔离状态，隔离批可发为零。放行批缺可靠占用记录时可发留空。 | 保留既有台账边界余额，净变动和历史覆盖仍分别看待。 |
+
+准交工具的结果是单工单的制造完成状态。向 AgentPod 汇总时，应先明确合同交付和制造完工的区别，固定承诺来源与观察截止，计入到期未完工，按合同规则排除取消。单记录命中无法证明整个到期集合完整。抽检和不合格单可追溯到原始质量记录，按件的一次通过率仍需首检、返工和最终处置关联。预留之外的质量冻结和库位规则需要独立证据，库存覆盖还需要同窗口生产领用和完整对账。
+
+## 证据和边界
+
+- OpenMES 固定源码、实际 Laravel HTTP、合成独立 SQLite 数据和 Operator 令牌。读回一张迟完的工单、一条拒收抽检、一条从前一天延续的 30 分钟停机（窗内 20 分钟）及一批 12 件隔离库存，可发 0。反例使用同工单的越界产线绑定。
+- Odoo 的受限账户通过隔离数据库 ORM（应用数据访问层）读取制造单、库存行和工作中心日志。合成记录在事务结束时回滚。将原生读回响应交给适配器验证映射。维护模块的传输路径使用协议夹具。
+- Carbon 新增 Job、不合格单和维护派工按固定版本数据库表结构映射。新增字段的证据来自协议夹具，完整部署、普通员工跨公司验证和现场记录待签收。旧余额路径的 PostgreSQL 原生函数及 PostgREST 验证另有记录。 [既有三源接线](../EXTERNAL_ANALYSIS_LIVE_READS.md)
+
+## 绑定与复跑
+
+通用必填 `source`、`origin`、`site`、`reference`、`operation`。Odoo 另指定 `database`，Carbon 使用授权会话和项目公开键。既有绑定不设置 `operation`，继续走原有入口。
+
+| 操作 | 来源和额外字段 |
+| --- | --- |
+| `production_due` | Odoo `orderId, companyId, workOrder`；OpenMES `orderId, lineId, workOrder`；Carbon `orderId, companyId, locationId, workOrder, fixedBusinessOffset` |
+| `equipment_efficiency` | Odoo `workcenterId, companyId, equipment, from, until`，区间使用整秒 UTC。 |
+| `equipment_maintenance` | OpenMES `lineId, workstationId, equipment, from, until, failureCodes`。只支持完整单页，超过 100 条拒绝生成快照。 |
+| `quality_observation` | OpenMES `batchId, checkId, batch`；Carbon `caseId, companyId, locationId, itemId, item`。 |
+| `maintenance_observation` | Odoo `requestId, companyId, equipmentId, equipment`；Carbon `dispatchId, companyId, workCenterId, workCenter`。 |
+| `stock_position` | Odoo `quantId, companyId, productId, locationId, uomId, item, location`。 |
+| `batch_impact` | OpenMES `lotId, materialId, warehouseId, item, unit`。 |
+
+```sh
+node --test docs/references/mcp/analysis-{live-snapshot,native}.test.mjs
+cargo test --locked --example analysis_snapshot
+cargo build --locked --example analysis_snapshot
+node docs/references/mcp/analysis-live-snapshot.mjs binding.json > source-snapshot.json
+target/debug/examples/analysis_snapshot source-snapshot.json
+```
+
+OpenMES 原生验证使用独立 SQLite 测试库。在 OpenMES 的 `backend` 运行原生迁移，使用 [种子脚本](../references/mcp/openmes-native-analysis-seed.php) 生成隔离数据库，并将含临时令牌的回执保存为受保护文件。启动本地 HTTP 后运行 [原生 HTTP 探针](../references/mcp/openmes-native-analysis-check.mjs)。探针输出字段筛选后的快照，不发布令牌。Odoo 使用 [回滚夹具](../references/mcp/odoo-native-analysis-fixture.py)，通过隔离 `odoo shell` 以该夹具的身份限制运行。
+
+隔离证据准备好后，按以下命令对接现有分析进程，输出无凭据的 MCP 读数：
+
+```sh
+node docs/references/mcp/native-analysis-replay.mjs target/native-analysis/odoo-orm.log target/native-analysis
+python -B scripts/check_native_analysis.py target/native-analysis
+```
+
+本轮十条只读验证中，Odoo 单库存行账面 20 件、预留 6 件、未预留 14 件，重叠工作中心计时合并为 5,400 秒。OpenMES 窗内故障覆盖 1,200 秒。Carbon 夹具的硬交期样例恰在次日零点完成，判为超期；不合格单影响 5 件；维修派工保留实际结束和行政关单两个不同时间。

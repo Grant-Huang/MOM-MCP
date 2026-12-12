@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readAnalysisBundle, readAnalysisSnapshot } from "./analysis-live-snapshot.mjs";
+
+const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
+const credentials = { token: "fixture", projectKey: "fixture-project" };
+const response = body => new Response(JSON.stringify(body), { status: 200 });
+const read = (binding, handle) => readAnalysisSnapshot({ ...common, ...binding }, credentials, handle);
+
+test("native production deadlines preserve source meaning and only use actual terminal completion", async () => {
+  const odoo = { source: "odoo", operation: "production_due", workOrder: "WO", companyId: 2,
+    database: "test-db", orderId: 3 };
+  const mo = { id: 3, company_id: [2, "test"], state: "confirmed", date_deadline: "2026-05-15 12:00:00",
+    date_finished: "2026-05-15 10:00:00" };
+  const snapshot = await read(odoo, (url, req) => {
+    assert.equal(url.pathname, "/json/2/mrp.production/search_read");
+    assert.deepEqual(JSON.parse(req.body).context.allowed_company_ids, [2]);
+    return response([mo]);
+  });
+  assert.equal(snapshot.production_due.REF.deadline, "2026-05-15T12:00:00Z");
+  assert.equal(snapshot.production_due.REF.completed_at, null);
+  await assert.rejects(read(odoo, () => response([{ ...mo, state: "done", date_finished: false }])), /completion/);
+  const openmes = { source: "openmes", operation: "production_due", workOrder: "WO", orderId: 2, lineId: 7 };
+  const order = { id: 2, line_id: 7, status: "DONE", due_date: "2026-05-14T23:00:00Z",
+    completed_at: "2026-05-15T01:00:00Z" };
+  assert.equal((await read(openmes, url => {
+    assert.equal(url.pathname, "/api/v1/work-orders/2");
+    return response({ data: order });
+  })).production_due.REF.completed_at, order.completed_at);
+  await assert.rejects(read(openmes, () => response({ data: { ...order, line_id: 8 } })), /does not match/);
+  const carbon = { source: "carbon", operation: "production_due", workOrder: "WO", orderId: "J1",
+    companyId: "A", locationId: "L", fixedBusinessOffset: "+08:00" };
+  const job = { id: "J1", companyId: "A", locationId: "L", status: "Completed", deadlineType: "Hard Deadline",
+    dueDate: "2026-05-15", completedDate: "2026-05-15T16:00:00Z" };
+  assert.equal((await read(carbon, (url, req) => {
+    assert.equal(req.headers.apikey, credentials.projectKey);
+    assert.equal(url.pathname, "/rest/v1/job");
+    assert.equal(url.searchParams.get("locationId"), "eq.L");
+    return response([job]);
+  })).production_due.REF.deadline, "2026-05-16T00:00:00+08:00");
+  assert.equal((await read(carbon, () => response([{ ...job, deadlineType: "Soft Deadline" }]))).production_due.REF.deadline, null);
+  await assert.rejects(read(carbon, () => response([{ ...job, companyId: "OTHER" }])), /does not match/);
+});
+
+test("Odoo merges timer overlaps and leaves unreconciled OEE inputs empty", async () => {
+  const request = { source: "odoo", operation: "equipment_efficiency", database: "test-db",
+    workcenterId: 1, companyId: 2, equipment: "MILL", from: "2026-05-15T00:00:00Z", until: "2026-05-16T00:00:00Z" };
+  const base = { company_id: [2, "company"], workcenter_id: [1, "center"], loss_type: "productive" };
+  const records = [{ ...base, id: 1, date_start: "2026-05-14 23:50:00", date_end: "2026-05-15 01:00:00" },
+    { ...base, id: 2, date_start: "2026-05-15 00:45:00", date_end: "2026-05-15 01:30:00" }];
+  const result = (await read(request, url => {
+    assert.equal(url.pathname, "/json/2/mrp.workcenter.productivity/search_read");
+    return response(records);
+  })).equipment.REF;
+  assert.equal(result.scope, "work_center");
+  assert.equal(result.running_seconds, 5400);
+  assert.equal(result.planned_seconds, null);
+  assert.equal(result.good_pieces, null);
+  const unclosed = await read(request, () => response([records[0], { ...records[1], date_end: false }]));
+  assert.equal(unclosed.equipment.REF.running_seconds, null);
+  await assert.rejects(read(request, () => response([records[0], records[0]])), /does not match/);
+});
+
+test("OpenMES can observe carry-in faults while refusing truncated workstation histories", async () => {
+  const request = { source: "openmes", operation: "equipment_maintenance", lineId: 2, workstationId: 8,
+    equipment: "MILL", failureCodes: ["failure"], from: "2026-05-15T00:00:00Z", until: "2026-05-16T00:00:00Z" };
+  const stop = { id: 1, line_id: 2, workstation_id: 8, started_at: "2026-05-14T23:50:00Z",
+    ended_at: "2026-05-15T00:20:00Z", reason: { code: "failure" } };
+  const records = [stop, { ...stop, id: 2, reason: { code: "planned" } }];
+  const page = (data, total = data.length) => ({ data, meta: { total } });
+  const snapshot = await read(request, url => {
+    assert.equal(url.searchParams.get("workstation_id"), "8");
+    assert.equal(url.searchParams.has("date_from"), false);
+    return response(page(records));
+  });
+  assert.equal(snapshot.maintenance.REF.failures.length, 1);
+  await assert.rejects(read(request, () => response(page(records, 101))), /Incomplete/);
+  await assert.rejects(read(request, () => response(page([{ ...stop, workstation_id: 9 }]))), /does not match/);
+});
+
+test("scoped observations redact extra fields and avoid treating batch checks as piece yield", async () => {
+  const openmes = { source: "openmes", operation: "quality_observation", batchId: 1, checkId: 2, batch: "B" };
+  const check = { id: 2, batch_id: 1, checked_at: "2026-05-15T12:00:00Z", production_quantity: 10,
+    all_passed: false, checkedBy: "PRIVATE-FIELD" };
+  const snapshot = await read(openmes, () => response({ data: [check] }));
+  assert.equal(snapshot.quality_observations.REF.passed, false);
+  assert.ok(!JSON.stringify(snapshot).includes("PRIVATE-FIELD"));
+  await assert.rejects(read(openmes, () => response({ data: [{ ...check, batch_id: 3 }] })), /does not match/);
+  const carbon = { source: "carbon", companyId: "C", locationId: "L", operation: "quality_observation",
+    caseId: "case", itemId: "ITEM", item: "GEAR" };
+  const ncr = { id: "case", companyId: "C", locationId: "L", itemId: "ITEM",
+    openDate: "2026-05-15", closeDate: null, quantity: "5.0000", status: "Registered" };
+  assert.equal((await read(carbon, url => {
+    assert.equal(url.pathname, "/rest/v1/nonConformance");
+    return response([ncr]);
+  })).quality_observations.REF.affected_quantity, 5);
+  await assert.rejects(read(carbon, () => response([{ ...ncr, quantity: "5.05" }])), /precision/);
+});
+
+test("inventory positions retain reservations and quarantine independently of coverage", async () => {
+  const odoo = { source: "odoo", database: "db", operation: "stock_position", companyId: 1, productId: 2,
+    locationId: 3, uomId: 4, quantId: 5, item: "GEAR", location: "RAW" };
+  const quant = { id: 5, company_id: [1, "company"], product_id: [2, "item"], location_id: [3, "raw"],
+    product_uom_id: [4, "Units"], quantity: 20, reserved_quantity: 6 };
+  assert.equal((await read(odoo, () => response([quant]))).stock_positions.REF.reserved, 6);
+  await assert.rejects(read(odoo, () => response([{ ...quant, reserved_quantity: null }])), /does not match/);
+  const openmes = { source: "openmes", operation: "batch_impact", lotId: 5, materialId: 2, warehouseId: 3,
+    item: "GEAR", unit: "pcs" };
+  const lot = { id: 5, material_id: 2, warehouse_id: 3, unit_of_measure: "pcs", status: "quarantine", quantity_available: 12 };
+  assert.equal((await read(openmes, () => response({ data: lot }))).lots.REF.issuable_quantity, 0);
+  assert.equal((await read(openmes, () => response({ data: { ...lot, status: "released" } }))).lots.REF.issuable_quantity, null);
+});
+
+test("maintenance request and dispatch retain distinct timelines and reject out-of-scope resources", async () => {
+  const odoo = { source: "odoo", database: "db", operation: "maintenance_observation", companyId: 1,
+    equipmentId: 4, requestId: 5, equipment: "MILL" };
+  const request = { id: 5, company_id: [1, "company"], equipment_id: [4, "mill"],
+    maintenance_type: "preventive", schedule_date: "2026-05-15 11:00:00", close_date: false, archive: false };
+  assert.equal((await read(odoo, () => response([request]))).maintenance_observations.REF.scheduled_at, "2026-05-15T11:00:00Z");
+  const carbon = { source: "carbon", companyId: "C", operation: "maintenance_observation",
+    dispatchId: "MD", workCenterId: "WC", workCenter: "MILL" };
+  const dispatch = { id: "MD", companyId: "C", workCenterId: "WC", source: "Reactive", status: "Completed",
+    plannedStartTime: null, actualStartTime: "2026-05-15T10:00:00Z",
+    actualEndTime: "2026-05-15T10:30:00Z", completedAt: "2026-05-15T11:00:00Z" };
+  assert.equal((await read(carbon, url => {
+    assert.equal(url.pathname, "/rest/v1/maintenanceDispatch");
+    return response([dispatch]);
+  })).maintenance_observations.REF.ended_at, dispatch.actualEndTime);
+  await assert.rejects(read(carbon, () => response([{ ...dispatch, workCenterId: "OTHER" }])), /does not match/);
+});
+
+
+test("bundles merge scoped records but reject mixed organizations and duplicate references", async () => {
+  const base = { ...common, source: "carbon", operation: "quality_observation", companyId: "A",
+    locationId: "L", itemId: "ITEM", item: "GEAR" };
+  const fixture = url => response([{ id: url.searchParams.get("id").slice(3), companyId: "A",
+    locationId: "L", itemId: "ITEM", openDate: "2026-05-15", closeDate: null, quantity: 1, status: "Registered" }]);
+  const first = { ...base, caseId: "one", reference: "__proto__" };
+  const second = { ...base, caseId: "two", reference: "SECOND" };
+  const bundle = await readAnalysisBundle([first, second], credentials, fixture);
+  assert.deepEqual(Object.keys(bundle.quality_observations), ["__proto__", "SECOND"]);
+  await assert.rejects(readAnalysisBundle([first, { ...second, companyId: "B" }], credentials,
+    () => assert.fail("mixed organizations reached the source")), /share one origin/);
+  await assert.rejects(readAnalysisBundle([first, first], credentials, fixture), /Duplicate/);
+});
