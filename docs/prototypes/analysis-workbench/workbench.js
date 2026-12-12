@@ -147,7 +147,7 @@ const pages = {
 
 function render() {
   const hash = location.hash.slice(1);
-  const page = Object.hasOwn(pages, hash) ? hash : "overview";
+  const page = Object.hasOwn(pages, hash) ? hash : "weekly";
   const provider = page.startsWith("provider") || page === "sources";
   document.querySelector("#factory-navigation").hidden = provider;
   document.querySelector("#provider-navigation").hidden = !provider;

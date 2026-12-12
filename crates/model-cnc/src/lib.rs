@@ -16,6 +16,11 @@ pub struct Cnc {
     stop_on_alarm: bool,
     repair_mean_minutes: f64,
     wear_per_minute: f64,
+    // Missing overrides keep legacy RNG streams and serialized fingerprints unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alarm_delay: Option<Delay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repair_delay: Option<Delay>,
 }
 
 impl Default for Cnc {
@@ -27,6 +32,8 @@ impl Default for Cnc {
             stop_on_alarm: false,
             repair_mean_minutes: 5.0,
             wear_per_minute: 0.03,
+            alarm_delay: None,
+            repair_delay: None,
         }
     }
 }
@@ -55,6 +62,14 @@ impl Cnc {
                 return Err(format!("{name} must be positive and bounded"));
             }
         }
+        for (name, delay) in [
+            ("alarm_delay", &model.alarm_delay),
+            ("repair_delay", &model.repair_delay),
+        ] {
+            if delay.as_ref().is_some_and(|delay| !delay.valid()) {
+                return Err(format!("{name} must use a valid positive delay"));
+            }
+        }
         if !model.wear_per_minute.is_finite()
             || !(0.0 < model.wear_per_minute && model.wear_per_minute <= 1.0)
         {
@@ -71,9 +86,9 @@ impl Cnc {
         Candidate::Delayed {
             kind: "cnc_vibration".into(),
             stream: "vibration".into(),
-            delay: Delay::Exponential {
+            delay: self.alarm_delay.clone().unwrap_or(Delay::Exponential {
                 mean_minutes: self.alarm_mean_minutes,
-            },
+            }),
             payload: json!({"cycle_start":cycle_start}),
         }
     }
@@ -132,9 +147,9 @@ impl Model for Cnc {
                 Candidate::Delayed {
                     kind: "cnc_repair_completed".into(),
                     stream: "maintenance".into(),
-                    delay: Delay::Exponential {
+                    delay: self.repair_delay.clone().unwrap_or(Delay::Exponential {
                         mean_minutes: self.repair_mean_minutes,
-                    },
+                    }),
                     payload: json!({"asset":self.asset()}),
                 },
             ],

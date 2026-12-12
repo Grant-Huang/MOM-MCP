@@ -16830,3 +16830,83 @@ async fn p25_28_wa_replenishment_contrast() {
         }),
     );
 }
+
+#[tokio::test]
+async fn p25_29_cnc_normal_fault_and_repair_delays_are_replayable() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("normal-faults.sqlite");
+    let mut definition = wa_device_fault_definition("wa-normal-fault-timing");
+    definition["model_parameters"]["alarm_delay"] = json!({
+        "distribution":"truncated_normal","mean_minutes":12,
+        "standard_deviation_minutes":2,"min_minutes":5
+    });
+    definition["model_parameters"]["repair_delay"] = json!({
+        "distribution":"truncated_normal","mean_minutes":6,
+        "standard_deviation_minutes":1,"min_minutes":3
+    });
+    assert!(
+        register_definition(&db, definition.clone())
+            .status
+            .success()
+    );
+    definition["version"] = json!(2);
+    definition["model_parameters"]["repair_delay"]["min_minutes"] = json!(0);
+    assert!(!register_definition(&db, definition).status.success());
+
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let (control, _control_child) = connect_options(&db, "0", true, true).await;
+    let run = open(&host, "wa-normal-fault-timing").await;
+    let (mut after, mut last_repair) = (0, 0);
+    let mut outage_start = None;
+    let mut delays = Vec::new();
+    for minute in 1..=95 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        if receipt["event_cursor"] == after {
+            continue;
+        }
+        let page = call(
+            &reader,
+            "read_events",
+            json!({"run_id":run,"after":after,"limit":100}),
+        )
+        .await;
+        after = receipt["event_cursor"].as_u64().unwrap();
+        for event in page["events"].as_array().unwrap() {
+            match event["kind"].as_str().unwrap() {
+                "cnc_equipment_stopped" => {
+                    assert_eq!(event["payload"]["asset"], "VMC-01");
+                    assert!(minute - last_repair >= 5);
+                    assert!(outage_start.replace(minute).is_none());
+                    let repair = call(&host, "call_tool", json!({
+                        "run_id":run,"name":"request_maintenance","authorization_ref":"approved-repair",
+                        "arguments":{"asset":"VMC-01","expected_cursor":receipt["business_cursor"],
+                            "idempotency_key":format!("repair-{minute}")}
+                    })).await;
+                    assert_eq!(repair["ok"], true, "{repair}");
+                }
+                "cnc_repair_completed" => {
+                    let delay = minute - outage_start.take().expect("fault before restoration");
+                    assert!(delay >= 3);
+                    delays.push(delay);
+                    last_repair = minute;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        delays.len() >= 3 && delays.windows(2).any(|pair| pair[0] != pair[1]),
+        "{delays:?}"
+    );
+    assert_eq!(
+        call(&control, "inspect_run", json!({"run_id":run})).await["replay_verified"],
+        true
+    );
+}

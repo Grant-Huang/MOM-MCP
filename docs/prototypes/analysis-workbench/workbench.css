@@ -71,3 +71,14 @@ main{min-width:0}.shell{padding:28px 34px 36px;max-width:1530px;margin-inline:au
 #mapping-impact,#preheat-plan{margin-top:12px}
 #factory-tool-results{margin-bottom:16px}
 #factory-call-status:empty,#preheat-status:empty{display:none}
+.weekly-topic-picker{display:flex;gap:4px;background:#e2e8f0;border-radius:8px;padding:3px;width:max-content;max-width:100%;margin:0 0 16px;overflow:auto}
+.weekly-topic-picker button{border:0;border-radius:6px;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:650;padding:7px 12px;white-space:nowrap;cursor:pointer}
+.weekly-topic-picker button:hover{color:var(--pine)}
+.weekly-topic-picker button[aria-pressed=true]{background:#fff;color:var(--pine);box-shadow:0 1px 3px #0f172a1a}
+.weekly-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.weekly-bars{display:grid;gap:12px;margin-top:20px}
+.weekly-bar-row{display:grid;grid-template-columns:55px minmax(0,1fr) 45px;align-items:center;gap:10px;color:var(--muted);font-size:13px}
+.weekly-bar-row strong{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.weekly-track{background:#eaf0f7;border-radius:4px;height:14px;overflow:hidden}
+.weekly-bar{height:100%;background:#3675db;border-radius:4px}
+@media(max-width:620px){.weekly-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.weekly-topic-picker button{padding-inline:8px}}
