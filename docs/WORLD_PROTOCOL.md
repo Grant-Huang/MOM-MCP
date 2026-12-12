@@ -29,20 +29,34 @@
 
 ## v1.2 命名查询改造方案
 
-AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。以下方案基于现有工单迟交读取，完成双方会签后实施。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
+AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。工单快照候选可通过 `analysis_snapshot --world-card-v1-2` 试用，正式接入仍按双方会签流程推进。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
 
 | 操作标识 | 普通 MCP 工具 | 参数与证据 |
 | --- | --- | --- |
 | `mes.work_order.find` | `find_work_order` | 按完整 `order_number` 查找，返回本授权快照中的 `reference`。 |
 | `mes.work_order.read_delay` | `read_work_order_delay` | 使用上一步返回的 `reference`，读取交期、实际完工、超期时长和停工证据。 |
 
-在现有远程 `/MCP` 把 `world.describe` 和 `world.query` 接到同一份授权快照与业务读函数，保留普通工具的参数及回包。卡片声明 `protocol_version: 1`、`card_version: "1.2"`、`freshness.mode: "snapshot"` 和绑定范围。标准入口的 `data` 透传原只读业务结果，`as_of` 取该结果顶层已有的 `observed_at`。普通入口与标准入口用同一套参数校验和访问控制。首版范围限定为两项原型查询。
+在现有远程 `/MCP` 或独立快照的标准输入输出连接上开启候选后，`world.describe` 在 `capabilities` 中返回版本 1.2 的只读卡片。每项操作声明业务来源、字段、绑定范围、快照方式和原型成熟度。卡片修订号随卡片内容变化，快照时点由查询回包提供。普通入口保留原有回包，两种入口共用同一份授权快照与参数校验。
 
-快照端点当前没有可供订阅的事件及游标；其卡片的事件类型和可观察对象列表按实际具备的能力声明。先与 AgentPod 确定仅查询世界如何通过既有一致性检查，包括哪些通用入口需要显式回 `UNSUPPORTED_CAPABILITY`。已有绑定模拟运行的标准输入输出入口继续按已发布契约提供对象观察和事件续读。
+调用 `world.query` 的两步参数示例：
+
+```json
+{"operation":"mes.work_order.find","arguments":{"order_number":"WO-123"}}
+```
+
+```json
+{"operation":"mes.work_order.read_delay","arguments":{"reference":"ORDER-123"}}
+```
+
+成功回包含 `ok: true`、`protocol_version: 1`、`operation`、`data`、`as_of` 和 `truncated: false`。其中 `data` 透传普通入口的业务结果，`as_of` 取该结果的 `observed_at`。卡片和命名查询的序列化回包上限为 64 KiB，超限时返回 `WORLD_UNAVAILABLE`。
+
+失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
+
+这个快照的对象类型、事件类型与写动作列表均为空，`world.observe` 和 `world.subscribe` 返回 `UNSUPPORTED_CAPABILITY`。模拟世界的独立入口仍按现行契约提供对象观察和事件续读。 [快照启动与验收](acceptance/REMOTE_MCP.md)
 
 ### 联调顺序
 
-1. AgentPod 先兼容 `cardVersion: "1.2"` 和 `kind: "query"`，按草案隔离未知操作类型。当前校验同时对版本和未知操作类型有拒收规则。保留原有 v1.1 世界回归。
-2. 双方确认 `AMBIGUOUS` 的业务映射。MOM-MCP 当前允许同一授权视图内发生同号歧义，原工具会要求消歧。仅将不存在或超出授权范围统一处理为 `NOT_VISIBLE`，该结果不计作缺口证据。
+1. AgentPod 已能跳过未知操作类型，仍需接受 `cardVersion: "1.2"` 并接入 `kind: "query"`，同时回归 v1.1 世界。
+2. 双方会签确认同号歧义映射、结果大小上限与仅查询世界的通用入口行为。
 3. 卡片用 `from` 声明引用依赖。AgentPod 按会话、世界和授权上下文跟踪引用，切换或撤权后清除记录。MOM-MCP 以当前授权快照再次核验引用，并保持普通只读客户端的调用约定。
-4. 用同一隔离快照验证 C15–C19、两种入口结果等价、快照时间一致、未知操作与非法参数拒绝、写工具不可见、越界与不存在等价。协议回包和大小边界确认后，再扩到库存、质量和设备等查询。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)
+4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。以实际 AgentPod 客户端复跑 C15–C19 后，再扩到库存、质量和设备等查询。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)

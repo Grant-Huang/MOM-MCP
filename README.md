@@ -1,6 +1,6 @@
 # MOM-MCP
 
-MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统）、ERP（企业资源计划）和经审核的第三方 MCP 来源映射为一致的业务能力，并保留来源、权限、时间窗和证据。客户可通过普通 MCP 工具接入。世界能力卡片将为支持该扩展的宿主提供已启用的业务能力。 [架构设计](docs/DESIGN.md#适配器与组件边界) · [三源分析覆盖](docs/acceptance/NATIVE_ANALYSIS_READS.md)
+MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统）、ERP（企业资源计划）和经审核的第三方 MCP 来源映射为一致的业务能力，并保留来源、权限、时间窗和证据。客户可通过普通 MCP 工具接入。支持 v1.2 扩展的客户端可试用世界能力卡片，发现连接上已启用的工单业务能力。 [架构设计](docs/DESIGN.md#适配器与组件边界) · [三源分析覆盖](docs/acceptance/NATIVE_ANALYSIS_READS.md)
 
 DES（离散事件仿真）与模拟 MES 提供独立的模拟来源和验收数据，覆盖数控加工、表面贴装、按单装配、钣金和线束。看板与验收界面通过只读业务结果或已验收快照展示。 [制造能力边界](docs/MES_SCOPE.md) · [世界能力卡片 v1.2 改造方案](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
@@ -31,6 +31,8 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 ```
 
 将客户端的服务地址填为 `http://127.0.0.1:4181/MCP`，令牌从该临时文件取得。外部部署使用预先授权的业务快照、独立集成令牌和 HTTPS 反向代理。 [部署和验收说明](docs/acceptance/REMOTE_MCP.md) · [工单迟交原型与复跑](docs/acceptance/WORK_ORDER_DELAY.md)
+
+试用世界能力卡片时，在同一个启动命令加 `--world-card-v1-2`。客户端调用 `world.describe` 读取能力，再用 `world.query` 依次执行 `mes.work_order.find` 和 `mes.work_order.read_delay`。两次查询都返回业务快照的观测时点。候选已在 MOM-MCP 侧验证，AgentPod 实际接入仍待联调。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
 ## 文档导航
 
