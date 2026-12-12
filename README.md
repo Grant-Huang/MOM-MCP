@@ -1,12 +1,43 @@
 # MOM-MCP
 
-面向 AgentDeck 的离散制造模拟与外部适配项目。当前覆盖 CNC、SMT、按单装配、钣金和线束。启动与接入见 [五行业发布与恢复](docs/RELEASE.md)，业务能力覆盖与取舍见 [MES 能力边界](docs/MES_SCOPE.md)。
+MOM-MCP 提供离散制造仿真、模拟 MES（制造执行系统）及外部系统的只读适配。模拟车间覆盖 CNC（数控加工）、SMT（表面贴装）、按单装配、钣金和线束。外部适配已针对 Odoo、OpenMES 和 Carbon 分别验证部分能力。 [制造能力边界](docs/MES_SCOPE.md) · [三源分析覆盖与验证状态](docs/acceptance/NATIVE_ANALYSIS_READS.md)
 
-项目按两条主线推进：异构 MES/MOM 通用 Adapter 与语义本体，以及由 DES 驱动的 Mock MOM-MCP。阶段目标、联合设计审查和联调时点见 [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出)。
+## 外部系统接入
 
-外部来源的业务对照与复跑方法见 [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md)。
+**接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。
 
-分析指标、动线与技能的数据要求，以及 AgentPod 接入分工见 [运营工作台设计及原型](docs/ANALYSIS_WORKBENCH_DESIGN.md)。
+部署后，外部客户端使用实际的 `https://<部署域名>/MCP`，每次请求携带 `Authorization: Bearer <集成令牌>`。连接初始化后调用 `tools/list` 查看工具。首版从一份已授权的快照中提供两项读取：
+
+1. 用 `find_work_order` 按完整工单号查找，例如 `WO-123`。
+2. 用返回的 `reference` 调用 `read_work_order_delay`，查看制造交期、实际完工、超期时长、已记录停工及来源。停工是核查线索，根因需有独立证据。
+
+快速验证连接和权限边界：
+
+```sh
+cargo build --locked --example analysis_snapshot
+node scripts/check-remote-mcp.mjs
+```
+
+手动联调时，可在仓库根目录用脱敏 OpenMES 示例快照启动本机端点：
+
+```sh
+mom_mcp_token_file="$(mktemp)"
+trap 'rm -f "$mom_mcp_token_file"' EXIT
+openssl rand -hex 32 > "$mom_mcp_token_file"
+target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
+  --http-listen 127.0.0.1:4181 --http-token-file "$mom_mcp_token_file"
+```
+
+将客户端的服务地址填为 `http://127.0.0.1:4181/MCP`，令牌从该临时文件取得。外部部署使用预先授权的业务快照、独立集成令牌和 HTTPS 反向代理。 [部署和验收说明](docs/acceptance/REMOTE_MCP.md) · [工单迟交原型与复跑](docs/acceptance/WORK_ORDER_DELAY.md)
+
+## 文档导航
+
+| 了解什么 | 文档 |
+| --- | --- |
+| 五类车间如何启动、验收与恢复 | [五行业发布与恢复](docs/RELEASE.md) |
+| 模拟与外部适配的架构、目标和进度 | [架构设计](docs/DESIGN.md) · [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出) |
+| 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md) |
+| 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
 
 ## 启动验收台
 
@@ -20,7 +51,7 @@ cargo run --locked -- web --db probe.sqlite3
 
 ## 对接 AgentDeck
 
-AgentDeck（制造运营桌面）是 MOM-MCP 当前唯一对接宿主。双方只通过需求编号 R1 到 R10 和各自仓库的会签单对接。 [MOM-MCP 需求](docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
+AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
 
 ## 复跑旧版宿主的接入探针
 
