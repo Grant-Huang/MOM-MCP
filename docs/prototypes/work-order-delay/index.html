@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工单迟交核查 · MOM-MCP</title>
+  <link rel="stylesheet" href="/work-order.css">
+  <script defer src="/work-order.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span>MOM-MCP</span>
+      <span class="scope">只读联调</span>
+    </header>
+    <h1>工单迟交核查</h1>
+    <form id="question">
+      <label for="employee-question">员工问题</label>
+      <div class="ask">
+        <input id="employee-question" name="question" type="text" maxlength="160" placeholder="例如：WO-123 为什么晚了？"
+          autocomplete="off" required>
+        <button type="submit">查询证据</button>
+      </div>
+      <div class="examples">
+        <button type="button" data-query="WO-123 为什么晚了？">核查 WO-123</button>
+        <button type="button" data-query="WO-124 为什么晚了？">核查 WO-124</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="answer" hidden aria-labelledby="answer-title">
+      <div class="answer-head">
+        <div><h2 id="answer-title"></h2><p id="summary"></p></div>
+        <span id="outcome" class="scope"></span>
+      </div>
+      <dl class="facts" id="facts"></dl>
+      <section class="history" aria-labelledby="history-title">
+        <h3 id="history-title">停工证据</h3>
+        <p id="history-summary"></p>
+        <ul id="stops"></ul>
+      </section>
+      <details>
+        <summary>来源与调用记录</summary>
+        <ol id="trace"></ol>
+        <p id="observed"></p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

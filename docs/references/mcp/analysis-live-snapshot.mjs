@@ -7,6 +7,7 @@ class ReadError extends Error {}
 const guard = (ok, message) => { if (!ok) throw new ReadError(message); };
 const id = value => Number.isSafeInteger(value) && value > 0;
 const key = value => typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value);
+const displayOrderNumber = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(value);
 const offset = value => value.endsWith("Z") ? "+00:00" : value.slice(-6);
 function time(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return false;
@@ -149,7 +150,7 @@ function carbonDeadline(day, utcOffset) {
 async function readNative(b, headers, read, snapshot, ref, projectKey) {
   const supported = {
     odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation"],
-    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact"],
+    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay"],
     carbon: ["production_due", "quality_observation", "maintenance_observation"],
   };
   guard(Object.hasOwn(supported, b.source) && supported[b.source].includes(b.operation), "Unsupported source operation");
@@ -172,6 +173,10 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
       snapshot.quality_observations = { [ref]: await readOpenMesQuality(b, read) };
     } else if (b.operation === "batch_impact") {
       snapshot.lots = { [ref]: await readOpenMesBatch(b, read) };
+    } else if (b.operation === "work_order_delay") {
+      const { due, detail } = await readOpenMesDelay(b, read);
+      snapshot.production_due = { [ref]: due };
+      snapshot.work_order_delays = { [ref]: detail };
     } else {
       snapshot.production_due = { [ref]: await readOpenMesDue(b, read) };
     }
@@ -189,7 +194,7 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
 }
 
 function nativeDue(workOrder, basis, status, done, cancelled, deadline, finish) {
-  guard(key(workOrder) && typeof status === "string" && status, "Invalid production order response");
+  guard((key(workOrder) || displayOrderNumber(workOrder)) && typeof status === "string" && status, "Invalid production order response");
   guard(status !== done || (finish !== null && Date.parse(finish) <= Date.now()),
     "Completed order has no valid completion time");
   return { work_order: workOrder, basis, deadline, completed_at: status === done ? finish : null,
@@ -286,14 +291,42 @@ async function readOdooMaintenance(b, read) {
     archived: row.archive };
 }
 
-async function readOpenMesDue(b, read) {
-  guard([b.orderId, b.lineId].every(id) && key(b.workOrder), "Invalid OpenMES production binding");
+async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
+  guard([b.orderId, b.lineId].every(id) && (verifyDisplayedNumber ? displayOrderNumber(b.workOrder) : key(b.workOrder)),
+    "Invalid OpenMES production binding");
   const row = (await read(`/api/v1/work-orders/${b.orderId}`))?.data;
   guard(row?.id === b.orderId && row.line_id === b.lineId
     && ["PENDING", "ACCEPTED", "IN_PROGRESS", "BLOCKED", "PAUSED", "CHANGE_HOLD",
       "DONE", "REJECTED", "CANCELLED"].includes(row.status), "OpenMES production response does not match binding");
+  guard(!verifyDisplayedNumber || row.order_no === b.workOrder, "OpenMES displayed order number does not match binding");
   return nativeDue(b.workOrder, "work_order_due_timestamp", row.status, "DONE", ["CANCELLED", "REJECTED"],
     nullableTime(row.due_date), row.status === "DONE" ? nullableTime(row.completed_at) : null);
+}
+
+async function readOpenMesDelay(b, read) {
+  guard(key(b.line), "Invalid OpenMES line reference");
+  // Verify the authorized parent record before requesting its stop history.
+  const due = await readOpenMesDue(b, read, true);
+  const page = await read(`/api/v1/work-orders/${b.orderId}/stops`);
+  guard(Array.isArray(page?.data) && page.data.length <= 200
+    && (page.meta === undefined || page.meta?.total === page.data.length), "Incomplete OpenMES work-order stops");
+  const categories = new Set(["OPERATIONAL", "MATERIAL_SHORTAGE", "MACHINE_FAILURE", "QUALITY_HOLD",
+    "ENGINEERING_CHANGE", "OTHER"]);
+  const seen = new Set();
+  const through = due.completed_at === null ? Date.now() : Date.parse(due.completed_at);
+  const stops = page.data.map(row => {
+    guard(id(row?.id) && !seen.has(row.id) && row.work_order_id === b.orderId && categories.has(row.type),
+      "OpenMES stop response does not match binding");
+    seen.add(row.id);
+    const start = row.stopped_at;
+    const end = nullableTime(row.resumed_at);
+    guard(time(start) && Date.parse(start) <= through
+      && (end === null ? due.completed_at === null : Date.parse(start) <= Date.parse(end)
+        && Date.parse(end) <= through), "Invalid OpenMES stop chronology");
+    // Staff names, notes and free-text reasons can contain personal or unverified data.
+    return { evidence_ref: `STOP-${row.id}`, category: row.type.toLowerCase(), stopped_at: start, resumed_at: end };
+  });
+  return { due, detail: { line: b.line, stops } };
 }
 
 async function readOpenMesFailures(b, read) {
