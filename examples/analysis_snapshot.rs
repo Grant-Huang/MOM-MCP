@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 #[path = "analysis_snapshot/decision.rs"]
 mod decision;
+#[path = "analysis_snapshot/http.rs"]
+mod http;
 #[path = "analysis_snapshot/native.rs"]
 mod native;
 #[path = "analysis_snapshot/operations.rs"]
@@ -120,6 +122,8 @@ struct Args {
     /// Offer only order lookup and delay evidence on the employee connection.
     #[arg(long)]
     work_order_assistant: bool,
+    #[command(flatten)]
+    http: http::Options,
 }
 
 #[derive(Deserialize)]
@@ -466,6 +470,15 @@ async fn main() -> anyhow::Result<()> {
     let snapshot = std::fs::read(args.snapshot)?;
     let mut service = Analysis::load(&snapshot)?;
     service.work_order_assistant = args.work_order_assistant;
+    if let Some(listen) = args.http.http_listen {
+        // Remote access is currently scoped to the verified employee work-order workflow.
+        anyhow::ensure!(
+            !service.snapshot.work_order_delays.is_empty(),
+            "HTTP requires work-order delay evidence"
+        );
+        service.work_order_assistant = true;
+        return http::serve(service, listen, args.http).await;
+    }
     service
         .serve(rmcp::transport::stdio())
         .await?
