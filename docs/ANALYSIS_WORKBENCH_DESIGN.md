@@ -79,6 +79,12 @@ AgentPod 如需展示这三个指标，MOM-MCP 侧提供同一授权范围内的
 
 MOM-MCP 的设计、指标定义、证据范围或开放状态变化时，在同一草稿 PR 更新本文和相关验收文档。AgentPod 设计方可从这些链接跟踪实际开放状态。
 
+## 三源分析接线的当前覆盖
+
+Odoo、OpenMES、Carbon 的制造截止或 Job 硬交期已进入同一只读快照工具，回包保留截止类型和实际制造完工。AgentPod 展示单工单状态时可直接使用该结果；需要汇总准交率时，先按授权确定完整到期集合与统一业务口径。批次抽检、质量案件、设备故障、维护工单以及库存位置分别建模。对照页中的仿真指标和外部软件读数使用各自的证据与时间窗。
+
+新增的 `read_production_due`、`read_quality_observation`、`read_maintenance_observation`、`read_stock_position` 只在授权快照有相应证据时发现。OpenMES 有原生 HTTP 读回，Odoo 新字段使用原生 ORM 隔离夹具，Carbon 新字段通过固定结构的协议夹具。完整 OEE 仍以 OpenMES 日产线记录为已验来源。正式 AgentPod 接线前按来源会签权限、字段、时间与组织范围。 [连接状态、字段和复跑](acceptance/NATIVE_ANALYSIS_READS.md)
+
 ## 原型验收清单
 
 - 在桌面折叠左栏后仍能切换视图、访问导航。主区不显示额外的视图切换栏。在窄屏下仅宽表内部可横向滚动。

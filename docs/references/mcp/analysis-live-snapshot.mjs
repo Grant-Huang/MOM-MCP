@@ -72,6 +72,11 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
 
   const snapshot = { source: binding.source, site: binding.site, material: {}, lots: {}, equipment: {} };
   const ref = binding.reference;
+  if (binding.operation !== undefined) {
+    await readNative(binding, headers, read, snapshot, ref, projectKey);
+    snapshot.observed_at = new Date().toISOString();
+    return snapshot;
+  }
   // Explicit properties avoid treating a supplied reference as a path or container selector.
   if (binding.source === "odoo") {
     await readOdoo(binding, headers, read, snapshot, ref);
@@ -86,6 +91,311 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
   }
   snapshot.observed_at = new Date().toISOString();
   return snapshot;
+}
+
+export async function readAnalysisBundle(bindings, credentials, request = fetch) {
+  guard(Array.isArray(bindings) && bindings.length >= 1 && bindings.length <= 32
+    && bindings.every(binding => binding && typeof binding === "object"),
+  "Expected between one and 32 scoped bindings");
+  const first = bindings[0];
+  // Different origins or organizations require distinct launcher credentials and snapshots.
+  guard(bindings.every(binding => ["source", "site", "origin"].every(key => first[key] === binding[key])
+    && (first.source !== "odoo" || first.database === binding.database && first.companyId === binding.companyId)
+    && (first.source !== "carbon" || first.companyId === binding.companyId)),
+  "Source bindings must share one origin, organization and site");
+  const merged = { source: first.source, site: first.site };
+  for (const binding of bindings) {
+    const { source, site, observed_at, ...sections } = await readAnalysisSnapshot(binding, credentials, request);
+    merged.observed_at = observed_at;
+    for (const [section, records] of Object.entries(sections)) {
+      const target = merged[section] ??= {};
+      for (const [ref, record] of Object.entries(records)) {
+        guard(!Object.hasOwn(target, ref), "Duplicate business record reference in snapshot");
+        // A valid business reference can be "__proto__"; do not invoke the object setter.
+        Object.defineProperty(target, ref, { value: record, enumerable: true });
+      }
+    }
+  }
+  return merged;
+}
+
+function odooTime(value) {
+  if (value === false || value === null) return null;
+  const normalized = typeof value === "string" ? value.replace(" ", "T") + "Z" : "";
+  guard(time(normalized), "Invalid Odoo UTC time");
+  return normalized;
+}
+
+function nullableTime(value) {
+  guard(value === null || time(value), "Invalid source timestamp");
+  return value;
+}
+
+function calendarDate(value) {
+  guard(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && time(`${value}T00:00:00Z`), "Invalid source calendar date");
+  return value;
+}
+
+function carbonDeadline(day, utcOffset) {
+  if (day === null) return null;
+  calendarDate(day);
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const result = `${next}T00:00:00${utcOffset}`;
+  guard(time(result), "Invalid Carbon business-day cutoff");
+  return result;
+}
+
+async function readNative(b, headers, read, snapshot, ref, projectKey) {
+  const supported = {
+    odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation"],
+    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact"],
+    carbon: ["production_due", "quality_observation", "maintenance_observation"],
+  };
+  guard(Object.hasOwn(supported, b.source) && supported[b.source].includes(b.operation), "Unsupported source operation");
+  if (b.source === "odoo") {
+    guard(key(b.database), "Invalid Odoo database");
+    headers["X-Odoo-Database"] = b.database;
+    if (b.operation === "stock_position") {
+      snapshot.stock_positions = { [ref]: await readOdooPosition(b, read) };
+    } else if (b.operation === "equipment_efficiency") {
+      snapshot.equipment = { [ref]: await readOdooRuntime(b, read) };
+    } else if (b.operation === "maintenance_observation") {
+      snapshot.maintenance_observations = { [ref]: await readOdooMaintenance(b, read) };
+    } else {
+      snapshot.production_due = { [ref]: await readOdooDue(b, read) };
+    }
+  } else if (b.source === "openmes") {
+    if (b.operation === "equipment_maintenance") {
+      snapshot.maintenance = { [ref]: await readOpenMesFailures(b, read) };
+    } else if (b.operation === "quality_observation") {
+      snapshot.quality_observations = { [ref]: await readOpenMesQuality(b, read) };
+    } else if (b.operation === "batch_impact") {
+      snapshot.lots = { [ref]: await readOpenMesBatch(b, read) };
+    } else {
+      snapshot.production_due = { [ref]: await readOpenMesDue(b, read) };
+    }
+  } else {
+    guard(typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Missing or invalid project key");
+    headers.apikey = projectKey;
+    if (b.operation === "production_due") {
+      snapshot.production_due = { [ref]: await readCarbonDue(b, read) };
+    } else if (b.operation === "maintenance_observation") {
+      snapshot.maintenance_observations = { [ref]: await readCarbonMaintenance(b, read) };
+    } else {
+      snapshot.quality_observations = { [ref]: await readCarbonQuality(b, read) };
+    }
+  }
+}
+
+function nativeDue(workOrder, basis, status, done, cancelled, deadline, finish) {
+  guard(key(workOrder) && typeof status === "string" && status, "Invalid production order response");
+  guard(status !== done || (finish !== null && Date.parse(finish) <= Date.now()),
+    "Completed order has no valid completion time");
+  return { work_order: workOrder, basis, deadline, completed_at: status === done ? finish : null,
+    cancelled: cancelled.includes(status) };
+}
+
+async function readOdooDue(b, read) {
+  guard([b.orderId, b.companyId].every(id) && key(b.workOrder), "Invalid Odoo production binding");
+  const row = record(await read("/json/2/mrp.production/search_read", {}, {
+    domain: [["id", "=", b.orderId], ["company_id", "=", b.companyId]],
+    fields: ["id", "company_id", "state", "date_deadline", "date_finished"],
+    context: { allowed_company_ids: [b.companyId] }, limit: 2,
+  }));
+  guard(row.id === b.orderId && row.company_id?.[0] === b.companyId
+    && ["draft", "confirmed", "progress", "to_close", "done", "cancel"].includes(row.state),
+  "Odoo production response does not match binding");
+  return nativeDue(b.workOrder, "manufacturing_deadline", row.state, "done", ["cancel"],
+    odooTime(row.date_deadline), row.state === "done" ? odooTime(row.date_finished) : null);
+}
+
+async function readOdooPosition(b, read) {
+  guard(key(b.item) && key(b.location)
+    && [b.quantId, b.companyId, b.productId, b.locationId, b.uomId].every(id), "Invalid Odoo stock binding");
+  const scope = { id: b.quantId, company_id: b.companyId, product_id: b.productId,
+    location_id: b.locationId, product_uom_id: b.uomId };
+  const row = record(await read("/json/2/stock.quant/search_read", {}, {
+    domain: Object.entries(scope).map(([name, value]) => [name, "=", value]),
+    fields: [...Object.keys(scope), "quantity", "reserved_quantity"],
+    context: { allowed_company_ids: [b.companyId] }, limit: 2,
+  }));
+  guard(Object.entries(scope).every(([name, value]) => (name === "id" ? row.id : row[name]?.[0]) === value)
+    && typeof row.product_uom_id[1] === "string" && row.product_uom_id[1].trim()
+    && row.reserved_quantity != null, "Odoo stock response does not match binding");
+  return { item: b.item, location: b.location, unit: row.product_uom_id[1],
+    on_hand: whole(row.quantity), reserved: positiveQuantity(row.reserved_quantity) };
+}
+
+async function readOdooRuntime(b, read) {
+  const utc = value => time(value) && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\dZ$/.test(value);
+  guard([b.workcenterId, b.companyId].every(id) && key(b.equipment) && utc(b.from) && utc(b.until)
+    && Date.parse(b.from) < Date.parse(b.until) && Date.parse(b.until) <= Date.now(),
+    "Invalid Odoo work-center window binding");
+  const format = value => value.slice(0, 19).replace("T", " ");
+  const categories = ["productive", "performance"];
+  const rows = await read("/json/2/mrp.workcenter.productivity/search_read", {}, {
+    domain: [["workcenter_id", "=", b.workcenterId], ["company_id", "=", b.companyId],
+      ["loss_type", "in", categories], ["date_start", "<", format(b.until)],
+      "|", ["date_end", "=", false], ["date_end", ">", format(b.from)]],
+    fields: ["id", "workcenter_id", "company_id", "loss_type", "date_start", "date_end"],
+    context: { allowed_company_ids: [b.companyId] }, limit: 501,
+  });
+  guard(Array.isArray(rows) && rows.length <= 500, "Incomplete Odoo productivity history");
+  const seen = new Set();
+  const from = Date.parse(b.from);
+  const until = Date.parse(b.until);
+  let hasOpenTimer = false;
+  const intervals = rows.flatMap(row => {
+    guard(id(row?.id) && !seen.has(row.id) && row.workcenter_id?.[0] === b.workcenterId
+      && row.company_id?.[0] === b.companyId && categories.includes(row.loss_type),
+    "Odoo productivity response does not match binding");
+    seen.add(row.id);
+    const start = odooTime(row.date_start);
+    const end = odooTime(row.date_end);
+    guard(start && (end === null || Date.parse(start) <= Date.parse(end) && Date.parse(end) <= Date.now())
+      && Date.parse(start) < until && (end === null || Date.parse(end) > from), "Invalid Odoo productivity interval");
+    hasOpenTimer ||= end === null;
+    return end === null ? [] : [[Math.max(Date.parse(start), from), Math.min(Date.parse(end), until)]];
+  }).sort((a, b) => a[0] - b[0]);
+  let endpoint = from;
+  let seconds = 0;
+  for (const [start, end] of intervals) {
+    seconds += Math.max(0, end - Math.max(start, endpoint)) / 1000;
+    endpoint = Math.max(endpoint, end);
+  }
+  // Use observed production timers only. OEE needs a separately reconciled plan and output cohort.
+  return { resource: b.equipment, scope: "work_center", from: b.from, until: b.until,
+    planned_seconds: null, running_seconds: intervals.length && !hasOpenTimer ? seconds : null, ideal_seconds_per_piece: null,
+    total_pieces: null, good_pieces: null };
+}
+
+async function readOdooMaintenance(b, read) {
+  guard([b.requestId, b.companyId, b.equipmentId].every(id) && key(b.equipment), "Invalid Odoo maintenance binding");
+  const scope = { id: b.requestId, company_id: b.companyId, equipment_id: b.equipmentId };
+  const row = record(await read("/json/2/maintenance.request/search_read", {}, {
+    domain: Object.entries(scope).map(([name, value]) => [name, "=", value]),
+    fields: [...Object.keys(scope), "maintenance_type", "schedule_date", "close_date", "archive"],
+    context: { allowed_company_ids: [b.companyId], active_test: false }, limit: 2,
+  }));
+  guard(Object.entries(scope).every(([name, value]) => (name === "id" ? row.id : row[name]?.[0]) === value)
+    && ["preventive", "corrective"].includes(row.maintenance_type) && typeof row.archive === "boolean",
+    "Odoo maintenance response does not match binding");
+  return { kind: "request", equipment: b.equipment, maintenance_type: row.maintenance_type,
+    scheduled_at: odooTime(row.schedule_date), closed_on: row.close_date === false ? null : calendarDate(row.close_date),
+    archived: row.archive };
+}
+
+async function readOpenMesDue(b, read) {
+  guard([b.orderId, b.lineId].every(id) && key(b.workOrder), "Invalid OpenMES production binding");
+  const row = (await read(`/api/v1/work-orders/${b.orderId}`))?.data;
+  guard(row?.id === b.orderId && row.line_id === b.lineId
+    && ["PENDING", "ACCEPTED", "IN_PROGRESS", "BLOCKED", "PAUSED", "CHANGE_HOLD",
+      "DONE", "REJECTED", "CANCELLED"].includes(row.status), "OpenMES production response does not match binding");
+  return nativeDue(b.workOrder, "work_order_due_timestamp", row.status, "DONE", ["CANCELLED", "REJECTED"],
+    nullableTime(row.due_date), row.status === "DONE" ? nullableTime(row.completed_at) : null);
+}
+
+async function readOpenMesFailures(b, read) {
+  guard([b.lineId, b.workstationId].every(id) && key(b.equipment) && time(b.from) && time(b.until)
+    && Date.parse(b.from) < Date.parse(b.until) && Date.parse(b.until) <= Date.now()
+    && Array.isArray(b.failureCodes) && b.failureCodes.length > 0 && b.failureCodes.every(key),
+  "Invalid OpenMES maintenance binding");
+  // No starting-date filter: a qualifying stop can start before this window.
+  const page = await read("/api/v1/downtimes", { line_id: b.lineId, workstation_id: b.workstationId,
+    page: "1", per_page: "100", lean: "1" });
+  guard(Array.isArray(page?.data) && page.data.length <= 100 && page.meta?.total === page.data.length,
+    "Incomplete OpenMES workstation downtime");
+  const seen = new Set();
+  const failures = [];
+  for (const row of page.data) {
+    guard(id(row?.id) && !seen.has(row.id) && row.line_id === b.lineId
+      && row.workstation_id === b.workstationId && key(row.reason?.code)
+      && time(row.started_at) && Date.parse(row.started_at) <= Date.now()
+      && (row.ended_at === null || (time(row.ended_at)
+        && Date.parse(row.ended_at) >= Date.parse(row.started_at)
+        && Date.parse(row.ended_at) <= Date.now())), "OpenMES downtime response does not match binding");
+    seen.add(row.id);
+    if (b.failureCodes.includes(row.reason.code) && Date.parse(row.started_at) < Date.parse(b.until)
+      && (row.ended_at === null || Date.parse(row.ended_at) > Date.parse(b.from))) {
+      failures.push({ failure_ref: `STOP-${row.id}`, reason: row.reason.code,
+        stopped_at: row.started_at, restored_at: row.ended_at });
+    }
+  }
+  return { equipment: b.equipment, from: b.from, until: b.until, operating_seconds: null, failures };
+}
+
+async function readOpenMesQuality(b, read) {
+  guard([b.batchId, b.checkId].every(id) && key(b.batch), "Invalid OpenMES quality binding");
+  const rows = (await read(`/api/v1/batches/${b.batchId}/quality-checks`))?.data;
+  guard(Array.isArray(rows) && rows.every(row => row?.batch_id === b.batchId), "OpenMES quality response does not match batch");
+  const row = record(rows.filter(row => row.id === b.checkId));
+  guard(time(row.checked_at) && Date.parse(row.checked_at) <= Date.now()
+    && typeof row.all_passed === "boolean", "Invalid OpenMES quality observation");
+  return { kind: "batch_check", batch: b.batch, checked_at: row.checked_at,
+    passed: row.all_passed, production_quantity: positiveQuantity(row.production_quantity) };
+}
+
+async function readOpenMesBatch(b, read) {
+  guard([b.lotId, b.materialId, b.warehouseId].every(id) && key(b.item) && key(b.unit),
+    "Invalid OpenMES batch binding");
+  const row = (await read(`/api/v1/material-lots/${b.lotId}`))?.data;
+  guard(row?.id === b.lotId && row.material_id === b.materialId && row.warehouse_id === b.warehouseId
+    && row.unit_of_measure === b.unit && row.quantity_available != null
+    && ["received", "quarantine", "released", "consumed", "expired", "rejected"].includes(row.status),
+    "OpenMES batch response does not match binding");
+  const balance = positiveQuantity(row.quantity_available);
+  // Source release makes the lot eligible; there is no independently verified order allocation balance.
+  return { material: b.item, status: row.status, unit: b.unit, booked_quantity: balance,
+    issuable_quantity: row.status === "released" ? null : 0, affected_work_orders: null };
+}
+
+async function readCarbonRow(read, path, scope, fields) {
+  const row = record(await read(path, {
+    select: [...Object.keys(scope), ...fields].join(","),
+    ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])), limit: "2",
+  }));
+  guard(Object.entries(scope).every(([name, value]) => row[name] === value), "Carbon response does not match binding");
+  return row;
+}
+
+async function readCarbonDue(b, read) {
+  guard([b.orderId, b.companyId, b.locationId, b.workOrder].every(key)
+    && typeof b.fixedBusinessOffset === "string"
+    && /^[+-](?:0\d|1[0-4]):[0-5]\d$/.test(b.fixedBusinessOffset), "Invalid Carbon production binding");
+  const row = await readCarbonRow(read, "/rest/v1/job",
+    { id: b.orderId, companyId: b.companyId, locationId: b.locationId },
+    ["status", "dueDate", "deadlineType", "completedDate"]);
+  guard(["Draft", "Ready", "In Progress", "Paused", "Completed", "Cancelled"].includes(row.status)
+    && ["No Deadline", "ASAP", "Soft Deadline", "Hard Deadline"].includes(row.deadlineType),
+  "Invalid Carbon job status or deadline type");
+  return nativeDue(b.workOrder, "job_due_calendar_day", row.status, "Completed", ["Cancelled"],
+    row.deadlineType === "Hard Deadline" ? carbonDeadline(row.dueDate, b.fixedBusinessOffset) : null,
+    row.status === "Completed" ? nullableTime(row.completedDate) : null);
+}
+
+async function readCarbonQuality(b, read) {
+  guard([b.caseId, b.companyId, b.locationId, b.itemId, b.item].every(key), "Invalid Carbon quality binding");
+  const row = await readCarbonRow(read, "/rest/v1/nonConformance",
+    { id: b.caseId, companyId: b.companyId, locationId: b.locationId, itemId: b.itemId },
+    ["openDate", "closeDate", "status", "quantity"]);
+  guard(typeof row.status === "string" && /^[A-Za-z ]{1,45}$/.test(row.status)
+    && row.quantity != null, "Invalid Carbon nonconformance");
+  return { kind: "nonconformance", item: b.item, opened_on: calendarDate(row.openDate),
+    closed_on: row.closeDate === null ? null : calendarDate(row.closeDate), status: row.status,
+    affected_quantity: positiveQuantity(row.quantity) };
+}
+
+async function readCarbonMaintenance(b, read) {
+  guard([b.dispatchId, b.companyId, b.workCenterId, b.workCenter].every(key), "Invalid Carbon maintenance binding");
+  const row = await readCarbonRow(read, "/rest/v1/maintenanceDispatch",
+    { id: b.dispatchId, companyId: b.companyId, workCenterId: b.workCenterId },
+    ["source", "status", "plannedStartTime", "actualStartTime", "actualEndTime", "completedAt"]);
+  guard([row.source, row.status].every(value => typeof value === "string" && /^[A-Za-z ]{1,45}$/.test(value)),
+    "Invalid Carbon maintenance classification");
+  return { kind: "dispatch", work_center: b.workCenter, source: row.source, status: row.status,
+    planned_start_at: nullableTime(row.plannedStartTime), started_at: nullableTime(row.actualStartTime),
+    ended_at: nullableTime(row.actualEndTime), completed_at: nullableTime(row.completedAt) };
 }
 
 async function readOdoo(b, headers, read, snapshot, ref) {
@@ -166,9 +476,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     guard(process.argv.length === 3, "Usage: node analysis-live-snapshot.mjs BINDING.json");
     const binding = JSON.parse(await readFile(process.argv[2], "utf8"));
-    const snapshot = await readAnalysisSnapshot(binding, {
+    const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
-    });
+    };
+    const snapshot = Array.isArray(binding)
+      ? await readAnalysisBundle(binding, credentials)
+      : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));
   } catch (error) {
     console.error(error instanceof ReadError ? error.message : "Analysis source read failed");

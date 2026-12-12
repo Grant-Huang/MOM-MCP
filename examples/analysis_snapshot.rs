@@ -15,9 +15,12 @@ use serde_json::{Value, json};
 
 #[path = "analysis_snapshot/decision.rs"]
 mod decision;
+#[path = "analysis_snapshot/native.rs"]
+mod native;
 #[path = "analysis_snapshot/operations.rs"]
 mod operations;
 use decision::{CycleCount, DemandBalance, PreventiveBacklog, QualityCohort};
+use native::{MaintenanceObservation, ProductionDue, QualityObservation, StockPosition};
 use operations::{Flow, Inventory, Maintenance};
 
 const MATERIAL: &str = "read_material_readiness";
@@ -31,7 +34,29 @@ const QUALITY: &str = "read_quality_cohort";
 const PREVENTIVE: &str = "read_preventive_backlog";
 const CYCLE_COUNT: &str = "read_inventory_cycle_count";
 
-const TOOLS: [(&str, &str); 10] = [
+const DUE: &str = "read_production_due";
+const QUALITY_OBSERVATION: &str = "read_quality_observation";
+const STOCK_POSITION: &str = "read_stock_position";
+
+const MAINTENANCE_OBSERVATION: &str = "read_maintenance_observation";
+
+const TOOLS: [(&str, &str); 14] = [
+    (
+        MAINTENANCE_OBSERVATION,
+        "Read one equipment maintenance request or work-center dispatch.",
+    ),
+    (
+        DUE,
+        "Read a work order's manufacturing deadline and recorded completion outcome.",
+    ),
+    (
+        QUALITY_OBSERVATION,
+        "Read a batch quality check or a nonconformance record.",
+    ),
+    (
+        STOCK_POSITION,
+        "Read on-hand and reserved stock for one inventory position at a location.",
+    ),
     (
         MATERIAL,
         "Read material required, available and short for one work order and location.",
@@ -103,6 +128,14 @@ struct Snapshot {
     preventive: BTreeMap<String, PreventiveBacklog>,
     #[serde(default)]
     cycle_counts: BTreeMap<String, CycleCount>,
+    #[serde(default)]
+    production_due: BTreeMap<String, ProductionDue>,
+    #[serde(default)]
+    quality_observations: BTreeMap<String, QualityObservation>,
+    #[serde(default)]
+    stock_positions: BTreeMap<String, StockPosition>,
+    #[serde(default)]
+    maintenance_observations: BTreeMap<String, MaintenanceObservation>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -147,6 +180,7 @@ struct Equipment {
 #[serde(rename_all = "snake_case")]
 enum ResourceScope {
     Equipment,
+    WorkCenter,
     Line,
 }
 
@@ -220,7 +254,26 @@ impl Analysis {
         for count in data.cycle_counts.values() {
             count.validate(data.observed_at)?;
         }
+        for due in data.production_due.values() {
+            due.validate(data.observed_at)?;
+        }
+        for observation in data.quality_observations.values() {
+            observation.validate(data.observed_at)?;
+        }
+        for observation in data.maintenance_observations.values() {
+            observation.validate(data.observed_at)?;
+        }
         Ok(Self(Arc::new(data)))
+    }
+
+    fn supports(&self, name: &str) -> bool {
+        match name {
+            DUE => !self.0.production_due.is_empty(),
+            QUALITY_OBSERVATION => !self.0.quality_observations.is_empty(),
+            STOCK_POSITION => !self.0.stock_positions.is_empty(),
+            MAINTENANCE_OBSERVATION => !self.0.maintenance_observations.is_empty(),
+            _ => TOOLS.iter().any(|(tool, _)| *tool == name),
+        }
     }
 
     fn read(&self, name: &str, reference: &str) -> Option<Value> {
@@ -249,6 +302,15 @@ impl Analysis {
             DEMAND => data.demand.get(reference)?.evidence(),
             QUALITY => data.quality.get(reference)?.evidence(),
             PREVENTIVE => data.preventive.get(reference)?.evidence(),
+            DUE => data
+                .production_due
+                .get(reference)?
+                .evidence(data.observed_at),
+            QUALITY_OBSERVATION => json!({"observation":data.quality_observations.get(reference)?}),
+            STOCK_POSITION => data.stock_positions.get(reference)?.evidence(),
+            MAINTENANCE_OBSERVATION => {
+                json!({"observation":data.maintenance_observations.get(reference)?})
+            }
             CYCLE_COUNT => data.cycle_counts.get(reference)?.evidence(),
             _ => return None,
         };
@@ -275,6 +337,7 @@ impl ServerHandler for Analysis {
             "properties":{"reference":{"type":"string","minLength":1,"maxLength":128}}});
         let tools = TOOLS
             .into_iter()
+            .filter(|(name, _)| self.supports(name))
             .map(|(name, description)| {
                 let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
                 tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
@@ -289,7 +352,7 @@ impl ServerHandler for Analysis {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if !TOOLS.iter().any(|(name, _)| *name == request.name.as_ref()) {
+        if !self.supports(request.name.as_ref()) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let args = request.arguments.unwrap_or_default();
@@ -650,6 +713,33 @@ mod tests {
             assert_eq!(ratios["performance"], Value::Null);
             assert_eq!(ratios["oee"], Value::Null);
         }
+    }
+
+    #[test]
+    fn native_cutoffs_are_exclusive_for_calendar_deadlines_and_closed_records_validate() {
+        let mut snapshot: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        snapshot["observed_at"] = json!("2026-05-16T12:00:00Z");
+        snapshot["production_due"] = json!({"JOB": {
+            "work_order":"JOB", "basis":"job_due_calendar_day", "deadline":"2026-05-16T00:00:00+08:00",
+            "completed_at":"2026-05-15T16:00:00Z", "cancelled":false,
+        }});
+        // Isolate the new record from fixtures with observation times outside the test window.
+        let mut source = json!({"source":"carbon","site":"WA","material":{},"lots":{},"equipment":{},
+            "observed_at":snapshot["observed_at"],"production_due":snapshot["production_due"]});
+        let report = Analysis::load(&serde_json::to_vec(&source).unwrap()).unwrap();
+        assert!(report.supports(DUE));
+        assert!(!report.supports(STOCK_POSITION));
+        assert_eq!(
+            report.read(DUE, "JOB").unwrap()["evidence"]["outcome"],
+            "completed_late"
+        );
+        assert!(report.read(DUE, "OTHER").is_none());
+        source["maintenance_observations"] = json!({"TASK": {
+            "kind":"dispatch","work_center":"WC","source":"Reactive","status":"Completed",
+            "planned_start_at":null,"started_at":"2026-05-15T16:00:00Z","ended_at":"2026-05-15T16:30:00Z",
+            "completed_at":"2026-05-15T16:20:00Z"
+        }});
+        assert!(Analysis::load(&serde_json::to_vec(&source).unwrap()).is_err());
     }
 
     #[tokio::test]
