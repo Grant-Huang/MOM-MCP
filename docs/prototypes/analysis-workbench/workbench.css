@@ -82,3 +82,4 @@ main{min-width:0}.shell{padding:28px 34px 36px;max-width:1530px;margin-inline:au
 .weekly-track{background:#eaf0f7;border-radius:4px;height:14px;overflow:hidden}
 .weekly-bar{height:100%;background:#3675db;border-radius:4px}
 @media(max-width:620px){.weekly-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.weekly-topic-picker button{padding-inline:8px}}
+.run-links{display:flex;flex-wrap:wrap;gap:12px}
