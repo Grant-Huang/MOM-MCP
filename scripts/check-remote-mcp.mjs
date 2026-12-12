@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
 const temporary = await mkdtemp(join(tmpdir(), "mom-mcp-http-"));
 const credential = randomBytes(32).toString("hex");
@@ -22,13 +23,14 @@ const child = spawn(binary, [snapshot, "--http-listen", "127.0.0.1:0", "--http-t
   ...(disconnected ? ["--world-work-orders-disconnected"] : [])],
   { stdio: ["ignore", "ignore", "pipe"] });
 const closed = once(child, "exit");
+const lines = createInterface({input: child.stderr});
 try {
-  const [chunk] = await Promise.race([
-    once(child.stderr, "data"),
+  const [line] = await Promise.race([
+    once(lines, "line"),
     closed.then(() => assert.fail("The HTTP MCP listener failed to start")),
   ]);
-  const address = /MCP listening on (127\.0\.0\.1:\d+)\/MCP/.exec(String(chunk))?.[1];
-  assert.ok(address, String(chunk));
+  const address = /MCP listening on (127\.0\.0\.1:\d+)\/MCP/.exec(line)?.[1];
+  assert.ok(address, line);
   let id = 0;
   const protocolVersion = "2025-11-25";
   const exchange = (method, params = {}, options = {}) => {

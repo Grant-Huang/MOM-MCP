@@ -9,6 +9,13 @@ features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check-remote-mcp.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs"]
 
+[[workbench_case]]
+id = "MOCK-PREHEAT-WEB-01"
+spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
+features = ["F05", "F08", "F12", "F15"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["scripts/check-workbench-preheat.mjs"]
+
 [[case]]
 id = "P0-01"
 phase = "P0"

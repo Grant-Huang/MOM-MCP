@@ -35,6 +35,8 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 
 MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](MOCK_MES_SETTINGS_DESIGN.md)
 
+本地工作台复用 F05、F08、F12 和 F15。验证一次真实 Mock MES 预热、恢复后的只读对账、首页选择已验收快照，以及缺料、质量、设备和开工等待明细。 [验收用例](acceptance/MOCK_PREHEAT_WORKBENCH.md)
+
 ## 双主轴需求与验收目标
 
 授权来源为项目方确认的双主轴范围，以及本次统一架构范围审查请求。设计依据见 [目标与边界](DESIGN.md#目标与边界)。
