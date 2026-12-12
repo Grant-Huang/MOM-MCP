@@ -11,7 +11,7 @@ use rmcp::{
     service::RequestContext,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[path = "analysis_snapshot/decision.rs"]
 mod decision;
@@ -23,6 +23,8 @@ mod native;
 mod operations;
 #[path = "analysis_snapshot/work_order.rs"]
 mod work_order;
+#[path = "analysis_snapshot/world_query.rs"]
+mod world_query;
 use decision::{CycleCount, DemandBalance, PreventiveBacklog, QualityCohort};
 use native::{MaintenanceObservation, ProductionDue, QualityObservation, StockPosition};
 use operations::{Flow, Inventory, Maintenance};
@@ -122,6 +124,12 @@ struct Args {
     /// Offer only order lookup and delay evidence on the employee connection.
     #[arg(long)]
     work_order_assistant: bool,
+    /// Enable the candidate world capability card on the read-only work-order connection.
+    #[arg(long)]
+    world_card_v1_2: bool,
+    /// Declare that the work-order source mapping is suspended for this connection.
+    #[arg(long, requires = "world_card_v1_2")]
+    world_work_orders_disconnected: bool,
     #[command(flatten)]
     http: http::Options,
 }
@@ -244,6 +252,8 @@ impl Equipment {
 struct Analysis {
     snapshot: Arc<Snapshot>,
     work_order_assistant: bool,
+    world_card_v1_2: bool,
+    world_work_orders_disconnected: bool,
 }
 
 impl Analysis {
@@ -302,6 +312,8 @@ impl Analysis {
         Ok(Self {
             snapshot: Arc::new(data),
             work_order_assistant: false,
+            world_card_v1_2: false,
+            world_work_orders_disconnected: false,
         })
     }
 
@@ -310,6 +322,9 @@ impl Analysis {
             return false;
         }
         match name {
+            FIND_WORK_ORDER | WORK_ORDER_DELAY if self.world_card_v1_2 => {
+                !self.world_work_orders_disconnected
+            }
             FIND_WORK_ORDER | WORK_ORDER_DELAY => !self.snapshot.work_order_delays.is_empty(),
             DUE => !self.snapshot.production_due.is_empty(),
             QUALITY_OBSERVATION => !self.snapshot.quality_observations.is_empty(),
@@ -340,6 +355,30 @@ impl Analysis {
             }
             _ => not_visible(),
         }
+    }
+
+    // Both protocols use the same validation and only read this connection's scoped snapshot.
+    fn read_tool(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ErrorData> {
+        if name == FIND_WORK_ORDER {
+            let number = args
+                .get("order_number")
+                .and_then(Value::as_str)
+                .filter(|value| args.len() == 1 && valid_order_number(value))
+                .ok_or_else(|| {
+                    ErrorData::invalid_params("An exact work order number is required", None)
+                })?;
+            return Ok(self.find_work_order(number));
+        }
+        let reference = args
+            .get("reference")
+            .and_then(Value::as_str)
+            .filter(|value| {
+                args.len() == 1 && !value.trim().is_empty() && value.chars().count() <= 128
+            })
+            .ok_or_else(|| {
+                ErrorData::invalid_params("A single production reference is required", None)
+            })?;
+        Ok(self.read(name, reference).unwrap_or_else(not_visible))
     }
 
     fn read(&self, name: &str, reference: &str) -> Option<Value> {
@@ -409,7 +448,7 @@ impl ServerHandler for Analysis {
     ) -> Result<ListToolsResult, ErrorData> {
         let input = json!({"type":"object","additionalProperties":false,"required":["reference"],
             "properties":{"reference":{"type":"string","minLength":1,"maxLength":128}}});
-        let tools = TOOLS
+        let mut tools: Vec<_> = TOOLS
             .into_iter()
             .filter(|(name, _)| self.supports(name))
             .map(|(name, description)| {
@@ -426,6 +465,9 @@ impl ServerHandler for Analysis {
                 tool
             })
             .collect();
+        if self.world_card_v1_2 {
+            tools.extend(world_query::tools());
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -434,32 +476,17 @@ impl ServerHandler for Analysis {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if !self.supports(request.name.as_ref()) {
+        let name = request.name.as_ref();
+        let args = request.arguments.unwrap_or_default();
+        if self.world_card_v1_2
+            && let Some(result) = world_query::call(self, name, &args)
+        {
+            return Ok(CallToolResult::structured(result).into());
+        }
+        if !self.supports(name) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
-        let args = request.arguments.unwrap_or_default();
-        if request.name.as_ref() == FIND_WORK_ORDER {
-            let number = args
-                .get("order_number")
-                .and_then(Value::as_str)
-                .filter(|value| args.len() == 1 && valid_order_number(value))
-                .ok_or_else(|| {
-                    ErrorData::invalid_params("An exact work order number is required", None)
-                })?;
-            return Ok(CallToolResult::structured(self.find_work_order(number)).into());
-        }
-        let reference = args
-            .get("reference")
-            .and_then(Value::as_str)
-            .filter(|value| {
-                args.len() == 1 && !value.trim().is_empty() && value.chars().count() <= 128
-            })
-            .ok_or_else(|| {
-                ErrorData::invalid_params("A single production reference is required", None)
-            })?;
-        let result = self
-            .read(&request.name, reference)
-            .unwrap_or_else(not_visible);
+        let result = self.read_tool(name, &args)?;
         Ok(CallToolResult::structured(result).into())
     }
 }
@@ -469,11 +496,13 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let snapshot = std::fs::read(args.snapshot)?;
     let mut service = Analysis::load(&snapshot)?;
-    service.work_order_assistant = args.work_order_assistant;
+    service.world_card_v1_2 = args.world_card_v1_2;
+    service.world_work_orders_disconnected = args.world_work_orders_disconnected;
+    service.work_order_assistant = args.work_order_assistant || args.world_card_v1_2;
     if let Some(listen) = args.http.http_listen {
         // Remote access is currently scoped to the verified employee work-order workflow.
         anyhow::ensure!(
-            !service.snapshot.work_order_delays.is_empty(),
+            args.world_card_v1_2 || !service.snapshot.work_order_delays.is_empty(),
             "HTTP requires work-order delay evidence"
         );
         service.work_order_assistant = true;

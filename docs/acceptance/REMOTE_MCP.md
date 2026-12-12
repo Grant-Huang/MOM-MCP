@@ -2,7 +2,7 @@
 
 README 的[外部系统接入](../../README.md#外部系统接入)提供本地快速验证和客户端配置。本候选已通过本地协议和权限验收，外部 HTTPS 域名和部署目标尚未配置。
 
-对外路径为 `/MCP`，小写 `/mcp` 同样可用。后端使用标准 Streamable HTTP，逐请求校验 Bearer 集成令牌。试用只开放 `find_work_order` 和 `read_work_order_delay`，数据来自部署方指定的一份已授权快照。端点使用无会话的 HTTP 请求响应模式。
+对外路径为 `/MCP`，小写 `/mcp` 同样可用。后端使用标准 Streamable HTTP，逐请求校验 Bearer 集成令牌。默认开放 `find_work_order` 和 `read_work_order_delay`，数据来自部署方指定的一份已授权快照。端点使用无会话的 HTTP 请求响应模式。加 `--world-card-v1-2` 可在同一地址试用 v1.2 能力卡片和查询。 [命名查询请求与回包](../WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
 这一版为服务到服务接入使用单独令牌，每个对接范围独立运行服务。员工身份映射、动态权限和 OAuth 登录仍由后续宿主联调。更换范围或收回访问时，由部署方替换令牌和授权快照，重启服务。快照标明观测时间，查询不实时读源。
 
@@ -33,7 +33,11 @@ mom.example.com {
 ```sh
 cargo build --locked --example analysis_snapshot
 node scripts/check-remote-mcp.mjs
-cargo test --locked --example analysis_snapshot
+node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2
+node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2 --world-work-orders-disconnected
+cargo test --locked --example analysis_snapshot --test world_protocol
 ```
 
 本地验收使用脱敏测试快照与短期生成的随机令牌。检查大写及小写路由、初始化和工具发现、证据读回、越权引用、禁止写操作、错误令牌及浏览器 Origin（请求来源）拒绝。另验证指定代理 Host 可以访问、非法 Host 被拒绝、非回环监听和公开令牌文件无法启动。正式发布须在目标 HTTPS 地址上由独立外部客户端重复连接、调用和拒绝检查。 [功能地图](../feature-map.toml) · [工单只读闭环](WORK_ORDER_DELAY.md)
+
+验收项 `ADAPTER-WQ-01` 对照 v1.2 草案 C15–C19，检查卡片结构、未知及挂起操作、参数校验、快照时间、工具白名单和双入口结果等价。Rust 测试补验明确已存在但被授权范围排除的工单、歧义、回包大小上限以及既有模拟世界协议。AgentPod 实际客户端联调、生产 HTTPS 和员工身份动态撤权仍待验收。

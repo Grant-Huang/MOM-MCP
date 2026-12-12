@@ -14,9 +14,12 @@ const secretPath = join(temporary, "credential");
 await writeFile(secretPath, credential + "\n", { mode: 0o600 });
 const binary = resolve(process.argv[2] ?? "target/debug/examples/analysis_snapshot");
 const snapshot = resolve(process.argv[3] ?? "fixtures/work-order-delay-demo.json");
+const withCard = process.argv.includes("--world-card-v1-2");
+const disconnected = process.argv.includes("--world-work-orders-disconnected");
 const publicHost = "mom-mcp.example";
 const child = spawn(binary, [snapshot, "--http-listen", "127.0.0.1:0", "--http-token-file", secretPath,
-  "--http-host", publicHost],
+  "--http-host", publicHost, ...(withCard ? ["--world-card-v1-2"] : []),
+  ...(disconnected ? ["--world-work-orders-disconnected"] : [])],
   { stdio: ["ignore", "ignore", "pipe"] });
 const closed = once(child, "exit");
 try {
@@ -51,6 +54,16 @@ try {
   const crossOrigin = await exchange("tools/list", {}, { origin: "https://other.invalid" });
   assert.equal(crossOrigin.status, 403);
   await crossOrigin.text();
+  if (withCard) {
+    const params = { name: "world.query", arguments: { operation: "mes.work_order.find",
+      arguments: { order_number: "WO-123" } } };
+    for (const [options, status] of [[{ token: null }, 401], [{ token: "0".repeat(64) }, 401],
+      [{ origin: "https://other.invalid" }, 403]]) {
+      const refused = await exchange("tools/call", params, options);
+      assert.equal(refused.status, status);
+      assert.doesNotMatch(await refused.text(), /ORDER-123/);
+    }
+  }
 
   const initialized = await exchange("initialize", {
     protocolVersion, capabilities: {}, clientInfo: { name: "remote-mcp-acceptance", version: "1" },
@@ -64,18 +77,83 @@ try {
   await notification.text();
 
   const tools = (await (await exchange("tools/list", {}, { path: "/mcp" })).json()).result.tools;
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ["find_work_order", "read_work_order_delay"]);
-  assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+  const ordinary = disconnected ? [] : ["find_work_order", "read_work_order_delay"];
+  const world = withCard ? ["world.describe", "world.observe", "world.query", "world.subscribe"] : [];
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [...ordinary, ...world].sort());
+  assert.ok(tools.every(tool => tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
   const call = async (name, args) =>
     (await (await exchange("tools/call", { name, arguments: args })).json());
-  const { reference } = (await call("find_work_order", { order_number: "WO-123" })).result.structuredContent;
-  const data = (await call("read_work_order_delay", { reference })).result.structuredContent;
-  assert.equal(data.evidence.late_seconds, 1800);
-  assert.equal(data.evidence.root_cause, "not_established");
-  assert.equal((await call("find_work_order", { order_number: "WO-999" })).result.structuredContent.code, "NOT_VISIBLE");
-  assert.equal((await call("read_work_order_delay", { reference: "ORDER-999" })).result.structuredContent.code, "NOT_VISIBLE");
+  const structured = async (name, args) => (await call(name, args)).result.structuredContent;
+  const orderArgs = { order_number: "WO-123" };
+  const find = args => structured("world.query", { operation: "mes.work_order.find", arguments: args });
+  const read = args => structured("world.query", { operation: "mes.work_order.read_delay", arguments: args });
+  if (withCard) {
+    const described = await structured("world.describe", {});
+    const card = described.capabilities;
+    assert.equal(described.ok, true);
+    assert.equal(described.protocol_version, 1);
+    assert.equal(card.card_version, "1.2");
+    assert.match(card.card_revision, /^[a-f0-9]{64}$/);
+    assert.equal(card.card_revision, (await structured("world.describe", {})).capabilities.card_revision);
+    assert.equal(card.access_mode, "read_only");
+    assert.equal(card.source.system, "openmes");
+    assert.deepEqual([card.actions, card.object_types, card.event_kinds], [[], [], []]);
+    const [lookup, delay] = card.operations;
+    assert.deepEqual(card.operations.map(op => op.id), ["mes.work_order.find", "mes.work_order.read_delay"]);
+    assert.ok(card.operations.every(op => op.kind === "query" && op.maturity === "prototype" &&
+      op.freshness.mode === "snapshot" && op.scope.limits.some(limit =>
+        limit.dimension === "site" && limit.value === "WA" && limit.enforcement === "binding")));
+    assert.deepEqual(delay.parameters[0].from, { operation: lookup.id, field: "reference" });
+    assert.equal(lookup.parameters[0].from, undefined);
+    assert.ok(lookup.fields.some(field => field.name === delay.parameters[0].from.field));
+    assert.deepEqual(card.operations.map(op => op.tool).filter(Boolean), ordinary);
+    assert.ok(card.operations.every(op => op.status === (disconnected ? "not_connected" : "enabled")));
+    for (const tool of ["world.observe", "world.subscribe"]) {
+      assert.equal((await structured(tool, {})).code, "UNSUPPORTED_CAPABILITY");
+    }
+    assert.equal((await structured("world.query", { operation: "advance_to", arguments: {} })).code, "INVALID_ARGUMENT");
+    assert.equal((await structured("world.query", { operation: lookup.id, arguments: [] })).code, "INVALID_ARGUMENT");
+    assert.equal((await structured("world.query", { operation: lookup.id, arguments: orderArgs, site: "WB" })).code,
+      "INVALID_ARGUMENT");
+    if (disconnected) {
+      assert.equal((await find(orderArgs)).code, "UNSUPPORTED_CAPABILITY");
+      assert.equal((await read({ reference: "ORDER-123" })).code, "UNSUPPORTED_CAPABILITY");
+      assert.equal((await call("find_work_order", orderArgs)).error.code, -32602);
+      assert.equal((await call("read_work_order_delay", { reference: "ORDER-123" })).error.code, -32602);
+    } else {
+      for (const args of [{}, { order_number: 123 }, { order_number: "A".repeat(65) },
+        { order_number: "WO-123", site: "WB" }, { order_number: "WO 123" }]) {
+        assert.equal((await find(args)).code, "INVALID_ARGUMENT");
+      }
+      assert.equal((await read({ reference: "A".repeat(129) })).code, "INVALID_ARGUMENT");
+    }
+  } else {
+    assert.equal((await call("world.describe", {})).error.code, -32602);
+  }
+  if (!disconnected) {
+    const lookup = await structured("find_work_order", orderArgs);
+    const { reference } = lookup;
+    const data = await structured("read_work_order_delay", { reference });
+    assert.equal(data.evidence.late_seconds, 1800);
+    assert.equal(data.evidence.root_cause, "not_established");
+    assert.equal(data.evidence.stops[0].category, "material_shortage");
+    assert.equal((await structured("find_work_order", { order_number: "WO-999" })).code, "NOT_VISIBLE");
+    assert.equal((await structured("read_work_order_delay", { reference: "ORDER-999" })).code, "NOT_VISIBLE");
+    if (withCard) {
+      for (const [result, name, expected] of [
+        [await find(orderArgs), "mes.work_order.find", lookup],
+        [await read({ reference }), "mes.work_order.read_delay", data],
+      ]) {
+        assert.deepEqual(result, { ok: true, protocol_version: 1, operation: name, data: expected,
+          as_of: expected.observed_at, truncated: false });
+      }
+      assert.deepEqual(await read({ reference: "ORDER-999" }), await find({ order_number: "WO-999" }));
+      assert.deepEqual(await read({ reference: "ORDER-999" }), { ok: false, protocol_version: 1,
+        code: "NOT_VISIBLE", message: "Production record is not visible" });
+    }
+  }
   assert.equal((await call("advance_to", {})).error.code, -32602);
-  assert.equal((await call("read_production_due", { reference })).error.code, -32602);
+  assert.equal((await call("read_production_due", { reference: "ORDER-123" })).error.code, -32602);
   const withHost = host => new Promise((done, reject) => {
     const req = httpRequest(`http://${address}/MCP`, {
       method: "POST", signal: AbortSignal.timeout(5000),
@@ -104,7 +182,8 @@ try {
     assert.notEqual(badFile.status, 0);
     assert.match(badFile.stderr, /must be private/);
   }
-  console.log("PASS: authenticated /MCP and /mcp, initialization, scoped discovery, evidence readback and access refusals.");
+  console.log(`PASS: local HTTP authorization, discovery, and work-order contract (${disconnected ? "v1.2 suspended" :
+    withCard ? "v1.2 enabled" : "ordinary tools only"}).`);
 } finally {
   child.kill();
   await closed;

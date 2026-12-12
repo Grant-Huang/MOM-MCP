@@ -2,6 +2,13 @@ schema_version = 1
 status = "planned"
 requirements = "FEATURES.md"
 
+[[adapter_case]]
+id = "ADAPTER-WQ-01"
+spec = "acceptance/REMOTE_MCP.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["scripts/check-remote-mcp.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs"]
+
 [[case]]
 id = "P0-01"
 phase = "P0"
