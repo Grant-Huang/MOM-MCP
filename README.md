@@ -114,9 +114,11 @@ cargo run --locked -- web --acceptance-only --db probe.sqlite3
 
 打开终端输出的本地地址，从介绍页进入接入验收台。点击「加载 MCP 工具」，先调用 `get_probe`，再选择 `set_probe` 填写测试值和幂等键，最后重新查询状态。首次验收可使用新的数据库文件路径，独立于已有的验收记录。
 
-## 对接 AgentDeck
+## 当前对接与历史兼容
 
-AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
+AgentPod 是当前对接平台。部署方按[接入方式](#agentpod-接入方式)选择工单快照查询或模拟运行观察。工厂配置、员工授权与来源绑定的职责见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。上线前按[部署验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md)在目标 AgentPod 复跑。
+
+AgentDeck 的 R1 到 R10 专项需求、旧接口和固定版本验收保留为历史兼容与追溯资料。带 `MOM_AGENTNEXUS` 的命令用于旧版回归。 [历史需求与会签](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [跨仓验收依赖](docs/acceptance/LEGACY_HOST_GATE.md)
 
 ## 复跑旧版宿主的接入探针
 

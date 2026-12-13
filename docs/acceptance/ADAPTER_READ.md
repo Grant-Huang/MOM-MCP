@@ -1,6 +1,6 @@
 # 三源工单读取短期验收候选
 
-文中旧宿主的提交、审批单和测试结果是已执行的历史回归记录。当前跨仓对接见 [AgentDeck 需求对照](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md)。
+文中旧宿主的提交、审批单和测试结果是已执行的历史回归记录。当前 AgentPod 对接按[部署验收清单](DEPLOYMENT_TEST_CHECKLIST.md)执行。
 
 依据 [产品目标](../FEATURES.md#双主轴需求与验收目标)、[两线接口边界](../DESIGN.md#两条主线的接口边界) 和 [双主轴路线](../IMPLEMENTATION_PLAN.md#双主轴路线与准出)。此表用于短期证据复查和宿主接口联审。正式 Fxx、用例 ID 和 feature map 登记随契约冻结。
 
