@@ -128,6 +128,7 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
         "MES_EXPANSION_PLAN.md" => include_str!("../docs/MES_EXPANSION_PLAN.md"),
         "RELEASE.md" => include_str!("../docs/RELEASE.md"),
         "DESIGN.md" => include_str!("../docs/DESIGN.md"),
+        "EXTERNAL_ADAPTER_DESIGN.md" => include_str!("../docs/EXTERNAL_ADAPTER_DESIGN.md"),
         "ANALYSIS_WORKBENCH_DESIGN.md" => include_str!("../docs/ANALYSIS_WORKBENCH_DESIGN.md"),
         "acceptance/MOCK_PREHEAT_WORKBENCH.md" => {
             include_str!("../docs/acceptance/MOCK_PREHEAT_WORKBENCH.md")
@@ -146,10 +147,15 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
         "acceptance/P6.md" => include_str!("../docs/acceptance/P6.md"),
         "acceptance/P8.md" => include_str!("../docs/acceptance/P8.md"),
         "acceptance/P7.md" => include_str!("../docs/acceptance/P7.md"),
+        "acceptance/P8C.md" => include_str!("../docs/acceptance/P8C.md"),
         "acceptance/P8D.md" => include_str!("../docs/acceptance/P8D.md"),
         "acceptance/P9A.md" => include_str!("../docs/acceptance/P9A.md"),
         "acceptance/P9B.md" => include_str!("../docs/acceptance/P9B.md"),
         "acceptance/P9C.md" => include_str!("../docs/acceptance/P9C.md"),
+        "acceptance/P16.md" => include_str!("../docs/acceptance/P16.md"),
+        "acceptance/P17.md" => include_str!("../docs/acceptance/P17.md"),
+        "acceptance/P18.md" => include_str!("../docs/acceptance/P18.md"),
+        "acceptance/ADAPTER_READ.md" => include_str!("../docs/acceptance/ADAPTER_READ.md"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([("content-type", "text/plain; charset=utf-8")], text).into_response()
