@@ -713,3 +713,139 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
         .unwrap();
     assert!(!rejected.status.success());
 }
+
+#[tokio::test]
+async fn world_equipment_list_is_independently_enabled_and_versioned() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("runs.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let db = database.to_str().unwrap();
+    let settings = settings.to_str().unwrap();
+    wa_settings(settings).await;
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (operator, _child) = spawn(&[&["--db", db, "--world-execute"][..], &scope].concat()).await;
+    for version in [1, 2] {
+        let opened = call(
+            &operator,
+            "open_scenario",
+            json!({"scenario_id":"wa-cnc","version":version}),
+        )
+        .await;
+        let run = opened["run_id"].as_str().unwrap();
+        let before = call(&operator, "get_run", json!({"run_id":run})).await;
+        let flags = [
+            &[
+                "--db",
+                db,
+                "--world-protocol",
+                "--world-run",
+                run,
+                "--world-equipment-list",
+            ][..],
+            &scope,
+        ]
+        .concat();
+        let (client, _child) = spawn(&flags).await;
+        let described = call(&client, "world.describe", json!({})).await;
+        let queries: Vec<&str> = described["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "query")
+            .map(|op| op["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(queries, ["mes.equipment.list"]);
+        assert_eq!(
+            code(
+                &named_query(
+                    &client,
+                    "mes.work_order.read_plan",
+                    json!({"work_order":"WO-1"})
+                )
+                .await
+            ),
+            "INVALID_ARGUMENT"
+        );
+        for argument in [json!({"run_id":"other"}), json!({"site":"SITE-B"})] {
+            assert_eq!(
+                code(&named_query(&client, "mes.equipment.list", argument).await),
+                "INVALID_ARGUMENT"
+            );
+        }
+        let list = named_query(&client, "mes.equipment.list", json!({})).await;
+        let data = list["data"].as_object().unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data["run_id"], run);
+        let equipment = data["equipment"].as_array().unwrap();
+        assert_eq!(equipment.len(), 26);
+        assert!(
+            equipment
+                .windows(2)
+                .all(|p| p[0]["equipment_id"].as_str() < p[1]["equipment_id"].as_str())
+        );
+        assert!(
+            equipment
+                .iter()
+                .all(|row| row.as_object().unwrap().len() == 3)
+        );
+        let vmc = equipment
+            .iter()
+            .find(|row| row["equipment_id"] == "VMC-01")
+            .unwrap();
+        assert_eq!(vmc["work_center_id"], "WA-VMC");
+        if version == 1 {
+            assert!(equipment.iter().all(|row| row["equipment_type"].is_null()));
+        } else {
+            for (kind, count) in [
+                ("vertical_mill", 10),
+                ("horizontal_mill", 6),
+                ("lathe", 6),
+                ("five_axis_mill", 2),
+                ("assembly_fixture", 1),
+                ("inspection_bench", 1),
+            ] {
+                assert_eq!(
+                    equipment
+                        .iter()
+                        .filter(|row| row["equipment_type"] == kind)
+                        .count(),
+                    count,
+                    "{kind}"
+                );
+            }
+        }
+        assert_eq!(
+            call(&operator, "get_run", json!({"run_id":run})).await,
+            before
+        );
+        let wrong_site = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+            .arg("stdio")
+            .args(
+                flags
+                    .iter()
+                    .map(|arg| if *arg == "SITE-A" { "SITE-B" } else { *arg }),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(!wrong_site.status.success());
+        let both = [flags.as_slice(), &["--world-analysis-reads"]].concat();
+        let (with_analysis, _child) = spawn(&both).await;
+        let schema = call(&with_analysis, "world.describe", json!({})).await;
+        assert_eq!(
+            schema["capabilities"]["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|op| op["kind"] == "query")
+                .count(),
+            4
+        );
+    }
+}

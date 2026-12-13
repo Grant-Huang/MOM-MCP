@@ -1129,6 +1129,7 @@ impl Scenarios {
             include_str!("../fixtures/assembly-bom-revisions.json"),
             include_str!("../fixtures/cnc-route-revisions.json"),
             include_str!("../fixtures/wa-cnc.json"),
+            include_str!("../fixtures/wa-cnc-equipment.json"),
             include_str!("../fixtures/assembly-route-revisions.json"),
             include_str!("../fixtures/cnc-order-snapshots.json"),
             include_str!("../fixtures/assembly-order-snapshots.json"),
@@ -1294,6 +1295,12 @@ impl Scenarios {
         if self.production.as_ref().map(|source| source.site.id()) != Some(settings.site()) {
             return Ok(None);
         }
+        if matches!(read, crate::world_analysis::Read::Equipment) {
+            return Ok(definition
+                .production_flow
+                .as_ref()
+                .map(|topology| json!({"run_id":run,"equipment":topology.equipment_list()})));
+        }
         let serialized: Option<String> = tx
             .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
                 row.get(0)
@@ -1307,6 +1314,7 @@ impl Scenarios {
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
         Ok(match read {
+            Read::Equipment => unreachable!("equipment is read from frozen topology"),
             Read::Order { id, at_minute } => {
                 let Some(setup) = definition.manufacturing.as_ref() else {
                     return Ok(None);

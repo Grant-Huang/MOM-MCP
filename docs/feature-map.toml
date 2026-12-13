@@ -7,7 +7,7 @@ id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-# Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries.
+# Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries and equipment discovery.
 tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
 [[workbench_case]]

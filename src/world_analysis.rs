@@ -14,7 +14,20 @@ pub(crate) const QUERY: &str = "world.query";
 const ORDER: &str = "mes.work_order.read_plan";
 const STANDARD: &str = "mes.production.read_cycle_standard";
 const CALENDAR: &str = "mes.equipment.read_calendar";
+const EQUIPMENT: &str = "mes.equipment.list";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Access {
+    pub analysis: bool,
+    pub equipment: bool,
+}
+
+impl Access {
+    pub(crate) fn enabled(self) -> bool {
+        self.analysis || self.equipment
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +134,7 @@ pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route:
 }
 
 pub(crate) enum Read {
+    Equipment,
     Order {
         id: String,
         at_minute: Option<u64>,
@@ -169,16 +183,19 @@ fn parse<T: DeserializeOwned>(value: &Value) -> Option<T> {
     serde_json::from_value(value.clone()).ok()
 }
 
-fn read_for(operation: &str, args: &Value) -> Option<Read> {
+fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
     match operation {
-        ORDER => {
+        EQUIPMENT if access.equipment && args.as_object().is_some_and(Map::is_empty) => {
+            Some(Read::Equipment)
+        }
+        ORDER if access.analysis => {
             let args: OrderArgs = parse(args)?;
             identifier(&args.work_order).then_some(Read::Order {
                 id: args.work_order,
                 at_minute: args.at_minute,
             })
         }
-        STANDARD => {
+        STANDARD if access.analysis => {
             let args: StandardArgs = parse(args)?;
             [&args.equipment_class, &args.operation, &args.route_version]
                 .iter()
@@ -189,7 +206,7 @@ fn read_for(operation: &str, args: &Value) -> Option<Read> {
                     route_version: args.route_version,
                 })
         }
-        CALENDAR => {
+        CALENDAR if access.analysis => {
             let args: CalendarArgs = parse(args)?;
             identifier(&args.equipment_id).then_some(Read::Calendar {
                 device: args.equipment_id,
@@ -207,6 +224,7 @@ fn error(code: &str, message: &str) -> Value {
 pub(crate) fn call(
     scenarios: &Scenarios,
     run: &str,
+    access: Access,
     args: &Map<String, Value>,
     now: impl FnOnce() -> String,
 ) -> anyhow::Result<Value> {
@@ -220,7 +238,7 @@ pub(crate) fn call(
     };
     let Some(read) = args
         .get("arguments")
-        .and_then(|args| read_for(operation, args))
+        .and_then(|args| read_for(access, operation, args))
     else {
         return Ok(invalid());
     };
@@ -276,43 +294,110 @@ fn operation(
             {"dimension":"run","enforcement":"binding"}]}})
 }
 
-pub(crate) fn extend_card(capabilities: &mut Value, site: &str) {
+pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) {
     capabilities["card_version"] = json!("1.2");
     capabilities["domain"] = json!({"id":"mes","label":"制造执行"});
     capabilities["source"] = json!({"system":"mom-mcp","label":"MOM-MCP",
         "version":env!("CARGO_PKG_VERSION"),"mapping_version":"production-reads-v1"});
     capabilities["identifiers"] = json!([]);
     // Explicitly keep the observation and subscription operations available on the upgraded card.
-    capabilities["operations"] = json!([
-        {"id":"mes.work_order.observe_get","label":"观察指定工单","kind":"observe","capability":"work_order","object_type":"work_order","mode":"get","status":"enabled"},
-        {"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"},
-        {"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"},
-        operation(site, ORDER, "读取工单计划与交期", "work_order", json!([
-            text_param("work_order"), {"name":"at_minute","type":"integer","required":false}
-        ]), json!([
-            field("work_order","string","工单编号",false),
-            field("planned_quantity","integer","计划生产数量",false),
-            field("quantity_unit","string","计划数量单位",false),
-            field("priority","integer","当前已提交优先级",false),
-            field("due_minute","integer","有效交期，按运行虚拟分钟计",true)
-        ])),
-        operation(site, STANDARD, "读取标准节拍", "production_standard", json!([
-            text_param("equipment_class"),text_param("operation"),text_param("route_version")
-        ]), json!([
-            field("standard_cycle_seconds","integer","已批准标准循环秒数",true),
-            field("cycle_quantity","integer","每循环计划产出",true),
-            field("quantity_unit","string","循环产出单位",true),
-            field("standard_source_ref","string","已批准的工艺标准版本",true)
-        ])),
-        operation(site, CALENDAR, "读取设备计划日历", "equipment_calendar", json!([
-            text_param("equipment_id"),text_param("local_date")
-        ]), json!([
-            field("equipment_id","string","设备编号",false),
-            field("timezone","string","冻结站点时区",false),
-            field("shift_windows","array","当地日期内的班次窗口，按运行分钟计",false),
-            field("planned_stop_windows","array","当地日期内的计划停机窗口，按运行分钟计",true)
-        ]))
-    ]);
+    let mut operations = vec![
+        json!({"id":"mes.work_order.observe_get","label":"观察指定工单","kind":"observe","capability":"work_order","object_type":"work_order","mode":"get","status":"enabled"}),
+        json!({"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"}),
+        json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"}),
+    ];
+    if access.analysis {
+        operations.extend([
+            operation(
+                site,
+                ORDER,
+                "读取工单计划与交期",
+                "work_order",
+                json!([
+                    text_param("work_order"), {"name":"at_minute","type":"integer","required":false}
+                ]),
+                json!([
+                    field("work_order", "string", "工单编号", false),
+                    field("planned_quantity", "integer", "计划生产数量", false),
+                    field("quantity_unit", "string", "计划数量单位", false),
+                    field("priority", "integer", "当前已提交优先级", false),
+                    field("due_minute", "integer", "有效交期，按运行虚拟分钟计", true)
+                ]),
+            ),
+            operation(
+                site,
+                STANDARD,
+                "读取标准节拍",
+                "production_standard",
+                json!([
+                    text_param("equipment_class"),
+                    text_param("operation"),
+                    text_param("route_version")
+                ]),
+                json!([
+                    field(
+                        "standard_cycle_seconds",
+                        "integer",
+                        "已批准标准循环秒数",
+                        true
+                    ),
+                    field("cycle_quantity", "integer", "每循环计划产出", true),
+                    field("quantity_unit", "string", "循环产出单位", true),
+                    field(
+                        "standard_source_ref",
+                        "string",
+                        "已批准的工艺标准版本",
+                        true
+                    )
+                ]),
+            ),
+            operation(
+                site,
+                CALENDAR,
+                "读取设备计划日历",
+                "equipment_calendar",
+                json!([text_param("equipment_id"), text_param("local_date")]),
+                json!([
+                    field("equipment_id", "string", "设备编号", false),
+                    field("timezone", "string", "冻结站点时区", false),
+                    field(
+                        "shift_windows",
+                        "array",
+                        "当地日期内的班次窗口，按运行分钟计",
+                        false
+                    ),
+                    field(
+                        "planned_stop_windows",
+                        "array",
+                        "当地日期内的计划停机窗口，按运行分钟计",
+                        true
+                    )
+                ]),
+            ),
+        ]);
+    }
+    if access.equipment {
+        operations.push(operation(
+            site,
+            EQUIPMENT,
+            "列出设备",
+            "equipment",
+            json!([]),
+            json!([
+                field("run_id", "string", "绑定运行编号", false),
+                field("equipment", "array", "按设备编号排序的设备清单", false),
+                field("equipment.equipment_id", "string", "设备编号", false),
+                field(
+                    "equipment.equipment_type",
+                    "string",
+                    "核准配置中的机型",
+                    true
+                ),
+                field("equipment.work_center_id", "string", "所属工位编号", false)
+            ]),
+        ));
+    }
+    capabilities["operations"] = json!(operations);
     let revision: String = Sha256::digest(capabilities.to_string())
         .iter()
         .map(|byte| format!("{byte:02x}"))

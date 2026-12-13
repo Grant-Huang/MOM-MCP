@@ -55,12 +55,12 @@ impl Probe {
         db: PathBuf,
         production: Option<crate::production_settings::Source>,
         run: String,
-        analysis_reads: bool,
+        query_access: crate::world_analysis::Access,
     ) -> anyhow::Result<Self> {
         let scenarios = crate::scenario::Scenarios::new(db.clone(), production)?;
         Ok(Self {
             scenarios: None,
-            world: Some(crate::world::World::new(scenarios, run, analysis_reads)?),
+            world: Some(crate::world::World::new(scenarios, run, query_access)?),
             db,
             response_delay_ms: 0,
         })

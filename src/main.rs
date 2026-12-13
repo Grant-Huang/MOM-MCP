@@ -76,6 +76,9 @@ enum Mode {
         /// Publish approved manufacturing analysis fields for a site-bound World Protocol run.
         #[arg(long, requires_all = ["world_protocol", "production_site"])]
         world_analysis_reads: bool,
+        /// Publish the approved equipment list for a site-bound World Protocol run.
+        #[arg(long, requires_all = ["world_protocol", "production_site"])]
+        world_equipment_list: bool,
         #[arg(
             long,
             requires = "scenario_tools",
@@ -154,19 +157,28 @@ async fn main() -> anyhow::Result<()> {
             world_protocol,
             world_run,
             world_analysis_reads,
+            world_equipment_list,
             control_tools,
             production,
         } => {
             let production = production.source();
             if world_protocol {
                 let run = world_run.expect("clap requires --world-run with --world-protocol");
-                return probe::Probe::world(db, production, run, world_analysis_reads)?
-                    .serve(rmcp::transport::stdio())
-                    .await?
-                    .waiting()
-                    .await
-                    .map(|_| ())
-                    .map_err(Into::into);
+                return probe::Probe::world(
+                    db,
+                    production,
+                    run,
+                    world_analysis::Access {
+                        analysis: world_analysis_reads,
+                        equipment: world_equipment_list,
+                    },
+                )?
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await
+                .map(|_| ())
+                .map_err(Into::into);
             }
             use catalog::ScenarioAccess;
             let access = if world_read_only {

@@ -48,6 +48,19 @@ struct Buffer {
 struct Device {
     id: String,
     work_center: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    equipment_type: Option<EquipmentType>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EquipmentType {
+    VerticalMill,
+    HorizontalMill,
+    Lathe,
+    FiveAxisMill,
+    AssemblyFixture,
+    InspectionBench,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -58,6 +71,20 @@ struct Link {
 }
 
 impl Topology {
+    pub(crate) fn equipment_list(&self) -> Vec<serde_json::Value> {
+        let mut devices = self.devices.iter().collect::<Vec<_>>();
+        devices.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        devices
+            .iter()
+            .map(|device| {
+                serde_json::json!({
+                    "equipment_id":device.id,"equipment_type":device.equipment_type,
+                    "work_center_id":device.work_center
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn device_center(&self, id: &str) -> Option<&str> {
         self.devices
             .iter()
