@@ -162,6 +162,9 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
             include_str!("../docs/acceptance/ADAPTER_CAPABILITIES.md")
         }
         "acceptance/LEGACY_HOST_GATE.md" => include_str!("../docs/acceptance/LEGACY_HOST_GATE.md"),
+        "acceptance/DEPLOYMENT_TEST_CHECKLIST.md" => {
+            include_str!("../docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md")
+        }
         "acceptance/NATIVE_ANALYSIS_READS.md" => {
             include_str!("../docs/acceptance/NATIVE_ANALYSIS_READS.md")
         }
