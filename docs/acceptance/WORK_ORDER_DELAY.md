@@ -32,7 +32,7 @@ node --test docs/references/mcp/analysis-{live-snapshot,native}.test.mjs
 python -B scripts/work_order_delay_demo.py fixtures/work-order-delay-demo.json
 ```
 
-最后一条启动本机原型，地址为 `http://127.0.0.1:4174/`。仓库中的样本是 OpenMES 隔离验证的脱敏快照，可演示两条已授权工单。要验收源权限，先在固定版本 OpenMES 的隔离 SQLite 环境迁移数据库，运行 [两员工种子](../references/mcp/openmes-delay-seed.php)，把临时会话回执存到仅当前运行者可读的文件。然后针对本地 HTTP 执行：
+最后一条启动本机原型，地址为 `http://127.0.0.1:4174/`。仓库中的样本是 OpenMES 隔离验证的脱敏快照，可演示两条已授权工单。要验收源权限，先在固定版本 OpenMES 的隔离 SQLite 环境迁移数据库，运行 [两员工种子](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-delay-seed.php)，把临时会话回执存到仅当前运行者可读的文件。然后针对本地 HTTP 执行：
 
 ```sh
 node docs/references/mcp/openmes-delay-check.mjs sessions.json target/work-order-delay

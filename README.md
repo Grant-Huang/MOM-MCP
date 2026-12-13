@@ -50,13 +50,27 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 远程 `/MCP`、`/mcp` 和 `--work-order-assistant` 工单连接默认开启 v1.2 能力卡片。联合启动和独立快照服务都支持加 `--no-world-card-v1-2`，此时工单连接只发布普通工具。标准输入输出的通用分析连接提供原有分析工具，如需切换为工单卡片通道，显式加 `--world-card-v1-2`。客户端调用 `world.describe` 读取能力，再用 `world.query` 依次执行 `mes.work_order.find` 和 `mes.work_order.read_delay`。两次查询都返回业务快照的观测时点。候选已在 MOM-MCP 侧验证，AgentPod 实际接入仍待联调。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
+### AgentPod 接入方式
+
+| 目的 | AgentPod 配置 | 数据输入 |
+| --- | --- | --- |
+| 查询真实来源的工单快照 | 推荐配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。远程默认提供 v1.2 能力卡片。 | MOM-MCP 部署方提供已授权的快照 JSON。 |
+| 用本机子进程查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的快照 JSON。 |
+| 观察模拟运行和续读事件 | `command` 指向 `mom-mcp`，`args` 为 `["stdio", "--db", "<运行数据库>", "--world-protocol", "--world-run", "<运行ID>"]`。 | 同一次已创建运行的 SQLite 数据库与实际运行 ID。 |
+
+`--world-card-v1-2` 属于 `analysis_snapshot`，`--world-protocol` 和 `--world-run` 属于 `mom-mcp stdio`。直接运行 `mom-mcp stdio --db probe.sqlite3` 通常用于探针验收，只提供 `get_probe` 和 `set_probe`。要订阅模拟事件，请使用实际的运行数据库和运行 ID。 [两种协议入口与启动校验](docs/WORLD_PROTOCOL.md#接入模式)
+
+## 部署环境待验收
+
+部署 Agent 请按 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) 在获授权的目标环境复跑并回传证据。
+
 ## 文档导航
 
 | 了解什么 | 文档 |
 | --- | --- |
 | 五类车间如何启动、验收与恢复 | [五行业发布与恢复](docs/RELEASE.md) |
 | 模拟与外部适配的架构、目标和进度 | [架构设计](docs/DESIGN.md) · [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出) |
-| 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md) |
+| 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_OPERATING_SCENARIOS.md) |
 | 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
 
 ## 启动验收台
@@ -71,7 +85,7 @@ cargo run --locked -- web --acceptance-only --db probe.sqlite3
 
 ## 对接 AgentDeck
 
-AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
+AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
 
 ## 复跑旧版宿主的接入探针
 
@@ -110,7 +124,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 cargo run --locked -- register-scenario --db scenarios.sqlite3 --file /path/to/my-scenario.json
 ```
 
-以 [CNC 夹具](fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
+以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate

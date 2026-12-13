@@ -1,6 +1,6 @@
 # 外部系统只读适配设计
 
-隔离 Odoo 作为模拟来源的候选方案另见 [SW-06](ODOO_SIMULATION_SOURCE_DESIGN.md)。
+隔离 Odoo 作为模拟来源的候选方案另见 [SW-06](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/ODOO_SIMULATION_SOURCE_DESIGN.md)。
 
 状态为待评审。首个切片验证 AgentDeck 对三种异构生产来源执行同一工单读取意图。需求见 [双主轴需求](FEATURES.md#双主轴需求与验收目标)，执行状态见 [外部适配器实施计划](IMPLEMENTATION_PLAN.md#外部适配器实施计划)。
 
@@ -42,7 +42,7 @@ Odoo、OpenMES 与 Carbon 均纳入首期最低验证范围。Odoo 制造订单�
 
 ### OpenMES 本地接口验证
 
-在 OpenMES `faccc52a543382922aa8b7d9d79b89e6a30b28d3` 上，使用 PHP 8.5.13 与 PHPUnit 11.5.56，经 Laravel HTTP 测试内核和内存 SQLite 执行真实路由、Sanctum 认证、工单查看策略与序列化。测试为单产线 Operator 创建 Bearer token，并为两条产线分别创建一个合成工单。将 [样本测试](references/mcp/openmes-adapter-sample.php) 复制到 OpenMES 的 `backend/tests/Feature/Api/AdapterSampleSmokeTest.php`，在 `backend` 下运行 `vendor/bin/phpunit tests/Feature/Api/AdapterSampleSmokeTest.php`，1 个用例、11 条断言通过。 [查看策略源码](https://github.com/Mes-Open/OpenMes/blob/faccc52a543382922aa8b7d9d79b89e6a30b28d3/backend/app/Policies/WorkOrderPolicy.php#L32)
+在 OpenMES `faccc52a543382922aa8b7d9d79b89e6a30b28d3` 上，使用 PHP 8.5.13 与 PHPUnit 11.5.56，经 Laravel HTTP 测试内核和内存 SQLite 执行真实路由、Sanctum 认证、工单查看策略与序列化。测试为单产线 Operator 创建 Bearer token，并为两条产线分别创建一个合成工单。将 [样本测试](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-adapter-sample.php) 复制到 OpenMES 的 `backend/tests/Feature/Api/AdapterSampleSmokeTest.php`，在 `backend` 下运行 `vendor/bin/phpunit tests/Feature/Api/AdapterSampleSmokeTest.php`，1 个用例、11 条断言通过。 [查看策略源码](https://github.com/Mes-Open/OpenMes/blob/faccc52a543382922aa8b7d9d79b89e6a30b28d3/backend/app/Policies/WorkOrderPolicy.php#L32)
 
 | 请求 | 结果 |
 |---|---|
@@ -51,7 +51,7 @@ Odoo、OpenMES 与 Carbon 均纳入首期最低验证范围。Odoo 制造订单�
 | 同一 token 读取其他产线工单 | 403 |
 | 同一 token 读取不存在的 ID | 404 |
 
-Odoo 已观测到的空数组和 OpenMES 的 403／404 须分别解释。适配层应保留可公开的拒绝或不可见语义，并避免以跨范围查询推断存在性。Odoo `draft` 与 OpenMES `PENDING` 各自保留源值，需按生命周期证据评审是否可映射为同一规范状态。另用 [HTTP 样本脚本](references/mcp/openmes-adapter-http-smoke.sh) 在相同 OpenMES 版本、隔离 SQLite 和 PHP 8.5.13 环境启动回环 HTTP 服务。将脚本复制到已安装 Composer 依赖的 OpenMES backend 目录，运行 `sh openmes-adapter-http-smoke.sh`。真实请求复现了表中的四项结果，200 返回的四个字段一致。实际站点网络、部署身份与 AgentNexus 系列 Observe 联调仍待验证。
+Odoo 已观测到的空数组和 OpenMES 的 403／404 须分别解释。适配层应保留可公开的拒绝或不可见语义，并避免以跨范围查询推断存在性。Odoo `draft` 与 OpenMES `PENDING` 各自保留源值，需按生命周期证据评审是否可映射为同一规范状态。另用 [HTTP 样本脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-adapter-http-smoke.sh) 在相同 OpenMES 版本、隔离 SQLite 和 PHP 8.5.13 环境启动回环 HTTP 服务。将脚本复制到已安装 Composer 依赖的 OpenMES backend 目录，运行 `sh openmes-adapter-http-smoke.sh`。真实请求复现了表中的四项结果，200 返回的四个字段一致。实际站点网络、部署身份与 AgentNexus 系列 Observe 联调仍待验证。
 
 双身份复验沿用同一固定 OpenMES 版本、PHP 8.5.13 和隔离 SQLite。HTTP 样本脚本为两条产线各建立一个单产线 Operator 和一张合成工单。两位 Operator 各自读取本产线工单返回 200，核对记录 ID 和 `PENDING` 源状态，交叉读取均返回 403。匿名读取返回 401，缺失工单返回 404。六项检查全部通过，每张被拒绝的工单都能由另一身份独立确认存在。
 
@@ -98,7 +98,7 @@ Carbon 上游 MCP 路由要求 Business 权益，默认 ERP 镜像下载也返�
 | 来源 | 运行验证 | 映射结论 |
 |---|---|---|
 | Odoo Community 19.0 | 使用上文固定镜像和本地 JSON-2 读取。首个公司的草稿单返回 `draft`，对同公司另一个合成制造单执行服务器端 `action_confirm` 后读到 `confirmed`，跨公司查询仍为空。 | 确认进入制造执行准备，并可能触发库存移动确认或物料调度。保留源状态。 [确认实现](https://github.com/odoo/odoo/blob/d36b9405fe5d2ede753c6d7eceb778ecef20f67b/addons/mrp/models/mrp_production.py#L1626) |
-| OpenMES | 在固定版本运行 [样本测试](references/mcp/openmes-adapter-sample.php)，用 Laravel HTTP 内核读取 `PENDING`，执行接受后再读取 `ACCEPTED`。与访问范围用例合计 2 项测试和 16 条断言通过。 | 接受接口校验授权与前置状态，并持久化状态转换。尚无与 Odoo 库存或工序副作用等价的证据。 [接受实现](https://github.com/Mes-Open/OpenMes/blob/faccc52a543382922aa8b7d9d79b89e6a30b28d3/backend/app/Http/Controllers/Api/V1/WorkOrderController.php#L136) |
+| OpenMES | 在固定版本运行 [样本测试](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-adapter-sample.php)，用 Laravel HTTP 内核读取 `PENDING`，执行接受后再读取 `ACCEPTED`。与访问范围用例合计 2 项测试和 16 条断言通过。 | 接受接口校验授权与前置状态，并持久化状态转换。尚无与 Odoo 库存或工序副作用等价的证据。 [接受实现](https://github.com/Mes-Open/OpenMes/blob/faccc52a543382922aa8b7d9d79b89e6a30b28d3/backend/app/Http/Controllers/Api/V1/WorkOrderController.php#L136) |
 
 用 `cargo test --locked --test external_http rereads_the_current_openmes_status_for_the_same_order` 验证 Adapter 的重读合同。回环样本沿用已验证的源状态转换。同一个 Reader 两次查询同一记录，分别保留 `PENDING` 与 `ACCEPTED`，工单身份、显示号及映射版本保持一致，规范状态为空。
 

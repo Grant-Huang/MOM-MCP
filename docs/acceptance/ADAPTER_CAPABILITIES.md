@@ -13,4 +13,4 @@
 
 后续增加能力时，为每个来源登记入口及版本、要求的权限、业务可见范围、映射版本、查询／执行／核验支持和可复跑证据。状态等价须有进入条件、业务约束与反例。Odoo 销售关系候选、OpenMES 生产状态转换和 Carbon Job 生命周期各自评审，跨来源语义以各方证据为依据。
 
-分析场景的来源字段、接入缺口及只读快照原型参见 [三源运营分析接入盘点](../EXTERNAL_ANALYSIS_COVERAGE.md)。
+分析场景的来源字段、接入缺口及只读快照原型参见 [三源运营分析接入盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_COVERAGE.md)。

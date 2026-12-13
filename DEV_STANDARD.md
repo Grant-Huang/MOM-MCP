@@ -53,7 +53,7 @@ P8B 是现有命令示例。后续阶段先接入执行器、feature map 和验�
 | 默认启动、首页、预热参数或兼容开关 | [README 启动命令](README.md#启动工作台和-mcp)、[工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md)、[预热验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)。影响旧启动方式时同步 [发布与恢复](docs/RELEASE.md) | `node scripts/check-default-start.mjs`。涉及预热时同时运行 `node scripts/check-workbench-preheat.mjs` |
 | 对外 MCP 路径、监听、认证或联合启动 | [README 外部接入](README.md#外部系统接入)、[远程部署与验收](docs/acceptance/REMOTE_MCP.md) | `node scripts/check-remote-mcp.mjs` 和 `node scripts/check-default-start.mjs`，覆盖成功请求与拒绝路径 |
 | 能力卡片、工具字段、权限或结果约定 | [世界协议](docs/WORLD_PROTOCOL.md)、相关业务验收与 [功能地图](docs/feature-map.toml)。共享契约按现有会签流程确认 | 运行受影响工具的发现和直接调用测试，验证旧客户端兼容及越界拒绝 |
-| 项目介绍或验收索引新增文档链接 | 更新相应导航，并在 `src/web.rs` 登记要提供的文档 | 从仓库根目录构建 `mom-mcp` 后运行 `node scripts/check-document-routes.mjs`，核对实际 HTTP 路由和正文 |
+| 项目介绍、验收索引或已发布文档新增链接 | 更新相应导航，并在 `src/web.rs` 登记要提供的文档。仅在仓库提供的文件使用 GitHub 链接 | 从仓库根目录构建 `mom-mcp` 后运行 `node scripts/check-document-routes.mjs`，逐层核对实际 HTTP 路由和正文 |
 
 ## 七层围栏与检查节奏
 

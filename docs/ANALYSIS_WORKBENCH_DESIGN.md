@@ -1,6 +1,6 @@
 # 制造运营分析工作台
 
-工作台从一个运营问题出发，沿指标、异常明细和来源证据下钻。[静态可交互原型](prototypes/analysis-workbench/index.html) 在同一个入口下提供「模拟工厂」和「MOM-MCP 提供者」两个视图。分析页面采用已核实的验收读数，工厂工具启用页使用独立自测样本。
+工作台从一个运营问题出发，沿指标、异常明细和来源证据下钻。[静态可交互原型](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/prototypes/analysis-workbench/index.html) 在同一个入口下提供「模拟工厂」和「MOM-MCP 提供者」两个视图。分析页面采用已核实的验收读数，工厂工具启用页使用独立自测样本。
 
 ## 已实现的边界
 
@@ -11,7 +11,7 @@
 | 真实来源 | Odoo 和 OpenMES 已完成隔离环境原生接口读回。Carbon 已通过真实 PostgREST 与原生台账 SQL 的夹具验证。 | 在「数据来源与接入」分别标注验证层级。已验收 Odoo 盘点和 OpenMES OEE 明确挂到相应指标。Carbon 只展示余额与净变动，保持台账创建时间口径。 |
 | 世界协议 | MOM-MCP 提供 `world.describe`、`world.observe` 和 `world.subscribe`，对象范围目前是工单。 | 连接页面显示已支持能力和边界。库存、设备和质量的分析读取仍属于独立 MCP 原型。 |
 
-[三源只读接线](EXTERNAL_ANALYSIS_LIVE_READS.md) · [分析能力盘点](EXTERNAL_ANALYSIS_COVERAGE.md) · [世界协议服务](WORLD_PROTOCOL.md)
+[三源只读接线](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md) · [分析能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_COVERAGE.md) · [世界协议服务](WORLD_PROTOCOL.md)
 
 ## 本地 Mock MES 预热闭环
 
@@ -67,7 +67,7 @@ Web 进程启动受信 Python 执行脚本。脚本使用现有内部 MCP 控制
 
 「模拟工厂 → 仿真与预热」准备数据，车间概览和各专题用于分析，启用工具页用于来源绑定与权限自测。预热先确定车间、种子、班表、工艺、物料和设备异常参数，再推进离散事件仿真（DES）的时钟。故障参数应同时记录采用的分布、平均故障间隔（MTBF）与平均修复时间（MTTR）。运行结果用实际停机和维修记录核对，按观察窗口保留未恢复故障。保存快照后可开独立分支，沿用已存在的推进、保存与重置能力。 [P25 快照验收](acceptance/P25.md)
 
-分析入口需要携带运行 ID、快照引用、业务事件边界及分析窗口。各维度显示自己的记录覆盖和缺口。当前世界协议开放工单读取，运营分析读取使用独立快照。原型复用工单流转、返工、停机、盘点等现有固定样本，环境与人员空走、技能闲置保留缺口。现有 OpenMES、Odoo 隔离读与 Carbon 原生夹具均独立展示；将预热数据同步到 Odoo 后，还需要核对写入批次、回读及边界，方可作为同一次运行的事实依据。 [世界协议](WORLD_PROTOCOL.md) · [来源读取验证](EXTERNAL_ANALYSIS_LIVE_READS.md)
+分析入口需要携带运行 ID、快照引用、业务事件边界及分析窗口。各维度显示自己的记录覆盖和缺口。当前世界协议开放工单读取，运营分析读取使用独立快照。原型复用工单流转、返工、停机、盘点等现有固定样本，环境与人员空走、技能闲置保留缺口。现有 OpenMES、Odoo 隔离读与 Carbon 原生夹具均独立展示；将预热数据同步到 Odoo 后，还需要核对写入批次、回读及边界，方可作为同一次运行的事实依据。 [世界协议](WORLD_PROTOCOL.md) · [来源读取验证](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md)
 
 ## 七天分析视图
 
@@ -77,7 +77,7 @@ Web 进程启动受信 Python 执行脚本。脚本使用现有内部 MCP 控制
 
 ## 同种子异常影响对照
 
-「模拟工厂 → 异常影响对照」与 W-A 七天周报并列。对照页使用 W-A 的机加工参数和既有 CNC 故障模型，采用独立的单设备试验单元。五组分别为正常、仅缺料、仅设备故障、仅质量返工、综合异常。每组连续 10,080 分钟，使用同一批订单、承诺交期、班表和适用时相同的故障日历。结果只描述这个模拟场景。 [实验设计、结果和复跑](acceptance/DES_KPI_COMPARISON.md)
+「模拟工厂 → 异常影响对照」与 W-A 七天周报并列。对照页使用 W-A 的机加工参数和既有 CNC 故障模型，采用独立的单设备试验单元。五组分别为正常、仅缺料、仅设备故障、仅质量返工、综合异常。每组连续 10,080 分钟，使用同一批订单、承诺交期、班表和适用时相同的故障日历。结果只描述这个模拟场景。 [实验设计、结果和复跑](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/DES_KPI_COMPARISON.md)
 
 | 指标 | 接入所需数据 | 对照页口径 |
 | --- | --- | --- |
@@ -145,7 +145,7 @@ flowchart LR
 
 **技能闲置。** 以工序对技能的要求及生效期、班组有效资质、可用排班和实际工序分配为输入。用任务记录和确认过的休息、培训、其他工作区分可用时段。重叠派工和多资质人员按时段去重，缺派工记录保留未知。若某项技能的班组经核实可用 10 人时，6 人时安排匹配工序、2 人时确认没有匹配任务、2 人时分配记录缺失，分别展示三个量。若有同时段待产需求，再判断是技能调配问题还是能力不足。报告层只展示有权限的班组汇总。
 
-首批选一条产线、一班、一个标准搬运路径和一种技能。以工位扫码或任务系统做最小证据，OpenMES `EmployeeActivity` 可补活动时长，Carbon 技能与工位需求可补资质，Odoo 工序日志可补任务参与时间。资格形成的业务有效期、真实任务和场地路径必须能核对。人员数据尚未作为正式工具发布。 [来源字段缺口](EXTERNAL_ANALYSIS_LIVE_READS.md#下一批用工证据)
+首批选一条产线、一班、一个标准搬运路径和一种技能。以工位扫码或任务系统做最小证据，OpenMES `EmployeeActivity` 可补活动时长，Carbon 技能与工位需求可补资质，Odoo 工序日志可补任务参与时间。资格形成的业务有效期、真实任务和场地路径必须能核对。人员数据尚未作为正式工具发布。 [来源字段缺口](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md#下一批用工证据)
 
 ## Carbon 完整环境验收
 
@@ -153,7 +153,7 @@ flowchart LR
 
 本轮在云端下载了固定版本的原生迁移和部署配置，尝试启动完整后端。Docker VFS 为容器复制 PostgreSQL 根文件系统时耗尽空间，Storage 镜像解包也达到空间上限。没有取得完整环境的员工会话和余额证据。工作台维持先前的 Carbon 原生 SQL 夹具证据。完整验收以实际员工会话的来源读回为准。
 
-在已迁移的隔离 Carbon 环境定义 `carbon-bindings.json`。根对象的 `a`、`b` 分别包含 `binding`（沿用[读取器 Carbon 绑定](EXTERNAL_ANALYSIS_LIVE_READS.md#开发者复跑)）、`expectedOpening`、`expectedClosing`。两组员工邮箱、密码和项目公开键从受信运行环境注入，使用 `MOM_CARBON_A_EMAIL`、`MOM_CARBON_A_PASSWORD`、`MOM_CARBON_B_EMAIL`、`MOM_CARBON_B_PASSWORD`、`MOM_ANALYSIS_CARBON_PROJECT_KEY`。预期余额由独立来源侧核对，采用不含实际生产数据的测试账号和记录。库存只读角色需由部署方确认，登录回包中的 authenticated 只说明会话已认证。
+在已迁移的隔离 Carbon 环境定义 `carbon-bindings.json`。根对象的 `a`、`b` 分别包含 `binding`（沿用[读取器 Carbon 绑定](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md#开发者复跑)）、`expectedOpening`、`expectedClosing`。两组员工邮箱、密码和项目公开键从受信运行环境注入，使用 `MOM_CARBON_A_EMAIL`、`MOM_CARBON_A_PASSWORD`、`MOM_CARBON_B_EMAIL`、`MOM_CARBON_B_PASSWORD`、`MOM_ANALYSIS_CARBON_PROJECT_KEY`。预期余额由独立来源侧核对，采用不含实际生产数据的测试账号和记录。库存只读角色需由部署方确认，登录回包中的 authenticated 只说明会话已认证。
 
 ```sh
 node --test docs/references/mcp/carbon-analysis-session-check.test.mjs
