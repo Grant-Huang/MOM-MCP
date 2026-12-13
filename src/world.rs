@@ -13,7 +13,7 @@
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-use crate::{catalog::ScenarioAccess, scenario::Scenarios};
+use crate::{catalog::ScenarioAccess, scenario::Scenarios, world_analysis};
 
 pub const DESCRIBE: &str = "world.describe";
 pub const OBSERVE: &str = "world.observe";
@@ -33,6 +33,7 @@ const DEFAULT_EVENTS: u64 = 100;
 pub struct World {
     scenarios: Scenarios,
     run: String,
+    analysis_site: Option<String>,
 }
 
 fn fail(code: &str, message: &str) -> Value {
@@ -62,9 +63,17 @@ fn now_rfc3339() -> String {
 
 impl World {
     /// 绑定到指定运行；运行不存在则启动失败（不静默降级）。
-    pub fn new(scenarios: Scenarios, run: String) -> anyhow::Result<Self> {
-        scenarios.check_world_binding(&run)?;
-        let world = Self { scenarios, run };
+    pub fn new(scenarios: Scenarios, run: String, analysis_reads: bool) -> anyhow::Result<Self> {
+        let site = scenarios.check_world_binding(&run)?;
+        anyhow::ensure!(
+            !analysis_reads || site.is_some(),
+            "Analysis reads require a site-bound run"
+        );
+        let world = Self {
+            scenarios,
+            run,
+            analysis_site: site.filter(|_| analysis_reads),
+        };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
             view["ok"] == true,
@@ -74,7 +83,7 @@ impl World {
     }
 
     /// 协议公开的三个工具（均只读）。
-    pub fn tools() -> Vec<Tool> {
+    pub fn tools(&self) -> Vec<Tool> {
         let schemas = [
             (
                 DESCRIBE,
@@ -105,6 +114,11 @@ impl World {
                 tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
                 tool
             })
+            .chain(
+                self.analysis_site
+                    .as_ref()
+                    .map(|_| world_analysis::query_tool()),
+            )
             .collect()
     }
 
@@ -115,16 +129,20 @@ impl World {
             DESCRIBE => Ok(fail("INVALID_ARGUMENT", "no arguments expected")),
             OBSERVE => self.observe(&args),
             SUBSCRIBE => self.subscribe(&args),
+            world_analysis::QUERY if self.analysis_site.is_some() => {
+                world_analysis::call(&self.scenarios, &self.run, &args, now_rfc3339)
+            }
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
         }
     }
 
-    pub fn is_world_tool(name: &str) -> bool {
+    pub fn is_world_tool(&self, name: &str) -> bool {
         matches!(name, DESCRIBE | OBSERVE | SUBSCRIBE)
+            || (name == world_analysis::QUERY && self.analysis_site.is_some())
     }
 
     fn describe(&self) -> Value {
-        json!({
+        let mut result = json!({
             "ok": true, "protocol_version": PROTOCOL_VERSION,
             "capabilities": {
                 // 只读世界通道：可观测、可订阅，没有写。写入阶段另行设计
@@ -136,7 +154,11 @@ impl World {
                 "snapshot_consistency": "per_source",
                 "actions": []
             }
-        })
+        });
+        if let Some(site) = &self.analysis_site {
+            world_analysis::extend_card(&mut result["capabilities"], site);
+        }
+        result
     }
 
     fn observe(&self, args: &Map<String, Value>) -> anyhow::Result<Value> {
