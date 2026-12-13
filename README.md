@@ -130,6 +130,8 @@ cargo build --locked
 
 ## 验证与签收
 
+W-A 设备清单的字段、只读可见范围及验收条件见[设备清单会签草案](docs/acceptance/P25.md#w-a-设备清单会签草案269)。
+
 下文的 `MOM_AGENTNEXUS` 命令用于旧宿主回归。依赖、替换条件和签收人见 [跨仓验收依赖清单](docs/acceptance/LEGACY_HOST_GATE.md)。
 
 ```sh
