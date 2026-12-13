@@ -11,6 +11,10 @@ jobs:
           cache: npm
       - run: rustup show
       - run: cargo fmt --check
+      - name: Verify advertised documentation routes
+        run: |
+          cargo build --locked --bin mom-mcp
+          node scripts/check-document-routes.mjs
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run acceptance -- P25

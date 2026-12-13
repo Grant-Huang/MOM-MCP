@@ -4,7 +4,7 @@
 
 ## 产品与架构约束
 
-- MOM-MCP 是供 AgentDeck 调用的离散制造测试模拟服务。Rust 实现服务端及制造行为。首页介绍项目和使用方法，浏览器验收台承载测试流程。
+- MOM-MCP 提供制造运营适配和离散制造模拟。Rust 实现服务端及制造行为。Web 默认首页 `/` 为运营工作台，项目介绍位于 `/about`。使用 `--acceptance-only` 可进入原项目介绍首页和浏览器验收流程。
 - 公开 MCP 的发现、描述、输入、结构化结果和错误均使用制造业务语义。种子、模型细节、故障注入及评测证据留在受信控制面。覆盖公开发现和直接调用两种路径。
 - 调用端选择场景并提供允许的场景定义和模型参数。服务端提供共享 DES 时钟，按规则生成事件时间并支持重放。模型包装载具体工艺逻辑。
 - 行业、履约策略与车间工艺独立配置。公共业务工具的覆盖和粒度按业务意图、权限、事务边界和纠正路径裁决，并用五个既有场景及补充跨车间样例反证。 [特性](docs/FEATURES.md) · [架构](docs/DESIGN.md) · [分层设计](docs/MCP_LAYERING_REVIEW.md)
@@ -43,6 +43,17 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P8B --gate
 ~~~
 
 P8B 是现有命令示例。后续阶段先接入执行器、feature map 和验收文档，再用对应阶段运行。严格模式当前需要旧宿主的固定 Git 提交和 DES 证据。P8B 与其他命令的依赖及迁移签收见 [跨仓验收依赖清单](docs/acceptance/LEGACY_HOST_GATE.md)。T1 为结构追踪，T2 为实际执行，T3 为独立语义审查或业务签收。
+
+### 启动方式与对外接口的文档同步
+
+按实际变更更新下表涉及的入口，并在同一 PR 中记录执行过的验证。
+
+| 改动 | 同步文档 | 验证入口 |
+|---|---|---|
+| 默认启动、首页、预热参数或兼容开关 | [README 启动命令](README.md#启动工作台和-mcp)、[工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md)、[预热验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)。影响旧启动方式时同步 [发布与恢复](docs/RELEASE.md) | `node scripts/check-default-start.mjs`。涉及预热时同时运行 `node scripts/check-workbench-preheat.mjs` |
+| 对外 MCP 路径、监听、认证或联合启动 | [README 外部接入](README.md#外部系统接入)、[远程部署与验收](docs/acceptance/REMOTE_MCP.md) | `node scripts/check-remote-mcp.mjs` 和 `node scripts/check-default-start.mjs`，覆盖成功请求与拒绝路径 |
+| 能力卡片、工具字段、权限或结果约定 | [世界协议](docs/WORLD_PROTOCOL.md)、相关业务验收与 [功能地图](docs/feature-map.toml)。共享契约按现有会签流程确认 | 运行受影响工具的发现和直接调用测试，验证旧客户端兼容及越界拒绝 |
+| 项目介绍或验收索引新增文档链接 | 更新相应导航，并在 `src/web.rs` 登记要提供的文档 | 从仓库根目录构建 `mom-mcp` 后运行 `node scripts/check-document-routes.mjs`，核对实际 HTTP 路由和正文 |
 
 ## 七层围栏与检查节奏
 
