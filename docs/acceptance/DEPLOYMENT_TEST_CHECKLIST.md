@@ -11,6 +11,7 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 | **D5 Carbon 完整库存路径** | 用两家公司各自的员工会话在完整 Carbon 部署中核对台账锚点和余额，再验证跨公司锚点不可见、越权余额函数调用返回 403。社区版 REST 与原生 MCP 的证据分别记录；原生 MCP 在具备对应权益的实例上验收。 [Carbon 完整环境验收](../ANALYSIS_WORKBENCH_DESIGN.md#carbon-完整环境验收) |
 | **D6 部署主机的工作台与恢复** | 在部署主机由受信操作者从本机工作台检查默认首页、关于页、已发布文档导航及预热任务。跑一轮本地 Mock MES，复核进度、对账、首页选快照、异常下钻及服务重启后的快照读取，记录实际运行耗时和数据目录权限。可用预热接口示例复测 400、403 及正常提交。 [工作台验收](MOCK_PREHEAT_WORKBENCH.md) |
 | **D7 外部 MES 写入预热** | 现阶段三家目标在界面均置灰。只有目标系统具备已审批的隔离测试实例和写入驱动时，才执行主数据读回、逐分钟写入、重复请求、失败停机和读回对账。当前按阻塞记录，部署联调以只读检查为准。 [Odoo 隔离验证计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ODOO_SIMULATION_LOCAL.md) |
+| **D8 AgentPod 绑定运行的只读查询** | 用受限会话分别启用分析查询与设备清单，再验证合并启用、关闭、跨运行和跨站点拒绝。 [启动命令与验收用例](#agentpod-绑定运行的分析与设备清单验收) |
 
 ## #294 主线验收记录
 
@@ -52,4 +53,61 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 - 通过条件为省略生产参数即可握手，并通过指定工单观察与事件续读检查。
 - 拒绝条件为使用不存在的运行 ID 时无法启动，或将 `--world-card-v1-2` 传入 `mom-mcp stdio` 时出现未知参数错误。
 
-回传每项的通过、失败、阻塞或未执行状态，并附 MOM-MCP 与 AgentPod 版本、上游版本、时间、经脱敏的请求及结果、必要的截图或日志和复跑条件。凭据留在部署方密钥设施，样本使用获授权或脱敏记录。任一部署项缺少前置条件时标为阻塞，保留本地验收结果供对照。
+## AgentPod 绑定运行的分析与设备清单验收
+
+使用包含 #304 和 #305 的二进制，保留 [已绑定站点的模拟运行](#2-已绑定站点的模拟运行) 作为未启用扩展的对照。由受信部署方在 AgentPod 配置本机子进程，首项是可执行文件，其余逐项填入参数。`MOM_BOUND_RUN_ID` 须替换为实际运行编号，`SITE-A` 须替换为创建该运行时冻结的站点。分析用例准备有已批准交期、标准节拍及计划停机证据的样本，设备用例准备站点绑定的 `wa-cnc@2` 运行。另准备同站点另一运行、其他站点运行和无站点绑定运行，专用于越界对照。
+
+### 启动命令
+
+仅开放工单计划、标准节拍和设备计划日历（#263）。
+
+```sh
+/opt/mom-mcp/bin/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
+  --world-protocol --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
+  --production-settings-db /srv/mom-mcp/site-settings.sqlite3 --world-analysis-reads
+```
+
+仅开放设备清单（#269）。
+
+```sh
+/opt/mom-mcp/bin/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
+  --world-protocol --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
+  --production-settings-db /srv/mom-mcp/site-settings.sqlite3 --world-equipment-list
+```
+
+在同一绑定上同时开放两组查询。
+
+```sh
+/opt/mom-mcp/bin/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
+  --world-protocol --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
+  --production-settings-db /srv/mom-mcp/site-settings.sqlite3 \
+  --world-analysis-reads --world-equipment-list
+```
+
+### 通过条件
+
+在 AgentPod 用受限会话核对发现结果和实际回包。启用任一组时 `tools/list` 提供 `world.query`，`world.describe` 的 `capabilities.card_version` 为 `"1.2"`。仅启用分析时卡片提供前三项查询，仅启用设备清单时提供最后一项，同时启用时提供全部四项。三种配置均保留 `world.describe`、`world.observe` 和 `world.subscribe`。用 `world.query` 传 `operation` 和 `arguments`，将下表的示例值换成获授权样本。
+
+| `operation` | `arguments` 示例 | 回包 `data` 核对项 |
+| --- | --- | --- |
+| `mes.work_order.read_plan` | `{"work_order":"WO-1","at_minute":0}` | 仅 `work_order`、`planned_quantity`、`quantity_unit`、`priority`、`due_minute`。用变更前后两个有效分钟核对交期，`priority` 使用当前值。核对分钟 `0` 与缺交期 `null`。 |
+| `mes.production.read_cycle_standard` | `{"equipment_class":"vertical_mill","operation":"machining","route_version":"A"}` | 仅 `standard_cycle_seconds`、`cycle_quantity`、`quantity_unit`、`standard_source_ref`。与批准记录逐项对照。缺少匹配的标准时四个字段均为 `null`。 |
+| `mes.equipment.read_calendar` | `{"equipment_id":"VMC-01","local_date":"2026-03-08"}` | 仅 `equipment_id`、`timezone`、`shift_windows`、`planned_stop_windows`。用站点时区和样本日期核对班次与计划停机。班次窗口只含 `shift_id`、`work_center_id`、`start_minute`、`end_minute`，计划停机窗口只含起止分钟。已确认无停机用 `[]`，缺少停机证据用 `null`。 |
+| `mes.equipment.list` | `{}` | 仅 `run_id`、`equipment`。`run_id` 等于启动绑定值。`wa-cnc@2` 返回按编号排序的 26 项，每项仅有 `equipment_id`、`equipment_type`、`work_center_id`。以站点绑定的 `wa-cnc@1` 对照时仍可列出 26 项，机型为 `null`。 |
+
+由受信操作者对照查询前后的运行提交水位，确认没有推进或写入。公开发现和回包只呈现获批的业务资料。
+
+### 越界拒绝用例
+
+| 尝试 | 预期结果 |
+| --- | --- |
+| 不传两个扩展开关，直接调用 `world.query` | 工具清单无 `world.query`，直接调用返回未知工具。基础观察和事件续读仍可用。 |
+| 仅启用一组，直接调用另一组的操作 | 卡片不登记未启用的操作。通过 `world.query` 直调返回 `INVALID_ARGUMENT`。两个方向都要测。 |
+| 在四项查询的 `arguments` 中夹带 `run_id` 或 `site`，尝试换成同站点另一运行或其他站点 | 返回 `INVALID_ARGUMENT`，回包无目标运行资料。即使夹带当前绑定值，同样拒绝未知参数。 |
+| 查询授权运行内不可见的工单号或设备号 | 工单计划或设备计划日历返回 `NOT_VISIBLE`。用当前提交水位之后的 `at_minute` 查询工单计划，返回 `INVALID_ARGUMENT`。 |
+| 启动参数中的站点与运行不符、运行不存在、缺生产绑定参数，或启用扩展时选用无站点绑定运行 | 进程退出，AgentPod 无法完成握手。保留受信启动日志供区分原因。 |
+| 在 AgentPod 用受限员工身份访问未授权的另一站点连接 | 按部署的员工授权规则应不可发现或被拒绝，且无目标数据回包。若目标环境缺少双身份或第二站点，将此项记为阻塞。 |
+
+## 回传记录
+
+回传每项的通过、失败、阻塞或未执行状态，并附 MOM-MCP 与 AgentPod 版本、上游版本、时间、经脱敏的请求及结果、必要的截图或日志和复跑条件。D8 同时记录启用的开关、运行所属站点、场景版本以及允许与拒绝的实际回包。凭据留在部署方密钥设施，样本使用获授权或脱敏记录。任一部署项缺少前置条件时标为阻塞，保留本地验收结果供对照。

@@ -54,6 +54,8 @@
 
 回包的 `data` 包含绑定运行编号 `run_id` 与按编号排序的 `equipment`。每项只返回 `equipment_id`、`equipment_type`、`work_center_id`。机型取冻结配置。W-A 的新运行可用 `wa-cnc@2` 获取 26 个资源及机型；旧版本缺机型时返回 `null`。分析查询和设备清单分别启用，均使用同一绑定。 [设备清单验收](acceptance/P25.md#w-a-设备清单269)
 
+部署侧分别验证两个开关单独及同时启用、关闭时的工具发现、直接调用的字段白名单和越界拒绝。员工能否进入另一站点的连接由 AgentPod 的部署授权校验。 [部署联调命令与用例](acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
+
 ## 规范与一致性检查
 
 线上格式、错误码、版本协商和一致性检查项 C01–C09 以 AgentPod 仓库的 `docs/WORLD_PROTOCOL.md` 为准。
