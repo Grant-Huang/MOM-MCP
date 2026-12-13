@@ -7,6 +7,8 @@ class ReadError extends Error {}
 const guard = (ok, message) => { if (!ok) throw new ReadError(message); };
 const id = value => Number.isSafeInteger(value) && value > 0;
 const key = value => typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value);
+const publicSourceText = value => typeof value === "string" && value !== "" &&
+  value === value.trim() && [...value].length <= 128 && !/[\p{Cc}\p{Cs}]/u.test(value);
 const displayOrderNumber = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(value);
 const offset = value => value.endsWith("Z") ? "+00:00" : value.slice(-6);
 function time(value) {
@@ -72,6 +74,12 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
   }
 
   const snapshot = { source: binding.source, site: binding.site, material: {}, lots: {}, equipment: {} };
+  // Provenance comes from the authorized source binding, never from URLs or credentials.
+  for (const [key, field] of [["sourceInstance", "source_instance"], ["sourceVersion", "source_version"]]) {
+    if (binding[key] === undefined) continue;
+    guard(publicSourceText(binding[key]), "Invalid public source instance or version");
+    snapshot[field] = binding[key];
+  }
   const ref = binding.reference;
   if (binding.operation !== undefined) {
     await readNative(binding, headers, read, snapshot, ref, projectKey);
@@ -100,13 +108,17 @@ export async function readAnalysisBundle(bindings, credentials, request = fetch)
   "Expected between one and 32 scoped bindings");
   const first = bindings[0];
   // Different origins or organizations require distinct launcher credentials and snapshots.
-  guard(bindings.every(binding => ["source", "site", "origin"].every(key => first[key] === binding[key])
+  guard(bindings.every(binding => ["source", "site", "origin", "sourceInstance", "sourceVersion"]
+    .every(key => first[key] === binding[key])
     && (first.source !== "odoo" || first.database === binding.database && first.companyId === binding.companyId)
     && (first.source !== "carbon" || first.companyId === binding.companyId)),
-  "Source bindings must share one origin, organization and site");
+  "Source bindings must share one origin, organization and site with consistent source metadata");
   const merged = { source: first.source, site: first.site };
   for (const binding of bindings) {
-    const { source, site, observed_at, ...sections } = await readAnalysisSnapshot(binding, credentials, request);
+    const { source, site, source_instance, source_version, observed_at, ...sections } =
+      await readAnalysisSnapshot(binding, credentials, request);
+    if (source_instance !== undefined) merged.source_instance = source_instance;
+    if (source_version !== undefined) merged.source_version = source_version;
     merged.observed_at = observed_at;
     for (const [section, records] of Object.entries(sections)) {
       const target = merged[section] ??= {};

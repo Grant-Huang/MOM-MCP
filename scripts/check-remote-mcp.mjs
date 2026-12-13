@@ -99,8 +99,13 @@ try {
     assert.equal(card.card_revision, (await structured("world.describe", {})).capabilities.card_revision);
     assert.equal(card.access_mode, "read_only");
     assert.equal(card.source.system, "openmes");
+    assert.equal(card.source.label, "OpenMES");
+    assert.equal(card.source.version, "unknown");
+    assert.equal(card.source.instance, undefined);
     assert.deepEqual([card.actions, card.object_types, card.event_kinds], [[], [], []]);
     const [lookup, delay] = card.operations;
+    assert.ok(lookup.fields.some(field => field.name === "work_order" && field.meaning.includes("供用户核对")));
+    assert.ok(delay.fields.some(field => field.name === "evidence.due.production.work_order"));
     assert.deepEqual(card.operations.map(op => op.id), ["mes.work_order.find", "mes.work_order.read_delay"]);
     assert.ok(card.operations.every(op => op.kind === "query" && op.maturity === "prototype" &&
       op.freshness.mode === "snapshot" && op.scope.limits.some(limit =>

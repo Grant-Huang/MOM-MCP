@@ -138,6 +138,9 @@ struct Args {
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     source: String,
+    // Public provenance supplied by the launcher for this authorized snapshot.
+    source_instance: Option<String>,
+    source_version: Option<String>,
     site: String,
     observed_at: chrono::DateTime<chrono::FixedOffset>,
     material: BTreeMap<String, Material>,
@@ -262,6 +265,16 @@ impl Analysis {
         anyhow::ensure!(
             !data.site.trim().is_empty() && !data.source.trim().is_empty(),
             "Missing site or source"
+        );
+        anyhow::ensure!(
+            [&data.source_instance, &data.source_version]
+                .into_iter()
+                .flatten()
+                .all(|value| !value.is_empty()
+                    && value.trim() == value
+                    && value.chars().count() <= 128
+                    && !value.chars().any(char::is_control)),
+            "Invalid public source instance or version"
         );
         anyhow::ensure!(
             data.equipment

@@ -38,6 +38,10 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 在现有远程 `/MCP` 或独立快照的标准输入输出连接上开启候选后，`world.describe` 在 `capabilities` 中返回版本 1.2 的只读卡片。每项操作声明业务来源、字段、绑定范围、快照方式和原型成熟度。卡片修订号随卡片内容变化，快照时点由查询回包提供。普通入口保留原有回包，两种入口共用同一份授权快照与参数校验。
 
+卡片用 `source.system` 标识来源系统，`source.label` 显示 OpenMES、Odoo 或 Carbon 等人读名称。受信启动方在来源绑定中可提供 `sourceInstance` 和 `sourceVersion`，读取器分别写入快照的 `source_instance` 和 `source_version`。实例别名应稳定且可公开，来源版本应随实际采集的上游版本一同核实。旧快照可继续使用，缺实例时省略，缺版本时显示 `unknown`。授权站点仍由操作范围声明。合并多条绑定时，这两项信息必须一致。
+
+界面使用查找结果的 `work_order` 或迟交证据中的 `evidence.due.production.work_order` 显示工单号。`reference` 通过 `from` 在查询之间传递。跨系统编号的有效范围和对账规则会签前，卡片的 `identifiers` 保持为空。
+
 调用 `world.query` 的两步参数示例：
 
 ```json
@@ -56,7 +60,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 ### 联调顺序
 
-1. AgentPod 已能跳过未知操作类型，仍需接受 `cardVersion: "1.2"` 并接入 `kind: "query"`，同时回归 v1.1 世界。
+1. AgentPod 已实现 `cardVersion: "1.2"` 的命名查询和未知操作隔离。用实际部署连接复跑 v1.1 与 v1.2，核对两种卡片的显示和来源变化提示。
 2. 双方会签确认同号歧义映射、结果大小上限与仅查询世界的通用入口行为。
 3. 卡片用 `from` 声明引用依赖。AgentPod 按会话、世界和授权上下文跟踪引用，切换或撤权后清除记录。MOM-MCP 以当前授权快照再次核验引用，并保持普通只读客户端的调用约定。
 4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。以实际 AgentPod 客户端复跑 C15–C19 后，再扩到库存、质量和设备等查询。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)

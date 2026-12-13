@@ -30,7 +30,10 @@ mom.example.com {
 
 ## 验收
 
+生成授权快照时，可在受信来源绑定中提供可公开的实例别名 `sourceInstance` 和已核实的上游版本 `sourceVersion`。实例别名用于区分同一系统的多个部署，应使用稳定的名称。绑定缺失时继续兼容旧快照。 [字段约定](../WORLD_PROTOCOL.md#v12-命名查询改造方案)
+
 ```sh
+node --test docs/references/mcp/analysis-live-snapshot.test.mjs docs/references/mcp/analysis-native.test.mjs
 cargo build --locked --example analysis_snapshot
 node scripts/check-remote-mcp.mjs
 node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2

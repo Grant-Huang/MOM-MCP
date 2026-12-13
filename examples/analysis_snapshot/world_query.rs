@@ -129,12 +129,26 @@ fn describe(analysis: &Analysis) -> Value {
         .iter()
         .map(|op| operation_card(analysis, op))
         .collect();
+    let label = match data.source.as_str() {
+        "openmes" => "OpenMES",
+        "odoo" => "Odoo",
+        "carbon" => "Carbon",
+        other => other,
+    };
+    let mut source = json!({
+        "system": data.source, "label": label,
+        "version": data.source_version.as_deref().unwrap_or("unknown"),
+        "mapping_version": "analysis-snapshot-v1"
+    });
+    // Sites describe authorization scope. Only the launcher knows which instance was read.
+    if let Some(instance) = &data.source_instance {
+        source["instance"] = json!(instance);
+    }
     let mut capabilities = json!({
         "access_mode":"read_only","object_types":[],"event_kinds":[],"actions":[],
         "snapshot_consistency":"per_source",
         "card_version":"1.2","domain":{"id":"mes","label":"制造执行"},
-        "source":{"system":data.source,"label":data.source,"version":"unknown",
-            "mapping_version":"analysis-snapshot-v1"},
+        "source":source,
         "identifiers":[],"operations":operations
     });
     // The snapshot's business records and observation time are outside the card revision.
@@ -153,14 +167,14 @@ fn operation_card(analysis: &Analysis, operation: &Operation) -> Value {
         "description":if operation.id == FIND.id { "完整工单号" } else { "查找工单返回的引用" }
     });
     let mut fields = vec![
-        json!({"name":"reference","type":"string","meaning":"当前授权快照中的工单引用"}),
+        json!({"name":"reference","type":"string","meaning":"授权快照中的不透明引用，仅用于在当前连接传递，界面请显示工单号"}),
         json!({"name":"site","type":"string","meaning":"快照绑定站点"}),
         json!({"name":"source","type":"string","meaning":"快照的业务来源"}),
         json!({"name":"observed_at","type":"timestamp","meaning":"快照观测时间"}),
     ];
     if operation.id == FIND.id {
         fields.extend([
-            json!({"name":"work_order","type":"string","meaning":"来源显示的工单号"}),
+            json!({"name":"work_order","type":"string","meaning":"来源显示的工单号，供用户核对。跨来源同号须另行核对"}),
             json!({"name":"line","type":"string","meaning":"工单产线别名"}),
         ]);
     } else {
@@ -169,6 +183,8 @@ fn operation_card(analysis: &Analysis, operation: &Operation) -> Value {
             json!({"name":"evidence","type":"object",
                 "meaning":"迟交与停工证据。stops 为停工记录清单，null 表示停工数据不可用，空清单表示来源未记录停工"}),
             json!({"name":"evidence.line","type":"string","meaning":"工单产线别名"}),
+            json!({"name":"evidence.due.production.work_order","type":"string",
+                "meaning":"迟交证据对应的来源工单号，供用户核对"}),
             json!({"name":"evidence.due.production.deadline","type":"timestamp","nullable":true,
                 "meaning":"生产交期","null_means":"没有可用交期"}),
             json!({"name":"evidence.due.production.completed_at","type":"timestamp","nullable":true,
@@ -212,6 +228,41 @@ mod tests {
     fn run(analysis: &Analysis, operation: &Operation, arguments: Value) -> Value {
         let input = json!({"operation":operation.id,"arguments":arguments});
         query(analysis, input.as_object().unwrap())
+    }
+
+    #[test]
+    fn world_card_revision_tracks_verified_source_metadata_without_changing_query_data() {
+        let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
+        let legacy = scoped(&data);
+        let old_card = describe(&legacy)["capabilities"].clone();
+        assert_eq!(old_card["source"]["label"], "OpenMES");
+        assert_eq!(old_card["source"]["version"], "unknown");
+        assert!(old_card["source"].get("instance").is_none());
+
+        data["source_instance"] = json!("WA 工厂 / MES 主实例");
+        data["source_version"] = json!("fixture-rev-1");
+        let configured = scoped(&data);
+        let card = describe(&configured)["capabilities"].clone();
+        assert_eq!(card["source"]["instance"], "WA 工厂 / MES 主实例");
+        assert_eq!(card["source"]["version"], "fixture-rev-1");
+        assert_eq!(card["identifiers"], json!([]));
+        assert_ne!(card["card_revision"], old_card["card_revision"]);
+        for (field, changed) in [
+            ("source_instance", "WA 备用"),
+            ("source_version", "fixture-rev-2"),
+        ] {
+            let mut newer = data.clone();
+            newer[field] = json!(changed);
+            assert_ne!(
+                describe(&scoped(&newer))["capabilities"]["card_revision"],
+                card["card_revision"]
+            );
+        }
+        let args = json!({"order_number":"WO-123"});
+        assert_eq!(
+            run(&legacy, &FIND, args.clone()),
+            run(&configured, &FIND, args)
+        );
     }
 
     #[test]
