@@ -15,7 +15,7 @@ const worker = resolve("scripts/run_workbench_preheat.py");
 
 async function start(workerPath = worker) {
   const child = spawn(binary, ["web", "--db", join(root, "acceptance.sqlite"), "--port", "0",
-    "--preheat-dir", join(root, "jobs"), "--preheat-worker", workerPath], {stdio: ["ignore", "pipe", "inherit"]});
+    "--settings-site", "SITE-A", "--preheat-dir", join(root, "jobs"), "--preheat-worker", workerPath], {stdio: ["ignore", "pipe", "inherit"]});
   const exit = once(child, "exit");
   const lines = createInterface({input: child.stdout});
   const [line] = await Promise.race([
@@ -52,12 +52,31 @@ try {
 
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage({viewport:{width:1240,height:850}});
+  const capture = name => page.screenshot({path:"test-results/workbench-ui/" + name + ".png", animations:"disabled"});
   const pageErrors = [];
   page.on("pageerror", error=>pageErrors.push(error.message));
   await page.goto(server.base);
   await page.getByRole("heading", {name:"车间运营概览"}).waitFor();
   await page.getByText("暂无已验收快照", {exact:false}).waitFor();
-  await page.getByRole("link",{name:"去后台预热"}).click();
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(()=>document.activeElement.textContent.trim()),"跳到主要内容");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"main");
+  await page.getByRole("button",{name:"折叠侧栏"}).click();
+  await page.reload();
+  assert.equal(await page.getByRole("button",{name:"展开侧栏"}).getAttribute("aria-expanded"),"false");
+  await page.getByRole("button",{name:"展开侧栏"}).click();
+  await page.getByRole("link",{name:"管理后台"}).click();
+  await page.getByRole("link",{name:"站点设置",exact:true}).click();
+  await page.getByRole("heading",{name:"站点设置验收"}).waitFor();
+  assert.equal(await page.locator('[data-nav="settings"]').getAttribute("aria-current"),"page");
+  await page.getByRole("button",{name:"读取工作中心与班次"}).click();
+  await page.getByText("操作完成",{exact:true}).waitFor();
+  const settings = JSON.parse(await page.locator("#result").textContent());
+  assert.equal(settings.site_id,"SITE-A");
+  await capture("01-site-settings");
+  await page.getByRole("link",{name:"DES 设置与预热",exact:true}).click();
+  await page.getByRole("heading",{name:"DES 设置与预热"}).waitFor();
   for (const target of ["Odoo","OpenMES","Carbon"]) {
     assert.ok(await page.getByRole("radio",{name:new RegExp(target)}).isDisabled());
   }
@@ -75,6 +94,7 @@ try {
   await page.reload();
   await page.getByText("对账通过，快照已可用").waitFor({timeout:180_000});
   await page.getByText("期初、收货、领用与期末库存").waitFor();
+  await capture("02-preheat-accepted");
   const evidence = await (await api("snapshots/" + id)).json();
   assert.equal(evidence.minutes, 1440);
   assert.ok(evidence.details.equipment.length > 0);
@@ -83,12 +103,17 @@ try {
     evidence.totals.stockConsumed, evidence.totals.stockClosing);
   assert.equal(evidence.checks.length, 4);
   assert.ok((await readFile(join(root, "jobs", id, "run", "runs.sqlite"))).length > 0);
+  await page.getByRole("link",{name:"运行历史"}).click();
+  await page.locator(".pill.success").filter({hasText:"对账通过，快照已可用"}).waitFor();
+  await page.getByRole("link",{name:"查看状态"}).click();
   await page.getByRole("link",{name:"在首页查看此快照"}).click();
   await page.getByLabel("运行快照").selectOption(id);
+  await capture("03-operations");
   await page.getByRole("link",{name:/设备停机.*分钟/}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
-  await page.getByRole("button",{name:"MCP 接入"}).click();
+  await capture("04-equipment-evidence");
+  await page.getByRole("link",{name:"MCP 接入"}).click();
   await page.getByRole("link",{name:"返回上一页"}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByRole("link",{name:"返回所选快照"}).click();
@@ -96,6 +121,23 @@ try {
   assert.equal(await page.getByLabel("运行快照").inputValue(),id);
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  assert.equal(await page.locator(".shell").evaluate(node=>node.classList.contains("collapsed")),true);
+  await page.getByRole("link",{name:"关于 MOM-MCP"}).click();
+  await page.getByRole("heading",{name:/模拟离散制造现场/}).waitFor();
+  assert.equal(await page.locator('[data-nav="about"]').getAttribute("aria-current"),"page");
+  await page.getByRole("link",{name:"打开接入验收台"}).click();
+  await page.getByRole("heading",{name:"接入验收台"}).waitFor();
+  await page.getByRole("button",{name:"加载 MCP 工具"}).click();
+  await page.getByText("已发现 2 个工具").waitFor();
+  await page.getByRole("link",{name:"场景验收",exact:true}).click();
+  await page.getByRole("heading",{name:"场景验收台"}).waitFor();
+  await capture("05-mobile-acceptance");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  const fonts = await page.evaluate(async () => {
+    const families = ['DM Sans', 'Plus Jakarta Sans', 'JetBrains Mono'];
+    return Promise.all(families.map(async family => (await document.fonts.load(`600 14px "${family}"`, "MOM-MCP 123")).length));
+  });
+  assert.deepEqual(fonts,[1,1,1],"bundled Web fonts must load");
   assert.deepEqual(pageErrors, []);
 
   const short = {...initial.plan,id:"c".repeat(32),minutes:1};
@@ -139,6 +181,14 @@ try {
   assert.equal((await post(rejected)).status, 200);
   await waitPhase(rejected.id, ["failed"]);
   assert.equal((await api("snapshots/" + rejected.id)).status, 404);
+  await page.goto(server.base + "/#des?job=" + rejected.id);
+  await page.locator(".note.error").filter({hasText:"任务失败，快照不可用"}).waitFor();
+  await page.route("**/api/preheat/jobs", route => route.abort());
+  await page.getByRole("link",{name:"验证中心",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"暂时无法读取运行数据"}).waitFor();
+  await page.unroute("**/api/preheat/jobs");
+  await page.getByRole("button",{name:"重试"}).click();
+  await page.locator(".pill.error").filter({hasText:"任务失败，快照不可用"}).waitFor();
   console.log(`PASS: real 1-day preheat, restart-safe accepted snapshot, ${evidence.details.equipment.length} stops, ${evidence.totals.good} good pieces, browser drilldown and refusal checks`);
 } finally {
   if (browser) await browser.close();

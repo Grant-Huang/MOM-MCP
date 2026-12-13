@@ -38,7 +38,14 @@ try {
       assert.match(response.headers.get("content-type") ?? "", html ? /^text\/html\b/ : /^text\/plain\b/);
       const source = await readFile(new URL(html ? "../index.html" : ".." + target.pathname, import.meta.url), "utf8");
       const body = await response.text();
-      assert.equal(body, source, "HTTP body differs from the linked repository file");
+      if (html) {
+        // The response wraps the repository's introduction in the shared Web shell.
+        const main = text => text.match(/<main\b[\s\S]*?<\/main>/)?.[0];
+        assert.ok(main(source), "The repository introduction must contain a main region");
+        assert.equal(main(body), main(source), "Introduction content differs from the repository file");
+      } else {
+        assert.equal(body, source, "HTTP body differs from the linked repository file");
+      }
 
       if (!html && !target.pathname.endsWith(".md")) continue;
       const prose = html ? body : body.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm, "");

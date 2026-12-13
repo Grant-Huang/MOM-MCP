@@ -16,9 +16,10 @@ python3 scripts/start_mom_mcp.py \
   --mcp-host mom.example.com
 ```
 
-- 工作台默认在 `http://127.0.0.1:4173/`，左栏「关于」打开 `/about`。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
+- 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「工作台」和「管理后台」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。将示例域名替换为实际域名，然后在 AgentPod 填写 `https://<部署域名>/mcp` 和集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
+- 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
 ## 外部系统接入
 

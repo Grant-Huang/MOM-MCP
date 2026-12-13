@@ -4,41 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MOM-MCP · 场景验收台</title>
-<style>
-:root { color-scheme: dark; font: 16px/1.6 system-ui, sans-serif; background: #101815; color: #edf3ef; }
-* { box-sizing: border-box; }
-main { width: min(56rem, calc(100% - 2rem)); margin: 2rem auto; }
-a { color: #bdf479; }
-h1, h2 { line-height: 1.2; }
-section { border: 1px solid #354741; padding: 1rem; margin: 1rem 0; background: #151f1b; }
-label { display: block; margin: .75rem 0; }
-input, select, textarea, button { font: inherit; padding: .4rem; max-width: 100%; }
-button { cursor: pointer; }
-#run-settings dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
-#run-settings dd { margin: 0; overflow-wrap: anywhere; }
-textarea { display: block; width: 100%; min-height: 6rem; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-:focus-visible { outline: 2px solid #bdf479; outline-offset: 2px; }
-</style>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
 <script src="/scenarios.js" defer></script>
 </head>
-<body><main>
-<a href="/">项目介绍</a> · <a href="/acceptance">P0 接入探针</a>
-<h1>场景验收台</h1>
-<p>P1 · 模拟场景。可查看服务端时间与已发生的事件。</p>
-<section>
+<body>
+<!-- ui-shell -->
+<main id="main" class="content page-stack" tabindex="-1">
+<div class="head"><div><h1>场景验收台</h1>
+<p class="muted">P1 · 模拟场景。可查看服务端时间与已发生的事件。</p></div></div>
+<section class="card stack">
 <h2>运行实例</h2>
-<button id="load">加载场景</button>
+<button class="secondary" id="load">加载场景</button>
 <label for="scenario">已发布场景</label><select id="scenario" disabled></select>
 <label id="seed-control" hidden>随机种子 <input id="seed" type="number" min="0" max="9007199254740991" step="1" value="1"></label>
-<button id="open" disabled>打开场景</button>
+<button class="secondary" id="open" disabled>打开场景</button>
 <form id="resume-run">
 <label for="resume-run-id">运行编号</label><input id="resume-run-id" required maxlength="256" spellcheck="false" autocapitalize="off">
-<button id="resume">接续运行</button>
+<button class="secondary" id="resume">接续运行</button>
 </form>
 <label for="run">当前运行</label><select id="run" disabled></select>
-<button id="read-run" disabled>查看运行</button>
-<button id="close" disabled>关闭运行</button>
+<button class="secondary" id="read-run" disabled>查看运行</button>
+<button class="secondary" id="close" disabled>关闭运行</button>
 <p id="run-business-cursor" role="region" aria-label="业务游标" hidden>最近查看的业务游标 <strong id="business-cursor"></strong></p>
 <div id="run-settings" role="region" aria-label="运行设置" hidden>
 <dl>
@@ -48,27 +35,27 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </div>
 <form id="event-read">
 <label for="event-after">已读事件游标</label><input id="event-after" type="number" min="0" max="10000" step="1" value="0" required disabled aria-describedby="event-after-help">
-<button id="events" disabled>读取事件</button>
+<button class="secondary" id="events" disabled>读取事件</button>
 <small id="event-after-help">读取后自动更新游标。填 0 可从头读。</small>
 </form>
 <div id="control" hidden>
-<button id="advance" disabled>推进一个事件</button>
-<button id="repair" disabled>安排维修</button>
+<button class="secondary" id="advance" disabled>推进一个事件</button>
+<button class="secondary" id="repair" disabled>安排维修</button>
 </div>
 </section>
-<section>
+<section class="card stack">
 <h2>查找业务工具</h2>
 <form id="search">
 <label>搜索词 <input id="query" placeholder="质量冻结或 quality hold"></label>
 <label>业务域 <select id="domain"><option value="">全部</option><option value="quality">质量</option><option value="inventory">库存</option><option value="production">生产</option></select></label>
 <label>操作类型 <select id="effect"><option value="">全部</option><option value="read">只读</option><option value="write">写入</option></select></label>
-<button id="find" disabled>搜索工具</button>
+<button class="secondary" id="find" disabled>搜索工具</button>
 </form>
 <label for="tool">匹配工具</label><select id="tool" disabled></select>
-<button id="describe" disabled>查看工具契约</button>
-<pre id="contract" aria-label="工具契约"></pre>
+<button class="secondary" id="describe" disabled>查看工具契约</button>
+<details id="contract-details" hidden><summary>展开工具契约</summary><pre id="contract" aria-label="工具契约"></pre></details>
 </section>
-<section>
+<section class="card stack">
 <h2>调用与复查</h2>
 <details><summary>CNC 泵体生产示例</summary><p>打开「汽车零部件 CNC · 泵体生产」。搜索全部工具，按下达、派工、领料、开工、报工推进机加工，再派工、开工和报工装配，最后派工、终检并关单。使用 WO-1、LOT-1，写操作提供不同的幂等键。关单后可按批次或序列号追溯。</p></details>
 <p>部分报工可在 report_operation 参数中填写 quantity。工序达标后才推进。查询实绩后可用 reverse_report 冲销尚无下游依赖的最新报工。</p>
@@ -77,9 +64,14 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <details><summary>钣金余料和线束复测示例</summary><p>钣金使用 REM-OK 套料，设备停机时可选 LASER-B。完工后按 LOT-AL-2 核对面积与余料。线束将 TERM-ALT 压接到 WIRE-01，推进并读取抽检事件，隔离后使用 TERM-STD 返工，复测合格才能放行。</p></details>
 <form id="call">
 <label>JSON 参数<textarea id="arguments">{}</textarea></label>
-<button id="invoke" disabled>调用工具</button>
+<button class="primary" id="invoke" disabled>调用工具</button>
 </form>
-<pre id="response" role="status">等待操作</pre>
+<div class="result">
+<p class="note neutral" id="feedback" role="status" aria-live="polite">等待操作</p>
+<details id="response-details" open hidden><summary>原始响应</summary><pre id="response" role="status" aria-live="off"></pre></details>
+</div>
 </section>
-</main></body>
+</main>
+<!-- /ui-shell -->
+</body>
 </html>

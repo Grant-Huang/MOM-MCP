@@ -7,6 +7,7 @@ let latestRequest = 0;
 async function invoke(name, arguments_) {
   const request = ++latestRequest;
   structure.hidden = true;
+  momUI.result(result, "正在读取操作结果", "info");
   try {
     const response = await fetch("/api/settings", {
       method: "POST",
@@ -15,7 +16,7 @@ async function invoke(name, arguments_) {
     });
     const value = await response.json();
     if (request !== latestRequest) return;
-    result.textContent = JSON.stringify(value, null, 2);
+    momUI.result(result, value.ok ? "操作完成" : "操作未成功", value.ok ? "success" : "error", value);
     if (name === "get_mes_settings" && value.ok) {
       showStructure(value.site_structure, "组织与工厂结构", value);
     }
@@ -52,7 +53,8 @@ function on(id, handler) {
     try {
       await handler();
     } catch (error) {
-      result.textContent = error instanceof SyntaxError ? "草稿参数必须是有效的 JSON" : "设置请求失败";
+      const message = error instanceof SyntaxError ? "草稿参数必须是有效的 JSON" : "设置请求失败";
+      momUI.result(result, message, "error");
     }
   };
 }

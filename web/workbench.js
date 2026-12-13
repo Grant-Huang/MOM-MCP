@@ -17,7 +17,13 @@ const phases = {
   interrupted: "上次任务中断，快照不可用。可重新提交。",
 };
 const terminal = phase => ["accepted", "failed", "interrupted"].includes(phase);
-const state = {jobs: [], evidence: null, job: null, pending: false, request: null,
+const phaseTones = {accepted: "success", interrupted: "warning", failed: "error"};
+
+function phaseBadge(phase) {
+  return `<span class="pill ${phaseTones[phase] || "info"}">${phases[phase] || "等待状态"}</span>`;
+}
+
+const state = {loading: true, jobs: [], evidence: null, job: null, pending: false, request: null,
   lastWork: "#home", lastAdmin: "#des", returnFromMcp: "#home",
   draft: {days: "7", hours: "0", minutes: "0", seed: "43"}};
 const titles = {home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", mcp: "MCP 接入"};
@@ -52,7 +58,7 @@ function table(headers, rows) {
 
 function scope(data) {
   return `<div class="context"><strong>${escape(data.site)} · ${escape(data.source)}</strong>
-  <small>${escape(data.from)} 至 ${escape(data.until)}</small><span class="pill">已验收快照</span></div>`;
+  <small>${escape(data.from)} 至 ${escape(data.until)}</small><span class="pill success">已验收快照</span></div>`;
 }
 
 function evidenceLink(id, topic) {
@@ -63,11 +69,12 @@ function home(page) {
   const data = state.evidence;
   const choices = state.jobs.filter(job => job.phase === "accepted");
   const selector = `<div class="context"><label for="choose-snapshot"><strong>运行快照</strong></label>
-    <select id="choose-snapshot"><option value="">请选择已验收快照</option>${choices.map(({plan})=>
+    <select id="choose-snapshot" ${state.loading ? "disabled" : ""}><option value="">请选择已验收快照</option>${choices.map(({plan})=>
       `<option value="${escape(plan.id)}" ${page.snapshot === plan.id ? "selected" : ""}>
       W-A · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
   const title = heading("车间运营概览", "查看已验收的本地模拟运行及异常证据。", link("去后台预热", "#des"));
-  if (!data) return title + selector + `<section class="card"><p>${choices.length ?
+  if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
+  if (!data) return title + selector + `<section class="empty"><p>${choices.length ?
     "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
   const t = data.totals;
   const metrics = [
@@ -90,7 +97,8 @@ function home(page) {
 function evidence(page) {
   const data = state.evidence;
   const title = heading("异常明细", topics[page.topic], link("返回所选快照", `#home?snapshot=${encodeURIComponent(page.snapshot || "")}`));
-  if (!data) return title + '<p class="card">没有可读的已验收快照。</p>';
+  if (state.loading) return title + '<p class="note info" role="status">正在读取异常证据</p>';
+  if (!data) return title + '<p class="empty">没有可读的已验收快照。</p>';
   const rows = data.details[page.topic];
   const columns = {
     stock: ["工单", "期末观察分钟", "阻塞"],
@@ -112,33 +120,35 @@ function evidence(page) {
   };
   return title + scope(data) + `<div class="row-actions">${Object.entries(topics).map(([key, label]) =>
     link(label, evidenceLink(page.snapshot, key), key === page.topic ? "primary" : "secondary")).join("")}</div>
-    <section class="card stack workbench-evidence" style="margin-top:14px"><h2>${topics[page.topic]}记录 · ${rows.length} 条</h2>
+    <section class="card stack workbench-evidence"><h2>${topics[page.topic]}记录 · ${rows.length} 条</h2>
       <p class="muted">${note[page.topic]}</p>${rows.length ? table(columns[page.topic], rows.map(row =>
-        format[page.topic](row).map(escape))) : '<p>这个快照内没有相关记录。</p>'}</section>`;
+        format[page.topic](row).map(escape))) : '<p class="empty">这个快照内没有相关记录。</p>'}</section>`;
 }
 
 function des() {
   const input = (name, label, max) => `<label class="field">${label}<input name="${name}" type="number" min="0" max="${max}" step="1" required value="${escape(state.draft[name])}"></label>`;
   return heading("DES 设置与预热","W-A 数控车间 · 使用固定版基础场景、班次及异常规则。",link("运行历史","#verify")) +
     `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
-      <h2>运行参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",7)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
+      <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",7)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
-      <p class="muted">运行范围为 1 分钟至 7 天。从基础状态启动，每个任务使用独立的 Mock MES 数据库。</p>
-      <div class="actions"><button class="primary" type="submit" id="submit-run">提交预热</button><span id="form-status" role="status"></span></div></form>
-      <section class="card stack" id="job-progress" aria-label="运行状态"></section></div>
+      <p class="muted">运行范围为 1 分钟至 7 天。从基础状态启动。下方运行状态来自已提交的任务。</p>
+      <div class="actions"><button class="primary" type="submit" id="submit-run" ${state.loading ? "disabled" : ""}>提交预热</button><span class="note form-feedback" id="form-status" role="status"></span></div></form>
+      <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>
       <section class="card stack"><h2>本次写入目标</h2><div class="choices" role="group" aria-label="目标 MES">
-      <label class="choice"><input type="radio" name="target" checked><strong>Mock MES</strong><span class="pill">本地预热</span></label>
+      <label class="choice"><input type="radio" name="target" checked><strong>Mock MES</strong><span class="pill info">本地预热</span></label>
       ${["Odoo","OpenMES","Carbon"].map(name =>
         `<label class="choice unavailable"><input type="radio" name="target" disabled><strong>${name}</strong><span class="pill neutral">写入待接入</span></label>`).join("")}</div></section></div>`;
 }
 
 function jobPanel(job, data) {
-  if (!job) return "<h2>运行状态</h2><p>等待提交任务。</p>";
+  if (!job) return '<h2>运行状态</h2>' + (state.loading
+    ? '<p class="note info" role="status">正在读取运行状态</p>'
+    : '<p class="empty">等待提交任务。</p>');
   const {plan, phase, minute} = job;
   const current = ["preparing","advancing","reconciling"].indexOf(phase);
-  return `<div class="card-head"><h2>运行状态</h2><span class="pill ${["failed","interrupted"].includes(phase)?"warn":""}">${escape(plan.id.slice(0,8))}</span></div>
-    <div class="run-panel"><p id="current-phase" role="status">${phases[phase] || "正在读取运行状态"}</p>
-    <ol>${headings.map((title,i)=>`<li ${current===i?'aria-current="step"':phase==="accepted"||current>i?'class="done"':""}>${title}</li>`).join("")}</ol>
+  return `<div class="card-head"><h2>运行状态</h2><span class="pill neutral">${escape(plan.id.slice(0,8))}</span></div>
+    <div class="run-panel"><p id="current-phase" class="note ${phaseTones[phase] || "info"}" role="status">${phases[phase] || "正在读取运行状态"}</p>
+    <ol>${headings.map((title,i)=>`<li ${current===i?'aria-current="step"':phase==="accepted"||current>i?'class="success"':""}>${title}</li>`).join("")}</ol>
     <label for="elapsed">已提交 ${minute} / ${plan.minutes} 模拟分钟</label>
     <progress id="elapsed" value="${minute}" max="${plan.minutes}"></progress></div>
     ${phase === "accepted" ? `<ul>${(data?.checks || []).map(check=>`<li>${escape(check)}</li>`).join("")}</ul>
@@ -148,9 +158,9 @@ function jobPanel(job, data) {
 function verify() {
   const recent = [...state.jobs].sort((a,b)=>b.created.localeCompare(a.created));
   return heading("验证中心","查看系统保留的运行状态、已提交分钟和验收快照。",link("去预热","#des")) +
-    `<section class="card stack"><h2>运行历史</h2>${recent.length ? table(["运行","时长","状态","操作"],
-       recent.map(({plan,phase}) => [escape(plan.id.slice(0,8)), `${plan.minutes} 分钟`, phases[phase],
-         link("查看状态",`#des?job=${encodeURIComponent(plan.id)}`,"plain")])) : "<p>暂无运行记录。</p>"}</section>`;
+    `<section class="card stack"><h2>运行历史</h2>${state.loading ? '<p class="note info" role="status">正在读取运行历史</p>' : recent.length ? table(["运行","时长","状态","操作"],
+       recent.map(({plan,phase}) => [escape(plan.id.slice(0,8)), `${plan.minutes} 分钟`, phaseBadge(phase),
+         link("查看状态",`#des?job=${encodeURIComponent(plan.id)}`,"plain")])) : '<p class="empty">暂无运行记录。</p>'}</section>`;
 }
 
 function mcp() {
@@ -165,21 +175,13 @@ async function api(path, options) {
 }
 
 function render(page) {
-  const admin = ["des","verify"].includes(page.page);
-  const links = admin ? [
-    ["des","#des","◷","DES 设置与预热"], ["verify","#verify","✓","验证中心"],
-    ["settings","/settings","⚙","站点设置"],
-  ] : [
-    ["home","#home","▦","运营概览"],
-    ["evidence",state.evidence && page.snapshot ? evidenceLink(page.snapshot,page.topic) : "#home","≡","异常明细"],
-  ];
-  $("#crumb").textContent = `${admin ? "后台" : "工作台"} / ${titles[page.page]}`;
-  $("#nav").innerHTML = links.map(([key,href,icon,label])=>
-    `<a class="nav-btn" href="${escape(href)}" title="${label}" aria-label="${label}"
-    ${page.page === key ? 'aria-current="page"' : ""}><span class="glyph" aria-hidden="true">${icon}</span>
-    <span class="caption">${label}</span></a>`).join("");
-  document.querySelectorAll("[data-mode]").forEach(button =>
-    button.setAttribute("aria-pressed", String((button.dataset.mode === "admin") === admin)));
+  const view = page.page === "mcp" ? state.returnFromMcp.slice(1).split("?")[0] : page.page;
+  const mode = ["des", "verify"].includes(view) ? "admin" : "work";
+  const evidenceNav = $('[data-nav="evidence"]');
+  evidenceNav.hidden = !page.snapshot;
+  if (page.snapshot) evidenceNav.href = evidenceLink(page.snapshot, page.topic);
+  const section = mode === "admin" ? "后台" : "工作台";
+  momUI.navigation(page.page, mode, `${section} / ${titles[page.page]}`);
   $("#main").innerHTML = {home,evidence,des,verify,mcp}[page.page](page);
 }
 
@@ -191,9 +193,11 @@ async function navigate() {
   const page = route();
   if (["des","verify"].includes(page.page)) state.lastAdmin = location.hash || "#des";
   if (["home","evidence"].includes(page.page)) state.lastWork = location.hash || "#home";
+  state.loading = page.page !== "mcp";
   state.evidence = null;
   state.job = null;
   render(page);
+  if (page.page === "mcp") return;
   try {
     const jobs = await api("/jobs");
     if (version !== routeVersion) return;
@@ -206,6 +210,7 @@ async function navigate() {
         state.evidence = data;
       }
     }
+    state.loading = false;
     if (page.page === "des") {
       const id = page.job || jobs.find(job => !terminal(job.phase))?.plan.id;
       if (id) {
@@ -214,18 +219,24 @@ async function navigate() {
           history.replaceState(null,"",state.lastAdmin);
         }
         updateJob(id,version);
-      } else updateSubmit();
+      } else {
+        $("#job-progress").innerHTML = jobPanel(null);
+        updateSubmit();
+      }
       return;
     }
     render(page);
   } catch {
-    if (version === routeVersion) $("#main").insertAdjacentHTML("afterbegin",'<p class="note warn" role="alert">暂时无法读取运行数据，请重试。</p>');
+    if (version !== routeVersion) return;
+    state.loading = false;
+    render(page);
+    $("#main").insertAdjacentHTML("afterbegin", '<div class="status-group note error"><p role="alert">暂时无法读取运行数据。</p><button type="button" class="secondary" id="retry-data">重试</button></div>');
   }
 }
 
 function updateSubmit() {
   const button = $("#submit-run");
-  if (button) button.disabled = state.pending || Boolean(state.job && !terminal(state.job.phase));
+  if (button) button.disabled = state.loading || state.pending || Boolean(state.job && !terminal(state.job.phase));
 }
 
 async function updateJob(id, version) {
@@ -249,10 +260,10 @@ async function updateJob(id, version) {
       delete host.dataset.phase;
       if (["400","404"].includes(error.message)) {
         state.job = null;
-        host.innerHTML = '<p class="note warn">找不到此任务。可从验证中心查看已有任务。</p>';
+        host.innerHTML = '<p class="note warning" role="status">找不到此任务。可从验证中心查看已有任务。</p>';
         return;
       }
-      host.innerHTML = '<p class="note warn">暂时无法读取进度，将重试。</p>';
+      host.innerHTML = '<p class="note warning" role="status">暂时无法读取进度，将重试。</p>';
       poll = setTimeout(()=>updateJob(id,version),2000);
     }
   } finally {
@@ -261,16 +272,16 @@ async function updateJob(id, version) {
 }
 
 document.addEventListener("click", event=>{
-  const button = event.target.closest("button");
-  if (button?.dataset.mode) location.hash = button.dataset.mode === "admin" ? state.lastAdmin : state.lastWork;
-  if (button?.dataset.page === "mcp") {
-    if (route().page !== "mcp") state.returnFromMcp = location.hash || "#home";
+  const action = event.target.closest('a[data-view], [data-nav="mcp"], #retry-data');
+  if (!action || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (action.id === "retry-data") {
+    navigate();
+  } else if (action.dataset.view) {
+    location.hash = action.dataset.view === "admin" ? state.lastAdmin : state.lastWork;
+  } else if (route().page !== "mcp") {
+    state.returnFromMcp = location.hash || "#home";
     location.hash = "mcp";
-  }
-  if (button?.id === "collapse") {
-    const collapsed = $("#shell").classList.toggle("collapsed");
-    button.setAttribute("aria-expanded",String(!collapsed));
-    button.setAttribute("aria-label",collapsed?"展开侧栏":"折叠侧栏");
   }
 });
 document.addEventListener("change",event=>{
@@ -286,15 +297,16 @@ document.addEventListener("input",event=>{
 document.addEventListener("submit",async event=>{
   if (event.target.id !== "preheat-form") return;
   event.preventDefault();
-  if (state.pending || (state.job && !terminal(state.job.phase))) return;
+  if (state.loading || state.pending || (state.job && !terminal(state.job.phase))) return;
   const data = new FormData(event.target);
   const minutes = Number(data.get("days"))*1440+Number(data.get("hours"))*60+Number(data.get("minutes"));
   if (minutes < 1 || minutes > 10080) {
-    $("#form-status").textContent = "请输入 1 分钟至 7 天的总时长。";
+    momUI.feedback($("#form-status"), "请输入 1 分钟至 7 天的总时长。", "warning");
     return;
   }
   const version = routeVersion;
   state.pending = true;
+  momUI.feedback($("#form-status"), "正在提交预热", "info");
   updateSubmit();
   try {
     state.request ||= {id: crypto.randomUUID().replaceAll("-",""), target:"mock", minutes, seed:Number(data.get("seed"))};
@@ -303,8 +315,11 @@ document.addEventListener("submit",async event=>{
     state.request = null;
     if (version === routeVersion) location.hash = `des?job=${encodeURIComponent(id)}`;
   } catch (error) {
-    if (version === routeVersion) $("#form-status").textContent = error.message === "409" ?
-      "已有预热任务在运行，请到验证中心查看。" : "暂时无法确认提交，请重试。";
+    if (version === routeVersion) {
+      const busy = error.message === "409";
+      const message = busy ? "已有预热任务在运行，请到验证中心查看。" : "暂时无法确认提交，请重试。";
+      momUI.feedback($("#form-status"), message, busy ? "warning" : "error");
+    }
   } finally {
     state.pending = false;
     updateSubmit();

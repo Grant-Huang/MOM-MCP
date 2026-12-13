@@ -11,8 +11,9 @@ async function withProductionBrowser(start, options, verify) {
   const db = join(directory, "settings.sqlite3");
   const target = process.env.CARGO_TARGET_DIR || process.env.CARGO_BUILD_TARGET_DIR || "target";
   const binary = process.env.MOM_ACCEPTANCE_BINARY || resolve(target, "debug", "mom-mcp");
+  // These scenarios exercise the compatibility acceptance pages against production settings.
   const server = spawn(binary, [
-    "web", "--port", "0", "--db", join(directory, "runs.sqlite3"),
+    "web", "--acceptance-only", "--port", "0", "--db", join(directory, "runs.sqlite3"),
     "--settings-site", "SITE-A", "--settings-db", db, "--settings-drafts",
     "--settings-activation-actor", "acceptance", "--production-site", "SITE-A",
     "--production-settings-db", db, "--production-start", start, ...options,

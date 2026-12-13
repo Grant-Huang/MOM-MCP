@@ -13,7 +13,7 @@ use axum::{
     extract::{Path as RoutePath, Request, State},
     http::{HeaderValue, Method, StatusCode, header, uri::Authority},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::{Deserialize, Serialize};
@@ -79,11 +79,18 @@ impl Workbench {
         })))
     }
 
-    pub(super) fn router(self) -> Router {
+    pub(super) fn router(self, ui: super::Ui) -> Router {
         Router::new()
             .route(
                 "/",
-                get(|| async { Html(include_str!("../../web/workbench.html")) }),
+                get(move || async move {
+                    ui.page(
+                        include_str!("../../web/workbench.html"),
+                        "home",
+                        "工作台 / 运营概览",
+                        false,
+                    )
+                }),
             )
             .route(
                 "/workbench.js",
