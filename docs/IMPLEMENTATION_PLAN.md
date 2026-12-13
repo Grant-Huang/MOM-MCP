@@ -1,8 +1,8 @@
 # MOM-MCP 实施计划
 
-项目开发治理、风险分级与围栏试点见 [七层围栏遵从计划](governance/GUARDRAIL_ADOPTION_PLAN.md)。
+项目开发治理、风险分级与围栏试点见 [七层围栏遵从计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/governance/GUARDRAIL_ADOPTION_PLAN.md)。
 
-AgentDeck 制造运营桌面使用的模拟工厂、来源控制、快照与本体分工见 [第 7 线模拟制造交付计划](LINE7_IMPLEMENTATION_PLAN.md)。
+AgentDeck 制造运营桌面使用的模拟工厂、来源控制、快照与本体分工见 [第 7 线模拟制造交付计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LINE7_IMPLEMENTATION_PLAN.md)。
 
 基线交付三个行业，扩展后达到五个行业。每个行业要有可重复运行的正常生产链、至少一个会改变 Agent 决策的异常，以及可以调用工具验证的处置结果。实施顺序按依赖与验收门槛组织。特性 ID 见 [需求与特性清单](FEATURES.md)，契约见 [架构设计](DESIGN.md)。
 
@@ -103,5 +103,5 @@ P8A 及 P8B 查询、预检、单笔与批量下达、草稿写入、暂停恢�
 |---|---|---|
 | 1. 确认样本、冻结边界 | **样本已选定，候选契约已提交联审。** Carbon MCP、OpenMES HTTP 和 Odoo Community JSON-2 的候选入口已核实。首期最低验证范围为 Odoo、OpenMES 与 Carbon。Odoo 与 OpenMES 已通过本地真实 HTTP 读取和访问边界验证。Carbon 已完成固定源码与查询夹具检查，已备 [Carbon MCP 实例验收入口](EXTERNAL_ADAPTER_DESIGN.md#carbon-mcp-实例验收入口)，4 项离线探针用例通过；仍需获授权实例执行并复核公司边界。[World Adapter](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/bb7c474c9b7e19144e5dacb913ce4dd3a1979804/docs/mom/WORLD_ADAPTER.md) 维护公开契约。[外部适配设计](EXTERNAL_ADAPTER_DESIGN.md#m3-observe-的宿主与来源边界) 维护源字段映射和源错误分类。已验证 Odoo 确认与 OpenMES 接受后的读回状态。三系统 [工单观测本体约定 v0.1](WORK_ORDER_ONTOLOGY.md) 已登记，7 项离线契约用例验证了字段、身份和未知状态，状态暂保留源语义。待联审确认运行时契约。仍需双方确认生产绑定、连接器部署、快照一致性字段及首期规范状态范围。 | 两边同意职责与版本边界；登记三套样本、权限、失败分类和覆盖限制；将首期 Fxx、用例和对应测试入口登记到阶段规范与 feature map。 |
 | 2. 三种只读适配 | **投影与三种传输已试实现。** [Odoo／OpenMES HTTP](EXTERNAL_ADAPTER_DESIGN.md#rust-http-读取试实现) 与 [Carbon MCP](EXTERNAL_ADAPTER_DESIGN.md#rust-carbon-mcp-读取试实现) 均通过回环用例。Odoo 与 OpenMES 的 Rust 读取器已通过 [实际应用复跑](EXTERNAL_ADAPTER_DESIGN.md#rust-客户端的实际应用复跑)，分别复核公司和产线不可见。[Observe 宿主接线候选](EXTERNAL_ADAPTER_DESIGN.md#生产-observe-的宿主接线候选) 已验证逐次授权、来源选择和故障隔离。单一宿主入口已串联三套回环协议，[旧版宿主 M3 接线提案](EXTERNAL_ADAPTER_DESIGN.md#旧版宿主-m3-接线提案) 当时待批准生产身份与绑定。Carbon 社区版 [Supabase REST 路径](EXTERNAL_ADAPTER_DESIGN.md#carbon-社区版-rest-读取) 已在真实社区后端和候选宿主通过单工单读取及跨公司隔离。正式宿主串联仍待验收，原生 MCP 兼容性另待具备权益的实例。 | 同一工单读取意图在三种接口返回可追溯结果，覆盖未映射状态、源冲突、授权失败、连接故障及禁止误回退；保留样本回归与运行时证据。 |
-| 3. 三源能力扩展、跨系统对象关系和事件 | **待步骤 2 准出。** 先建立三源能力矩阵，按实际权限、业务语义和接口证据分批确定范围。[Odoo 销售订单与制造单关系](acceptance/ODOO_SALES_ORDER_RELATION.md) 已有候选证据，供联审核对关联方向、缺失、冲突和公司边界。 | 类型化地关联客户订单、销售订单和生产工单；验证冲突与缺失关联。事件切片另登记水位、断点恢复和去重验收。 |
+| 3. 三源能力扩展、跨系统对象关系和事件 | **待步骤 2 准出。** 先建立三源能力矩阵，按实际权限、业务语义和接口证据分批确定范围。[Odoo 销售订单与制造单关系](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ODOO_SALES_ORDER_RELATION.md) 已有候选证据，供联审核对关联方向、缺失、冲突和公司边界。 | 类型化地关联客户订单、销售订单和生产工单；验证冲突与缺失关联。事件切片另登记水位、断点恢复和去重验收。 |
 | 4. 生产写入决策 | **待只读证据及站点授权。** 与 AgentNexus 系列 M4 共同评审写入入口。 | 首个写动作有授权、幂等、审计、部分成功、回执查证和恢复契约，获得独立交付批准后才排期。 |

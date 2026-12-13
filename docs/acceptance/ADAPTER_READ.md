@@ -1,6 +1,6 @@
 # 三源工单读取短期验收候选
 
-文中旧宿主的提交、审批单和测试结果是已执行的历史回归记录。当前跨仓对接见 [AgentDeck 需求对照](../AGENTDECK_M1_REQUESTS.md)。
+文中旧宿主的提交、审批单和测试结果是已执行的历史回归记录。当前跨仓对接见 [AgentDeck 需求对照](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md)。
 
 依据 [产品目标](../FEATURES.md#双主轴需求与验收目标)、[两线接口边界](../DESIGN.md#两条主线的接口边界) 和 [双主轴路线](../IMPLEMENTATION_PLAN.md#双主轴路线与准出)。此表用于短期证据复查和宿主接口联审。正式 Fxx、用例 ID 和 feature map 登记随契约冻结。
 
@@ -20,7 +20,7 @@
 
 ## 证据进度
 
-[三源 Adapter 能力矩阵](ADAPTER_CAPABILITIES.md) 汇总源版本、权限、映射和正式入口证据。 [三源工单首个状态转换](ADAPTER_LIFECYCLE.md) 记录状态对照与审查后待补的验收项。
+[三源 Adapter 能力矩阵](ADAPTER_CAPABILITIES.md) 汇总源版本、权限、映射和正式入口证据。 [三源工单首个状态转换](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md) 记录状态对照与审查后待补的验收项。
 
 | 来源 | 真实来源接口 | AgentNexus 系列 候选接线 | 正式接口真实来源 |
 |---|---|---|---|
@@ -61,7 +61,7 @@ GitHub Actions 的 `adapter-contracts` 作业在推送与 PR 上运行 Rust 传�
 
 两个方向均通过。主身份读到自己的工单并投影为源状态 `draft`，读取另一公司工单返回 `NotVisible`。第二身份在同一数据库按相同 ID 独立读取成功，确认工单存在。此记录是实际来源直连证据。正式 AgentNexus 系列 Observe 仍待首站获批后联调。
 
-Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥再次读取原本可见的制造单时，JSON-2 返回 401，Rust Adapter 报告来源不可用，未返回工单。另一公司的独立会话仍可经 Adapter 读取自己的工单。此项是来源凭据撤销证据，正式 AgentNexus 系列 服务身份的撤权仍在 M3 验收范围。 [复跑脚本](../references/mcp/odoo-adapter-lifecycle-smoke.sh)
+Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥再次读取原本可见的制造单时，JSON-2 返回 401，Rust Adapter 报告来源不可用，未返回工单。另一公司的独立会话仍可经 Adapter 读取自己的工单。此项是来源凭据撤销证据，正式 AgentNexus 系列 服务身份的撤权仍在 M3 验收范围。 [复跑脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-adapter-lifecycle-smoke.sh)
 
 ### Odoo 首站联调交接
 
@@ -75,7 +75,7 @@ Odoo 生命周期脚本还撤销主读取身份的临时 API 密钥。原密钥�
 
 运行 `cargo test --locked --test external_http odoo_deadline_covers_a_stalled_response_body -- --exact` 复跑正文超时。Odoo JSON-2 返回 HTTP 200 和看似完整的工单 JSON，但连接保持打开，最后一个声明的字节始终未送达。Adapter 的 8 秒时限覆盖正文读取，并返回来源不可用。
 
-在 AgentNexus 系列 `bc8ae8b0bb030d51f2965f2d1b8c114bc3d5a14f` 上，宿主复跑会把 Adapter 回归复制到 Rust 2021 测试目标。MOM-MCP `8b7e8e0` 的超时夹具因使用 Rust 2024 语法无法编译。改用两个版本均支持的语法后，以 MOM-MCP `d6ec309188cd03c963fb5d43a63cb28688cfec0b` 为本地 Git 依赖复跑，Adapter 回归 36 项、宿主正式路由夹具 9 项通过，1 项需真实 Odoo 实例与两公司身份的关联测试按配置忽略。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh)
+在 AgentNexus 系列 `bc8ae8b0bb030d51f2965f2d1b8c114bc3d5a14f` 上，宿主复跑会把 Adapter 回归复制到 Rust 2021 测试目标。MOM-MCP `8b7e8e0` 的超时夹具因使用 Rust 2024 语法无法编译。改用两个版本均支持的语法后，以 MOM-MCP `d6ec309188cd03c963fb5d43a63cb28688cfec0b` 为本地 Git 依赖复跑，Adapter 回归 36 项、宿主正式路由夹具 9 项通过，1 项需真实 Odoo 实例与两公司身份的关联测试按配置忽略。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/scripts/check-external-adapter-agentnexus.sh)
 
 两个站点共用 Odoo 地址时，按授权绑定同时发送对应数据库和凭据。回环验收对两个数据库使用相同的工单编号和显示号，交替读取两个站点并核对各自的源状态。运行 `cargo test --locked --test external_observe shared_odoo_origin_uses_each_sites_bound_database_and_credential -- --exact` 复跑。
 
@@ -83,7 +83,7 @@ Odoo 来源探针在发出请求前校验范围内和范围外工单编号。非
 
 首站的来源侧双身份取证在 Odoo 探针命令末尾加 `--require-odoo-witness`。缺少见证凭据、凭据为空或与主凭据相同均会在任何来源请求前失败。见证身份读不到范围外工单时也会失败。普通探针仍可核对主身份读取，为另行取证保留入口。
 
-候选 Adapter `0b451c0663f61a7a52f5ec152dde19bc280fbd6a` 与宿主 `dcdf9fb300a6b2de02b742b78ec7704b84c4130f` 通过本地 Git 固定依赖复跑。临时宿主中通过 36 项 Adapter 回归和 9 项正式路由夹具测试。1 项真实 Odoo 关联测试需要独立实例和两公司身份，按配置跳过。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh) · [固定宿主提交](https://github.com/Grant-Huang/multi-agent-conv-mvp/tree/dcdf9fb300a6b2de02b742b78ec7704b84c4130f)
+候选 Adapter `0b451c0663f61a7a52f5ec152dde19bc280fbd6a` 与宿主 `dcdf9fb300a6b2de02b742b78ec7704b84c4130f` 通过本地 Git 固定依赖复跑。临时宿主中通过 36 项 Adapter 回归和 9 项正式路由夹具测试。1 项真实 Odoo 关联测试需要独立实例和两公司身份，按配置跳过。正式入口真实来源仍为 0/3。 [宿主依赖复跑脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/scripts/check-external-adapter-agentnexus.sh) · [固定宿主提交](https://github.com/Grant-Huang/multi-agent-conv-mvp/tree/dcdf9fb300a6b2de02b742b78ec7704b84c4130f)
 
 依据 [AgentNexus 系列 首站审批](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/2432e4b8c4bf1175c78ebee3effc4e15ce4a497f/docs/mom/WA_M3_ODOO_PILOT_REVIEW.md)，首站使用 Odoo Community 19 的 JSON-2 单工单查询。Adapter 按绑定读取 `mrp.production/search_read`，保留 Odoo 源状态和映射版本。该审批使用的宿主固定依赖为 `5aa312939df2110ff3dda401b9021a0c1ad5a67f`。后续候选提交的兼容复跑可供宿主评审更新依赖时参考。该宿主提交的正式路由仍通过测试注入读取工单，返回 `provenance=fixture`。真实服务接线获批并部署后，单站探针要求成功响应为 `provenance=production`。
 
@@ -94,15 +94,15 @@ Odoo 来源探针在发出请求前校验范围内和范围外工单编号。非
 | 正式入口 | 部署方批准并配置服务身份、世界绑定、Odoo 只读凭据引用和出站后，在宿主运行 `node scripts/accept-m3-live-observe.mjs --single-site <bindings.json>`。绑定文件包含一条 `vendor=odoo` 的记录，填入宿主的 `world`、`visible`、`hidden`、公开来源别名 `source` 和预期 `sourceStatus`。 |
 | 可复查记录 | 登记宿主和 Adapter 的完整提交、Odoo 版本、脱敏的 401／200／404、请求关联记录及第二身份的样本确认。密钥通过部署方的密钥设施交付。 |
 
-MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 在固定镜像的 Odoo `19.0-20261112` 和 PostgreSQL 16 上通过 [生命周期脚本](../references/mcp/odoo-adapter-lifecycle-smoke.sh)。两家公司分别读到自己的制造单，并以独立身份确认另一方不可见工单存在。同一测试工单从 `draft` 确认到 `confirmed` 后可读回，源更新时间推进并按 UTC 投影。撤销主账号 API 密钥后，Odoo 返回 401，Adapter 返回脱敏的来源不可用，另一公司仍可读取自己的工单。此结果验证独立 Odoo 来源和 Adapter。
+MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 在固定镜像的 Odoo `19.0-20261112` 和 PostgreSQL 16 上通过 [生命周期脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-adapter-lifecycle-smoke.sh)。两家公司分别读到自己的制造单，并以独立身份确认另一方不可见工单存在。同一测试工单从 `draft` 确认到 `confirmed` 后可读回，源更新时间推进并按 UTC 投影。撤销主账号 API 密钥后，Odoo 返回 401，Adapter 返回脱敏的来源不可用，另一公司仍可读取自己的工单。此结果验证独立 Odoo 来源和 Adapter。
 
-在 MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 与 AgentNexus 系列 `2432e4b8c4bf1175c78ebee3effc4e15ce4a497f` 上，用 [宿主依赖复跑脚本](../../scripts/check-external-adapter-agentnexus.sh) 通过远端 Git 引入候选 Adapter。临时宿主锁文件仅替换 Adapter 版本。正式路由夹具 9 项、Adapter 回归 33 项通过，另 1 项真实 Odoo 销售单关联用例按配置跳过。宿主单站及三站探针的 6 项测试通过。该结果用于宿主兼容评审，正式入口真实来源仍为 0/3。
+在 MOM-MCP `adfeffeef694f5dbbc21124820f1af15b98e7fda` 与 AgentNexus 系列 `2432e4b8c4bf1175c78ebee3effc4e15ce4a497f` 上，用 [宿主依赖复跑脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/scripts/check-external-adapter-agentnexus.sh) 通过远端 Git 引入候选 Adapter。临时宿主锁文件仅替换 Adapter 版本。正式路由夹具 9 项、Adapter 回归 33 项通过，另 1 项真实 Odoo 销售单关联用例按配置跳过。宿主单站及三站探针的 6 项测试通过。该结果用于宿主兼容评审，正式入口真实来源仍为 0/3。
 
-候选探针 `6e6059f7e3b908673350d0d886c470491fb13d12` 在隔离 Odoo Community `19.0-20261112` 与 PostgreSQL `16.16` 上复跑通过。生命周期脚本的三次取证都强制见证。制造单确认前后和交换公司身份后，主凭据均读取自己的记录，见证凭据确认范围外记录存在。撤销主凭据后，实际来源返回 HTTP 401，Adapter 返回脱敏错误。另一公司凭据仍可读取自己的工单，作为存活检查。这组证据来自独立 Odoo 来源。 [生命周期脚本](../references/mcp/odoo-adapter-lifecycle-smoke.sh)
+候选探针 `6e6059f7e3b908673350d0d886c470491fb13d12` 在隔离 Odoo Community `19.0-20261112` 与 PostgreSQL `16.16` 上复跑通过。生命周期脚本的三次取证都强制见证。制造单确认前后和交换公司身份后，主凭据均读取自己的记录，见证凭据确认范围外记录存在。撤销主凭据后，实际来源返回 HTTP 401，Adapter 返回脱敏错误。另一公司凭据仍可读取自己的工单，作为存活检查。这组证据来自独立 Odoo 来源。 [生命周期脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-adapter-lifecycle-smoke.sh)
 
 ### OpenMES 来源令牌撤销
 
-OpenMES 生命周期脚本撤销单产线 Operator 的临时读取令牌。该令牌再读原本可见的工单时返回 401，Rust Adapter 报告来源不可用。另一产线的见证凭据可继续读取自己的工单，且原工单对其仍不可见。证据范围为来源凭据。 [复跑脚本](../references/mcp/openmes-adapter-http-smoke.sh)
+OpenMES 生命周期脚本撤销单产线 Operator 的临时读取令牌。该令牌再读原本可见的工单时返回 401，Rust Adapter 报告来源不可用。另一产线的见证凭据可继续读取自己的工单，且原工单对其仍不可见。证据范围为来源凭据。 [复跑脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-adapter-http-smoke.sh)
 
 ### Carbon 社区后端实测
 
@@ -110,17 +110,17 @@ Carbon 固定提交为 `05bd067c0a72ca9f0983f6278d2a7c9bb48b716c`。用官方社
 
 用上游 `seed-dev.ts` 的 satellite 数据集为两个独立公司准备合成工单。两个开发用户分别经 Supabase `/auth/v1/token?grant_type=password` 登录。探针验证两次本公司记录及两次跨公司空结果。Rust 读取器随后通过范围内记录投影与范围外不可见断言。同一用户和工单经候选 AgentNexus 系列 Observe 复验，范围内为 200，范围外为 `404 order_not_visible`。正式 `/api/world/prod` 的真实来源接线待验收。
 
-Carbon 社区版补充 [双会话隔离探针](../references/mcp/README.md#carbon-社区版公司隔离取证)。两个会话先分别读到自己的工单，再交叉读取。查询省略公司过滤，用源端响应验证双向隔离。已在 PostgreSQL 16／PostgREST 12.2.12 中复跑双会话。夹具沿用 Carbon 的视图与工单读取规则，用本地签发的测试 JWT 验证两次范围内读取和两次跨公司空结果。候选宿主仍返回范围内 200 和范围外 404。
+Carbon 社区版补充 [双会话隔离探针](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/README.md#carbon-社区版公司隔离取证)。两个会话先分别读到自己的工单，再交叉读取。查询省略公司过滤，用源端响应验证双向隔离。已在 PostgreSQL 16／PostgREST 12.2.12 中复跑双会话。夹具沿用 Carbon 的视图与工单读取规则，用本地签发的测试 JWT 验证两次范围内读取和两次跨公司空结果。候选宿主仍返回范围内 200 和范围外 404。
 
-Carbon 社区 REST 的双身份探针可额外接收 `MOM_CARBON_EXPIRED_A_TOKEN`。使用公司 A 工单已通过有效会话确认可见后，探针用其过期会话读取同一 ID，要求返回 HTTP 401。复验在回环隔离后端完成，测试凭据保留原会话身份，用隔离实例的签名配置将过期时间置为过去。Rust `external_order_smoke` 用同一绑定分别传入有效、过期和有效令牌，结果依次为成功、脱敏的来源不可用、成功。双向跨公司查询仍返回空结果。正式宿主服务身份撤权另行验收。[探针](../references/mcp/carbon-community-smoke.mjs)
+Carbon 社区 REST 的双身份探针可额外接收 `MOM_CARBON_EXPIRED_A_TOKEN`。使用公司 A 工单已通过有效会话确认可见后，探针用其过期会话读取同一 ID，要求返回 HTTP 401。复验在回环隔离后端完成，测试凭据保留原会话身份，用隔离实例的签名配置将过期时间置为过去。Rust `external_order_smoke` 用同一绑定分别传入有效、过期和有效令牌，结果依次为成功、脱敏的来源不可用、成功。双向跨公司查询仍返回空结果。正式宿主服务身份撤权另行验收。[探针](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/carbon-community-smoke.mjs)
 
 ### 三源凭据失效对照
 
 | 来源 | 真实接口验收 | Adapter 结果 |
 |---|---|---|
-| Odoo JSON-2 | 删除隔离实例的主读取密钥，读取原可见制造单返回 401。另一公司见证密钥继续可用。 [生命周期脚本](../references/mcp/odoo-adapter-lifecycle-smoke.sh) | 来源不可用 |
-| OpenMES HTTP | 删除隔离实例的主 Operator 令牌，读取原可见工单返回 401。另一产线见证身份继续可用。 [生命周期脚本](../references/mcp/openmes-adapter-http-smoke.sh) | 来源不可用 |
-| Carbon 社区 REST | 用过期会话读取已证实可见的工单返回 401。有效会话仍可读取。 [双会话探针](../references/mcp/carbon-community-smoke.mjs) | 来源不可用 |
+| Odoo JSON-2 | 删除隔离实例的主读取密钥，读取原可见制造单返回 401。另一公司见证密钥继续可用。 [生命周期脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-adapter-lifecycle-smoke.sh) | 来源不可用 |
+| OpenMES HTTP | 删除隔离实例的主 Operator 令牌，读取原可见工单返回 401。另一产线见证身份继续可用。 [生命周期脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-adapter-http-smoke.sh) | 来源不可用 |
+| Carbon 社区 REST | 用过期会话读取已证实可见的工单返回 401。有效会话仍可读取。 [双会话探针](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/carbon-community-smoke.mjs) | 来源不可用 |
 
 候选 Observe 回环对三条上游 401 路径均验证来源不可用和备用站点零调用。正式宿主收到失效调用身份时的拒绝及零来源调用，按 M3 宿主验收单独取证。
 

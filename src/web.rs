@@ -156,6 +156,35 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
         "acceptance/P17.md" => include_str!("../docs/acceptance/P17.md"),
         "acceptance/P18.md" => include_str!("../docs/acceptance/P18.md"),
         "acceptance/ADAPTER_READ.md" => include_str!("../docs/acceptance/ADAPTER_READ.md"),
+        "WORK_ORDER_ONTOLOGY.md" => include_str!("../docs/WORK_ORDER_ONTOLOGY.md"),
+        "WORLD_PROTOCOL.md" => include_str!("../docs/WORLD_PROTOCOL.md"),
+        "acceptance/ADAPTER_CAPABILITIES.md" => {
+            include_str!("../docs/acceptance/ADAPTER_CAPABILITIES.md")
+        }
+        "acceptance/LEGACY_HOST_GATE.md" => include_str!("../docs/acceptance/LEGACY_HOST_GATE.md"),
+        "acceptance/NATIVE_ANALYSIS_READS.md" => {
+            include_str!("../docs/acceptance/NATIVE_ANALYSIS_READS.md")
+        }
+        "acceptance/P10.md" => include_str!("../docs/acceptance/P10.md"),
+        "acceptance/P11.md" => include_str!("../docs/acceptance/P11.md"),
+        "acceptance/P12.md" => include_str!("../docs/acceptance/P12.md"),
+        "acceptance/P13.md" => include_str!("../docs/acceptance/P13.md"),
+        "acceptance/P14.md" => include_str!("../docs/acceptance/P14.md"),
+        "acceptance/P15.md" => include_str!("../docs/acceptance/P15.md"),
+        "acceptance/P19.md" => include_str!("../docs/acceptance/P19.md"),
+        "acceptance/P20.md" => include_str!("../docs/acceptance/P20.md"),
+        "acceptance/P21.md" => include_str!("../docs/acceptance/P21.md"),
+        "acceptance/P22.md" => include_str!("../docs/acceptance/P22.md"),
+        "acceptance/P23.md" => include_str!("../docs/acceptance/P23.md"),
+        "acceptance/P24.md" => include_str!("../docs/acceptance/P24.md"),
+        "acceptance/P25.md" => include_str!("../docs/acceptance/P25.md"),
+        "acceptance/P8B.md" => include_str!("../docs/acceptance/P8B.md"),
+        "acceptance/P9D.md" => include_str!("../docs/acceptance/P9D.md"),
+        "acceptance/REMOTE_MCP.md" => include_str!("../docs/acceptance/REMOTE_MCP.md"),
+        "acceptance/WEEKLY_DES_ANALYSIS.md" => {
+            include_str!("../docs/acceptance/WEEKLY_DES_ANALYSIS.md")
+        }
+        "acceptance/WORK_ORDER_DELAY.md" => include_str!("../docs/acceptance/WORK_ORDER_DELAY.md"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([("content-type", "text/plain; charset=utf-8")], text).into_response()

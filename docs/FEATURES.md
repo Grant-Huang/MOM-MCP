@@ -28,12 +28,12 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 
 | 特性 | 扩展验收目标 | 阶段与去向 |
 |---|---|---|
-| F02、F04、F09 | 以五个既有场景及跨车间等补充样例审查分层、覆盖和粒度。公共项至少有两种独立工艺复用同名及同语义契约的证据，保留各场景差异与不适用理由 | P8B–P9D，见 [分层审查](MCP_LAYERING_REVIEW.md) |
+| F02、F04、F09 | 以五个既有场景及跨车间等补充样例审查分层、覆盖和粒度。公共项至少有两种独立工艺复用同名及同语义契约的证据，保留各场景差异与不适用理由 | P8B–P9D，见 [分层审查](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MCP_LAYERING_REVIEW.md) |
 | F08–F11 | 以工单、工序、质量、主数据、库存和谱系验证公共闭环。制造相关收货、备料、冻结、处置和纠正能查询阻塞及结果。版本、实际投入、台账与谱系可对账 | P8B–P9D，见 [公共验收门槛](acceptance/COMMON_MES_GATE.md) |
 | F13、F14 | 行业、履约策略、车间工艺可分别配置。五行业配置覆盖跨班执行、拒绝和恢复。跨车间样例验证合批、拆分、受影响对象冻结及其余订单继续流转 | P10 前先完成最小跨车间门槛；P10–P15 深化并总签收 |
-| F01、F02、F05、F12、F15 | 长周期操作沿用同一 run 的服务端时钟、事件游标与业务记录。公开发现、描述、直接调用和错误保持制造语义。各批验收台可运行已交付流程，临时适配器有可验证的替换计划 | P8B–P15，见 [长期运营验证](LONG_RUNNING_MES_VALIDATION.md) 与 [验收与替换计划](TEST_AND_MOCK_PLAN.md) |
+| F01、F02、F05、F12、F15 | 长周期操作沿用同一 run 的服务端时钟、事件游标与业务记录。公开发现、描述、直接调用和错误保持制造语义。各批验收台可运行已交付流程，临时适配器有可验证的替换计划 | P8B–P15，见 [长期运营验证](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LONG_RUNNING_MES_VALIDATION.md) 与 [验收与替换计划](TEST_AND_MOCK_PLAN.md) |
 
-MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](MOCK_MES_SETTINGS_DESIGN.md)
+MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SETTINGS_DESIGN.md)
 
 本地工作台复用 F05、F08、F12 和 F15。验证一次真实 Mock MES 预热、恢复后的只读对账、首页选择已验收快照，以及缺料、质量、设备和开工等待明细。 [验收用例](acceptance/MOCK_PREHEAT_WORKBENCH.md)
 

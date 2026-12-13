@@ -16,7 +16,7 @@
 
 - OpenMES 固定源码、实际 Laravel HTTP、合成独立 SQLite 数据和 Operator 令牌。读回一张迟完的工单、一条拒收抽检、一条从前一天延续的 30 分钟停机（窗内 20 分钟）及一批 12 件隔离库存，可发 0。反例使用同工单的越界产线绑定。
 - Odoo 的受限账户通过隔离数据库 ORM（应用数据访问层）读取制造单、库存行和工作中心日志。合成记录在事务结束时回滚。将原生读回响应交给适配器验证映射。维护模块的传输路径使用协议夹具。
-- Carbon 新增 Job、不合格单和维护派工按固定版本数据库表结构映射。新增字段的证据来自协议夹具，完整部署、普通员工跨公司验证和现场记录待签收。旧余额路径的 PostgreSQL 原生函数及 PostgREST 验证另有记录。 [既有三源接线](../EXTERNAL_ANALYSIS_LIVE_READS.md)
+- Carbon 新增 Job、不合格单和维护派工按固定版本数据库表结构映射。新增字段的证据来自协议夹具，完整部署、普通员工跨公司验证和现场记录待签收。旧余额路径的 PostgreSQL 原生函数及 PostgREST 验证另有记录。 [既有三源接线](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md)
 
 ## 绑定与复跑
 
@@ -40,7 +40,7 @@ node docs/references/mcp/analysis-live-snapshot.mjs binding.json > source-snapsh
 target/debug/examples/analysis_snapshot source-snapshot.json
 ```
 
-OpenMES 原生验证使用独立 SQLite 测试库。在 OpenMES 的 `backend` 运行原生迁移，使用 [种子脚本](../references/mcp/openmes-native-analysis-seed.php) 生成隔离数据库，并将含临时令牌的回执保存为受保护文件。启动本地 HTTP 后运行 [原生 HTTP 探针](../references/mcp/openmes-native-analysis-check.mjs)。探针输出字段筛选后的快照，不发布令牌。Odoo 使用 [回滚夹具](../references/mcp/odoo-native-analysis-fixture.py)，通过隔离 `odoo shell` 以该夹具的身份限制运行。
+OpenMES 原生验证使用独立 SQLite 测试库。在 OpenMES 的 `backend` 运行原生迁移，使用 [种子脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-native-analysis-seed.php) 生成隔离数据库，并将含临时令牌的回执保存为受保护文件。启动本地 HTTP 后运行 [原生 HTTP 探针](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/openmes-native-analysis-check.mjs)。探针输出字段筛选后的快照，不发布令牌。Odoo 使用 [回滚夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-native-analysis-fixture.py)，通过隔离 `odoo shell` 以该夹具的身份限制运行。
 
 隔离证据准备好后，按以下命令对接现有分析进程，输出无凭据的 MCP 读数：
 

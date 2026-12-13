@@ -50,13 +50,29 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 远程 `/MCP`、`/mcp` 和 `--work-order-assistant` 工单连接默认开启 v1.2 能力卡片。联合启动和独立快照服务都支持加 `--no-world-card-v1-2`，此时工单连接只发布普通工具。标准输入输出的通用分析连接提供原有分析工具，如需切换为工单卡片通道，显式加 `--world-card-v1-2`。客户端调用 `world.describe` 读取能力，再用 `world.query` 依次执行 `mes.work_order.find` 和 `mes.work_order.read_delay`。两次查询都返回业务快照的观测时点。候选已在 MOM-MCP 侧验证，AgentPod 实际接入仍待联调。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
+## 部署环境待验收
+
+以下项目交由部署 Agent 在获授权的目标环境复跑。本地已验证回环连接、模拟预热和协议回归。部署签收使用实际发布地址、真实来源版本和受限身份，按下表逐项记录。
+
+| 核查项 | 部署 Agent 的操作与通过条件 |
+| --- | --- |
+| **D1 外网 HTTPS 与代理边界** | 从 AgentPod 所在网络用实际域名访问 `/mcp` 和 `/MCP`，证书可校验。正确令牌可初始化、列工具和读工单，缺失或错误令牌返回 401。确认代理只转发这两个路径，公开域名上的工作台、预热控制和内部文档不可访问，响应为 403 或 404。 [代理配置与验收](docs/acceptance/REMOTE_MCP.md) |
+| **D2 AgentPod 实际工单闭环** | 在目标 AgentPod 注册连接，从设置页核对来源标签、实例、版本与授权范围。用员工会话提问一张已知迟交工单，验证能力发现、按号查找、使用返回引用读回证据、显示其来源和观测时间，并和普通只读工具对照。用获批的替换实例或升级快照验证来源变化提示；切换来源或会话后，旧引用应被拒绝。 [世界协议](docs/WORLD_PROTOCOL.md) |
+| **D3 员工授权、撤权与快照替换** | 准备两个范围不同的真实只读身份及各自的授权快照、令牌和样本。两人分别能读回本范围工单，已知范围外与不存在都返回不可见。按部署流程撤权后，验证旧凭据、旧快照和客户端缓存不再提供已撤回范围。记录实际撤权路径及生效时间。 [工单权限验收](docs/acceptance/WORK_ORDER_DELAY.md) |
+| **D4 三家来源的正式只读接线** | 在获批的 Odoo、OpenMES、Carbon 实例分别以受限身份读回授权工单并核对来源版本、记录范围、字段值和时间口径；另取公司或产线外的已知样本验证拒绝。按各来源已经确认存在的功能复核库存、质量、停机或交期证据，逐家记录结果。 [三源读取](docs/acceptance/ADAPTER_READ.md) · [运营字段验收](docs/acceptance/NATIVE_ANALYSIS_READS.md) |
+| **D5 Carbon 完整库存路径** | 用两家公司各自的员工会话在完整 Carbon 部署中核对台账锚点和余额，再验证跨公司锚点不可见、越权余额函数调用返回 403。社区版 REST 与原生 MCP 的证据分别记录；原生 MCP 在具备对应权益的实例上验收。 [Carbon 完整环境验收](docs/ANALYSIS_WORKBENCH_DESIGN.md#carbon-完整环境验收) |
+| **D6 部署主机的工作台与恢复** | 在部署主机由受信操作者从本机工作台检查默认首页、关于页、已发布文档导航及预热任务。跑一轮本地 Mock MES，复核进度、对账、首页选快照、异常下钻及服务重启后的快照读取，记录实际运行耗时和数据目录权限。 [工作台验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md) |
+| **D7 外部 MES 写入预热** | 现阶段三家目标在界面均置灰。只有目标系统具备已审批的隔离测试实例和写入驱动时，才执行主数据读回、逐分钟写入、重复请求、失败停机和读回对账。当前按阻塞记录，部署联调以只读检查为准。 [Odoo 隔离验证计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ODOO_SIMULATION_LOCAL.md) |
+
+回传每项的通过、失败、阻塞或未执行状态，并附 MOM-MCP 与 AgentPod 版本、上游版本、时间、经脱敏的请求及结果、必要的截图或日志和复跑条件。凭据留在部署方密钥设施，样本使用获授权或脱敏记录。任一部署项缺少前置条件时标为阻塞，保留本地验收结果供对照。
+
 ## 文档导航
 
 | 了解什么 | 文档 |
 | --- | --- |
 | 五类车间如何启动、验收与恢复 | [五行业发布与恢复](docs/RELEASE.md) |
 | 模拟与外部适配的架构、目标和进度 | [架构设计](docs/DESIGN.md) · [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出) |
-| 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md) |
+| 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_OPERATING_SCENARIOS.md) |
 | 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
 
 ## 启动验收台
@@ -71,7 +87,7 @@ cargo run --locked -- web --acceptance-only --db probe.sqlite3
 
 ## 对接 AgentDeck
 
-AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
+AgentDeck（制造运营桌面）的专项需求按 R1 到 R10 和双方会签单跟踪。AgentPod 的工厂配置与员工权限接入，见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。 [MOM-MCP 需求](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [AgentDeck 对接表](https://github.com/Grant-Huang/AgentDeck/blob/main/tasks/MOM-MCP-line.md)
 
 ## 复跑旧版宿主的接入探针
 
@@ -110,7 +126,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 cargo run --locked -- register-scenario --db scenarios.sqlite3 --file /path/to/my-scenario.json
 ```
 
-以 [CNC 夹具](fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
+以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate

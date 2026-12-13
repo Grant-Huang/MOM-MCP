@@ -104,7 +104,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 - 受信 `read_production_trend` 以 `run_id`、独占下界 `after_minute` 和可选 `limit` 读取已提交分钟，默认与上限均为 1,000 点。回执包含 `committed_minute`、`next_after_minute`、`has_more` 和 `trend.series[]`。首批 `good_output_cum` 按带成品批次的合格检验事件累计件数。自动检验与入库和该业务事件在同一事务提交。缺少自动检验或逐分钟运行记录的场景返回 `TREND_UNAVAILABLE`。快照恢复携带已提交历史，基础重置从空序列开始。 [#759](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/759)
 - 宿主在核验登录员工和世界访问权后，可用 `stdio --world-read-only --world-read-run <run_id> --production-site <site> --production-settings-db <path>` 启动单运行只读进程。启动时校验运行被冻结到指定站点；随后该进程只接受绑定运行的请求。未知或越界运行按不可见处理。省略 `--world-read-run` 时保持原只读入口行为，生产趋势仍不出现。该参数由宿主设置。
 - 已绑定的只读进程可枚举和直接调用 `read_production_trend`，也可通过 `search_tools`、`describe_tool` 和 `call_tool` 使用同一工具。通过 `call_tool` 调用时，运行编号取外层，业务参数只传 `after_minute` 和可选 `limit`。首个切片仅发布累计合格产出。后续设备状态、在制数量、超期未完工单数沿用本单运行绑定，各自完成字段会签后开放。世界时钟由只读 `get_run.clock` 提供，已提交的趋势分钟由 `committed_minute` 提供。调速比例由宿主调度，当前两个读取工具均不返回该值。 [权限会签](https://github.com/Grant-Huang/MOM-MCP/issues/251) · [P25-25 验收](acceptance/P25.md#有运行绑定的只读生产趋势)
-- 同种子的独立运行、指纹核对和只读连接的完整步骤见 [W-A 宿主启动说明](WA_HOST_STARTUP.md)。
+- 同种子的独立运行、指纹核对和只读连接的完整步骤见 [W-A 宿主启动说明](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WA_HOST_STARTUP.md)。
 - 进程分离由宿主管理。受信通道、运行库和隔离工具入口由宿主限制访问。正式 Agent 经 World Adapter 使用该世界。隔离测试以 `stdio --scenario-tools` 启动，按需加 `--control-tools` 使用评测数据及控制工具。 [写入边界任务](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/683)
 
 MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用独立于 Agent 工具面的控制入口。细粒度业务角色与审批的模拟是后续契约设计项。测试进程从隔离的控制接口读取答案和未来轨迹。可预期的业务拒绝使用结构化结果，包含稳定错误码、相关对象、是否可重试及可公开的阻塞原因。MCP 协议工具错误由 AgentNexus 系列 统一映射为宿主错误。
@@ -115,7 +115,7 @@ MCP 初期验证 stdio 链路。场景注册、时间推进、评测取证使用
 
 ## 场景输入、模型与随机时间
 
-SW-02 的来源侧候选细设见 [模拟运行指纹、预热快照与重置设计](SIM_RUN_CHECKPOINT_DESIGN.md)。
+SW-02 的来源侧候选细设见 [模拟运行指纹、预热快照与重置设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/SIM_RUN_CHECKPOINT_DESIGN.md)。
 
 - **场景定义**由客户端提交。包含 schema 版本、场景 ID 与版本、初始工厂数据、模型包及其参数、外生事件规则和场景能力。工艺时长、故障率、到达率和响应延迟以规则或分布参数描述。拒绝外部事件的绝对发生时刻、预排事件表和可执行代码。
 - **生产流拓扑**由受信场景注册命令接收。可选的 `production_flow` 包含 `workshops`、`lines`、`work_centers`、`buffers`、`devices` 和 `links`。产线为同车间工位的可选分组。多个设备可挂在同一工位，缓冲区带正整数容量。方向连接用工位或缓冲区的标识做端点，支持同线串行、并线和线间串接。工位与缓冲区共用端点标识空间。注册时校验引用及重复项，打开运行时核对绑定站点的冻结设置是否包含图中的全部工位。图参与工厂指纹，正式只读视图省略该字段。路线编辑、发布及下达选择校验工位归属，工序顺序仍由路线前置关系定义。派工在现有写入事务提交前检查目标工位，图外工位返回 `WORK_CENTER_UNAVAILABLE`。 [SW-01](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/758)
@@ -141,7 +141,7 @@ SW-02 的来源侧候选细设见 [模拟运行指纹、预热快照与重置设
 
 ## 公共 MES 扩展
 
-场景能力由行业、履约策略和车间工艺共同配置。公开 MCP 使用共享的制造语义；公共库存、质量、投入产出和谱系覆盖跨车间流转，钣金排样、涂装参数等由工艺包承载。WMS/QMS 的制造相关动作按是否影响开工、物料可用、放行或追溯来裁决，外部系统通过可验证业务事件与回执表达。公开查询、工具描述、调用结果及错误须验证控制面隔离。 [公共设计](COMMON_MES_DESIGN.md) · [工具分层](MCP_LAYERING_REVIEW.md) · [参考附件](references/mcp/README.md)
+场景能力由行业、履约策略和车间工艺共同配置。公开 MCP 使用共享的制造语义；公共库存、质量、投入产出和谱系覆盖跨车间流转，钣金排样、涂装参数等由工艺包承载。WMS/QMS 的制造相关动作按是否影响开工、物料可用、放行或追溯来裁决，外部系统通过可验证业务事件与回执表达。公开查询、工具描述、调用结果及错误须验证控制面隔离。 [公共设计](COMMON_MES_DESIGN.md) · [工具分层](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MCP_LAYERING_REVIEW.md) · [参考附件](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/README.md)
 
 ## 扩展与发布
 
