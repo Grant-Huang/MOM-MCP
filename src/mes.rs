@@ -1462,6 +1462,19 @@ fn error(code: &str) -> Value {
     json!({"ok":false,"code":code})
 }
 
+pub(crate) fn order_priority(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    id: &str,
+) -> anyhow::Result<Option<u64>> {
+    Ok(load(tx, run, setup, orders)?
+        .orders
+        .get(id)
+        .map(|order| order.priority))
+}
+
 pub fn order_status(
     tx: &Transaction<'_>,
     run: &str,

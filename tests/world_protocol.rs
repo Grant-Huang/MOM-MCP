@@ -18,8 +18,12 @@ const WAIT: Duration = Duration::from_secs(10);
 type Client = RunningService<RoleClient, ()>;
 
 async fn spawn(args: &[&str]) -> (Client, Child) {
+    spawn_mode("stdio", args).await
+}
+
+async fn spawn_mode(mode: &str, args: &[&str]) -> (Client, Child) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
-        .arg("stdio")
+        .arg(mode)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -134,6 +138,7 @@ async fn world_01_tool_surface_is_three_read_only_tools() {
         "advance_run",
         "advance_to",
         "world.execute",
+        "world.query",
         "world.propose",
         "world.confirm",
     ] {
@@ -455,4 +460,256 @@ async fn world_binding_stderr_distinguishes_missing_run_and_site_arguments() {
             "{output:?}"
         );
     }
+}
+
+async fn wa_settings(settings: &str) {
+    let (svc, _child) = spawn_mode(
+        "settings-stdio",
+        &[
+            "--db",
+            settings,
+            "--site",
+            "SITE-A",
+            "--draft-tools",
+            "--activation-actor",
+            "planner",
+        ],
+    )
+    .await;
+    let centers = ["WA-VMC", "WA-HMC", "WA-TURN", "WA-5AX", "WA-ASM", "WA-QA"];
+    let work_centers: Vec<_> = centers
+        .iter()
+        .map(|center| json!({"work_center":center,"active":true}))
+        .collect();
+    let shifts: Vec<_> = centers
+        .iter()
+        .map(|center| {
+            json!({
+                "shift_id":format!("{center}-NIGHT"),"work_center":center,
+                "start_local":"22:00","end_local":"06:00"
+            })
+        })
+        .collect();
+    assert_eq!(
+        call(
+            &svc,
+            "create_mes_settings_draft",
+            json!({
+                "draft_id":"WA", "base_version":1, "idempotency_key":"draft",
+                "work_centers":work_centers,"shifts":shifts
+            })
+        )
+        .await["ok"],
+        true
+    );
+    let preview = call(&svc, "preview_mes_settings_draft", json!({"draft_id":"WA"})).await;
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(
+        call(
+            &svc,
+            "activate_mes_settings_draft",
+            json!({
+                "draft_id":"WA","candidate_fingerprint":preview["candidate_fingerprint"],
+                "idempotency_key":"activate","reason":"Production calendar validation"
+            })
+        )
+        .await["ok"],
+        true
+    );
+}
+
+async fn named_query(client: &Client, operation: &str, arguments: Value) -> Value {
+    call(
+        client,
+        "world.query",
+        json!({"operation":operation,"arguments":arguments}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    wa_settings(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-approved-plan");
+    definition["analysis_plan"] = json!({
+        "due":{"WO-1":[{"effective_minute":0,"due_minute":0},{"effective_minute":1,"due_minute":60}]},
+        "standards":[{"equipment_class":"vertical_mill","operation":"machining","route_version":"A",
+            "standard_cycle_seconds":45,"cycle_quantity":2,"quantity_unit":"件","standard_source_ref":"STD-A"}],
+        "planned_stops":{"VMC-01":[{"from_minute":10,"to_minute":25}],"VMC-02":[]}
+    });
+    let file = dir.path().join("scenario.json");
+    std::fs::write(&file, definition.to_string()).unwrap();
+    let registered = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .args(["register-scenario", "--db"])
+        .arg(&db)
+        .arg("--file")
+        .arg(&file)
+        .output()
+        .await
+        .unwrap();
+    assert!(registered.status.success(), "{registered:?}");
+    let db = db.to_str().unwrap();
+    let production = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-03-08T08:00:00Z",
+    ];
+    let (operator, _child) =
+        spawn(&[&["--db", db, "--world-execute"][..], &production].concat()).await;
+    let opened = call(
+        &operator,
+        "open_scenario",
+        json!({"scenario_id":"wa-approved-plan","version":1}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].as_str().unwrap();
+    let flags = [
+        "--db",
+        db,
+        "--world-protocol",
+        "--world-run",
+        run,
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (legacy, _child) = spawn(&flags).await;
+    assert!(
+        call(&legacy, "world.describe", json!({})).await["capabilities"]
+            .get("card_version")
+            .is_none()
+    );
+    let mut enabled = flags.to_vec();
+    enabled.push("--world-analysis-reads");
+    let (world, _child) = spawn(&enabled).await;
+    let card = call(&world, "world.describe", json!({})).await["capabilities"].clone();
+    assert_eq!(card["card_version"], "1.2");
+    let ops = card["operations"].as_array().unwrap();
+    assert_eq!(ops.iter().filter(|op| op["kind"] == "query").count(), 3);
+    assert!(
+        world
+            .peer()
+            .list_tools(None)
+            .await
+            .unwrap()
+            .tools
+            .iter()
+            .any(|t| t.name == "world.query")
+    );
+
+    let order = "mes.work_order.read_plan";
+    assert_eq!(
+        named_query(&world, order, json!({"work_order":"WO-1"})).await["data"]["due_minute"],
+        0
+    );
+    let advanced = call(
+        &operator,
+        "advance_to",
+        json!({"run_id":run,"target_minute":1}),
+    )
+    .await;
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    let commit = call(&operator, "get_run", json!({"run_id":run})).await;
+    let plan = named_query(&world, order, json!({"work_order":"WO-1"})).await;
+    assert_eq!(
+        plan["data"],
+        json!({"work_order":"WO-1","planned_quantity":10,"priority":0,
+        "quantity_unit":"件","due_minute":60})
+    );
+    assert_eq!(
+        named_query(&world, order, json!({"work_order":"WO-1","at_minute":0})).await["data"]["due_minute"],
+        0
+    );
+    for args in [
+        json!({"work_order":"WO-1","at_minute":2}),
+        json!({"work_order":"WO-1","run_id":"another-run"}),
+        json!({"work_order":"WO-1","site":"SITE-B"}),
+    ] {
+        assert_eq!(
+            code(&named_query(&world, order, args).await),
+            "INVALID_ARGUMENT"
+        );
+    }
+    assert_eq!(
+        code(&named_query(&world, order, json!({"work_order":"missing"})).await),
+        "NOT_VISIBLE"
+    );
+    let standard = named_query(
+        &world,
+        "mes.production.read_cycle_standard",
+        json!({
+            "equipment_class":"vertical_mill","operation":"machining","route_version":"A"
+        }),
+    )
+    .await;
+    assert_eq!(standard["data"]["standard_source_ref"], "STD-A");
+    let no_standard = named_query(
+        &world,
+        "mes.production.read_cycle_standard",
+        json!({
+            "equipment_class":"vertical_mill","operation":"machining","route_version":"B"
+        }),
+    )
+    .await;
+    assert!(no_standard["data"]["standard_cycle_seconds"].is_null());
+    let calendar = named_query(
+        &world,
+        "mes.equipment.read_calendar",
+        json!({
+            "equipment_id":"VMC-01","local_date":"2026-03-08"
+        }),
+    )
+    .await;
+    assert_eq!(calendar["data"]["timezone"], "America/Vancouver");
+    // Spring-forward night: midnight to 06:00 local spans 300 elapsed minutes.
+    assert_eq!(calendar["data"]["shift_windows"][0]["end_minute"], 300);
+    assert_eq!(
+        calendar["data"]["planned_stop_windows"],
+        json!([{"start_minute":10,"end_minute":25}])
+    );
+    let empty_stops = named_query(
+        &world,
+        "mes.equipment.read_calendar",
+        json!({
+            "equipment_id":"VMC-02","local_date":"2026-03-08"
+        }),
+    )
+    .await;
+    assert_eq!(empty_stops["data"]["planned_stop_windows"], json!([]));
+    let unknown_stops = named_query(
+        &world,
+        "mes.equipment.read_calendar",
+        json!({
+            "equipment_id":"VMC-03","local_date":"2026-03-08"
+        }),
+    )
+    .await;
+    assert!(unknown_stops["data"]["planned_stop_windows"].is_null());
+    assert_eq!(
+        call(&operator, "get_run", json!({"run_id":run})).await,
+        commit
+    );
+    let rejected = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .arg("stdio")
+        .args(
+            enabled
+                .iter()
+                .map(|arg| if *arg == "SITE-A" { "SITE-B" } else { *arg }),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!rejected.status.success());
 }

@@ -192,6 +192,83 @@ impl RunSettings {
         }))
     }
 
+    pub(crate) fn analysis_calendar(
+        &self,
+        equipment: &str,
+        center: &str,
+        date: chrono::NaiveDate,
+        stops: Option<&[crate::world_analysis::Window]>,
+    ) -> anyhow::Result<Value> {
+        #[derive(Serialize)]
+        struct ShiftWindow<'a> {
+            shift_id: &'a str,
+            work_center_id: &'a str,
+            start_minute: u64,
+            end_minute: u64,
+        }
+
+        // Inspect the run's minute grid around UTC midnight. Filtering by actual local
+        // date handles repeated or skipped civil minutes without inventing a DST offset.
+        let midnight = date
+            .and_hms_opt(0, 0, 0)
+            .expect("valid midnight")
+            .and_utc()
+            .timestamp();
+        let approximate = (midnight - self.start_seconds).div_euclid(60);
+        let mut day_bounds = None::<(u64, u64)>;
+        let mut windows = Vec::<ShiftWindow<'_>>::new();
+        let active = self
+            .work_center(center)
+            .is_some_and(|configured| configured.active);
+        for clock in (approximate - 1440).max(0)..(approximate + 2880).max(0) {
+            let clock = clock as u64;
+            let local = self.local_time(clock)?;
+            if local.date_naive() != date {
+                continue;
+            }
+            let bounds = day_bounds.get_or_insert((clock, clock + 1));
+            bounds.1 = clock + 1;
+            if !active {
+                continue;
+            }
+            let Some(shift) = self.active_shift(center, &local)? else {
+                continue;
+            };
+            if let Some(last) = windows.last_mut()
+                && last.shift_id == shift.shift_id
+                && last.end_minute == clock
+            {
+                last.end_minute += 1;
+            } else {
+                windows.push(ShiftWindow {
+                    shift_id: &shift.shift_id,
+                    work_center_id: center,
+                    start_minute: clock,
+                    end_minute: clock + 1,
+                });
+            }
+        }
+        let planned_stops = stops.map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let (start, end) = day_bounds?;
+                    let start_minute = entry.start_minute.max(start);
+                    let end_minute = entry.end_minute.min(end);
+                    (start_minute < end_minute).then(|| {
+                        json!({
+                            "start_minute":start_minute,"end_minute":end_minute
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        Ok(
+            json!({"equipment_id":equipment,"timezone":self.calendar.timezone.name(),
+            "shift_windows":windows,"planned_stop_windows":planned_stops}),
+        )
+    }
+
     fn work_center(&self, center: &str) -> Option<&Center> {
         self.calendar
             .work_centers

@@ -31,6 +31,8 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     production_flow: Option<crate::production_flow::Topology>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis_plan: Option<crate::world_analysis::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     order_arrival_template: Option<String>,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
@@ -199,6 +201,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     anyhow::ensure!(identifier(&definition.model), "invalid model");
     if let Some(topology) = &definition.production_flow {
         topology.validate()?;
+    }
+    if let Some(plan) = &definition.analysis_plan {
+        plan.validate()?;
     }
     if definition.model == mom_model_cnc::ID
         && let Some(asset) = definition
@@ -1237,7 +1242,7 @@ impl Scenarios {
     }
 
     // Startup diagnostics stay on the launcher side. Dispatch still masks site mismatches.
-    pub(crate) fn check_world_binding(&self, run: &str) -> anyhow::Result<()> {
+    pub(crate) fn check_world_binding(&self, run: &str) -> anyhow::Result<Option<String>> {
         let snapshot: Option<Option<String>> = self
             .connect()?
             .query_row(
@@ -1259,8 +1264,95 @@ impl Scenarios {
                 source.site.id() == settings.site(),
                 "Cannot bind the world to the requested run: --production-site does not match the frozen site"
             );
+            return Ok(Some(settings.site().to_owned()));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    // A single read transaction supplies the frozen definition, settings and committed waterline.
+    pub(crate) fn read_world_analysis(
+        &self,
+        run: &str,
+        read: crate::world_analysis::Read,
+    ) -> anyhow::Result<Option<Value>> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let record: Option<(String, String)> = tx
+            .query_row(
+                "SELECT d.definition, s.snapshot FROM scenario_runs r
+             JOIN scenario_definitions d ON d.id = r.scenario AND d.version = r.version
+             JOIN scenario_run_settings s ON r.id = s.run WHERE r.id = ?1 AND NOT r.closed",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((definition, snapshot)) = record else {
+            return Ok(None);
+        };
+        let definition: Definition = serde_json::from_str(&definition)?;
+        let settings: RunSettings = serde_json::from_str(&snapshot)?;
+        if self.production.as_ref().map(|source| source.site.id()) != Some(settings.site()) {
+            return Ok(None);
+        }
+        let serialized: Option<String> = tx
+            .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let clock = serialized
+            .as_deref()
+            .map(serde_json::from_str::<Simulation>)
+            .transpose()?
+            .map_or(0, |state| state.timeline.clock);
+        let plan = definition.analysis_plan.as_ref();
+        use crate::world_analysis::Read;
+        Ok(match read {
+            Read::Order { id, at_minute } => {
+                let Some(setup) = definition.manufacturing.as_ref() else {
+                    return Ok(None);
+                };
+                let Some(priority) =
+                    crate::mes::order_priority(&tx, run, setup, &definition.work_orders, &id)?
+                else {
+                    return Ok(None);
+                };
+                let minute = at_minute.unwrap_or(clock);
+                if minute > clock {
+                    return Ok(Some(json!({"error":"INVALID_ARGUMENT"})));
+                }
+                let due = plan.and_then(|plan| plan.due_at(&id, minute));
+                Some(
+                    json!({"work_order":id,"planned_quantity":crate::mes::QUANTITY,
+                    "quantity_unit":"件","priority":priority,"due_minute":due}),
+                )
+            }
+            Read::Standard {
+                equipment_class,
+                operation,
+                route_version,
+            } => {
+                if definition.production_flow.is_none() {
+                    return Ok(None);
+                }
+                Some(crate::world_analysis::standard(
+                    plan,
+                    &equipment_class,
+                    &operation,
+                    &route_version,
+                ))
+            }
+            Read::Calendar { device, date } => {
+                let Some(center) = definition
+                    .production_flow
+                    .as_ref()
+                    .and_then(|topology| topology.device_center(&device))
+                else {
+                    return Ok(None);
+                };
+                let stops = plan.and_then(|plan| plan.stops(&device));
+                Some(settings.analysis_calendar(&device, center, date, stops)?)
+            }
+        })
     }
 
     /// Only the host startup arguments can enable a run-bound read channel.

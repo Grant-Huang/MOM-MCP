@@ -5,7 +5,7 @@
 | 用途 | 服务入口 | 握手预期 |
 | --- | --- | --- |
 | 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
-| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口不声明 v1.2 能力卡片。 |
+| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询扩展。 |
 
 `--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
 
@@ -29,10 +29,24 @@
 ## 边界
 
 - 进程启动时绑定运行并校验其存在，运行不存在或缺少 `--world-run` 时拒绝启动。受信启动日志区分运行 ID 不存在、缺生产参数和冻结站点不匹配。协议里没有运行编号参数。
-- 只有三个只读工具，不提供网关工具、场景控制工具和写入工具。预留的写入工具名不可调用。
+- 基础连接提供三个只读工具。获授权的命名查询扩展须显式启用。网关工具、场景控制工具和写入工具均不可调用。
 - 事件游标读取直接走内部分发，不受公开网关 `read_events` 的 `after ≤ 10000` 限制；无效或越界游标统一返回 `CURSOR_EXPIRED`。
 - 底层读取失败统一报 `WORLD_UNAVAILABLE`，不透传内部细节，也不以缓存或空结果顶替。
 - 与 `--scenario-tools`、`--world-read-only`、`--world-execute`、`--control-tools`、`--world-read-run` 互斥。
+
+### 绑定运行的分析查询
+
+在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。省略 `--world-analysis-reads` 时，模拟连接继续使用三个基础只读工具。
+
+启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
+
+| 操作 | 参数 |
+| --- | --- |
+| `mes.work_order.read_plan` | `work_order`，可选 `at_minute` 用于读取当时有效的交期。优先级是当前已提交值。 |
+| `mes.production.read_cycle_standard` | `equipment_class`、`operation`、`route_version`。 |
+| `mes.equipment.read_calendar` | `equipment_id`、`local_date`（站点当地日期，YYYY-MM-DD）。 |
+
+受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
 ## 规范与一致性检查
 

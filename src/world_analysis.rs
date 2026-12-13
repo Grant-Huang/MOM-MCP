@@ -1,0 +1,321 @@
+//! Named read-only queries over a single authorized production run.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use rmcp::model::{Tool, ToolAnnotations};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::scenario::Scenarios;
+
+pub(crate) const QUERY: &str = "world.query";
+const ORDER: &str = "mes.work_order.read_plan";
+const STANDARD: &str = "mes.production.read_cycle_standard";
+const CALENDAR: &str = "mes.equipment.read_calendar";
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Plan {
+    #[serde(default)]
+    due: BTreeMap<String, Vec<Due>>,
+    #[serde(default)]
+    standards: Vec<Standard>,
+    #[serde(default)]
+    planned_stops: BTreeMap<String, Vec<Window>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Due {
+    effective_minute: u64,
+    due_minute: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Standard {
+    equipment_class: String,
+    operation: String,
+    route_version: String,
+    standard_cycle_seconds: u64,
+    cycle_quantity: u64,
+    quantity_unit: String,
+    standard_source_ref: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Window {
+    #[serde(rename = "from_minute")]
+    pub start_minute: u64,
+    #[serde(rename = "to_minute")]
+    pub end_minute: u64,
+}
+
+impl Plan {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        for (id, revisions) in &self.due {
+            anyhow::ensure!(
+                identifier(id)
+                    && !revisions.is_empty()
+                    && revisions
+                        .windows(2)
+                        .all(|w| w[0].effective_minute < w[1].effective_minute),
+                "invalid work-order due revisions"
+            );
+        }
+        let mut keys = BTreeSet::new();
+        for row in &self.standards {
+            anyhow::ensure!(
+                identifier(&row.equipment_class)
+                    && identifier(&row.operation)
+                    && identifier(&row.route_version)
+                    && identifier(&row.quantity_unit)
+                    && identifier(&row.standard_source_ref)
+                    && row.standard_cycle_seconds > 0
+                    && row.cycle_quantity > 0
+                    && keys.insert((&row.equipment_class, &row.operation, &row.route_version)),
+                "invalid or duplicate standard cycle"
+            );
+        }
+        for (device, windows) in &self.planned_stops {
+            anyhow::ensure!(
+                identifier(device)
+                    && windows.iter().all(|w| w.start_minute < w.end_minute)
+                    && windows
+                        .windows(2)
+                        .all(|w| w[0].end_minute <= w[1].start_minute),
+                "invalid planned stop windows"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn due_at(&self, id: &str, minute: u64) -> Option<u64> {
+        self.due
+            .get(id)?
+            .iter()
+            .rev()
+            .find(|row| row.effective_minute <= minute)?
+            .due_minute
+    }
+
+    pub(crate) fn stops(&self, device: &str) -> Option<&[Window]> {
+        self.planned_stops.get(device).map(Vec::as_slice)
+    }
+}
+
+pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route: &str) -> Value {
+    let row = plan.and_then(|plan| {
+        plan.standards.iter().find(|row| {
+            row.equipment_class == class && row.operation == operation && row.route_version == route
+        })
+    });
+    json!({"standard_cycle_seconds":row.map(|r| r.standard_cycle_seconds),
+        "cycle_quantity":row.map(|r| r.cycle_quantity),
+        "quantity_unit":row.map(|r| &r.quantity_unit),
+        "standard_source_ref":row.map(|r| &r.standard_source_ref)})
+}
+
+pub(crate) enum Read {
+    Order {
+        id: String,
+        at_minute: Option<u64>,
+    },
+    Standard {
+        equipment_class: String,
+        operation: String,
+        route_version: String,
+    },
+    Calendar {
+        device: String,
+        date: NaiveDate,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderArgs {
+    work_order: String,
+    at_minute: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandardArgs {
+    equipment_class: String,
+    operation: String,
+    route_version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalendarArgs {
+    equipment_id: String,
+    local_date: NaiveDate,
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn parse<T: DeserializeOwned>(value: &Value) -> Option<T> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+fn read_for(operation: &str, args: &Value) -> Option<Read> {
+    match operation {
+        ORDER => {
+            let args: OrderArgs = parse(args)?;
+            identifier(&args.work_order).then_some(Read::Order {
+                id: args.work_order,
+                at_minute: args.at_minute,
+            })
+        }
+        STANDARD => {
+            let args: StandardArgs = parse(args)?;
+            [&args.equipment_class, &args.operation, &args.route_version]
+                .iter()
+                .all(|field| identifier(field))
+                .then_some(Read::Standard {
+                    equipment_class: args.equipment_class,
+                    operation: args.operation,
+                    route_version: args.route_version,
+                })
+        }
+        CALENDAR => {
+            let args: CalendarArgs = parse(args)?;
+            identifier(&args.equipment_id).then_some(Read::Calendar {
+                device: args.equipment_id,
+                date: args.local_date,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn error(code: &str, message: &str) -> Value {
+    json!({"ok":false,"protocol_version":1,"code":code,"message":message})
+}
+
+pub(crate) fn call(
+    scenarios: &Scenarios,
+    run: &str,
+    args: &Map<String, Value>,
+    now: impl FnOnce() -> String,
+) -> anyhow::Result<Value> {
+    let invalid = || error("INVALID_ARGUMENT", "Invalid operation or arguments");
+    let Some(operation) = args
+        .get("operation")
+        .and_then(Value::as_str)
+        .filter(|_| args.len() == 2)
+    else {
+        return Ok(invalid());
+    };
+    let Some(read) = args
+        .get("arguments")
+        .and_then(|args| read_for(operation, args))
+    else {
+        return Ok(invalid());
+    };
+    let Some(data) = scenarios.read_world_analysis(run, read)? else {
+        return Ok(error("NOT_VISIBLE", "Production record is not visible"));
+    };
+    if data["error"] == "INVALID_ARGUMENT" {
+        return Ok(invalid());
+    }
+    let result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":now(),"data":data,"truncated":false});
+    if serde_json::to_vec(&result)?.len() > MAX_RESPONSE_BYTES {
+        return Ok(error(
+            "WORLD_UNAVAILABLE",
+            "The result exceeds its size limit",
+        ));
+    }
+    Ok(result)
+}
+
+pub(crate) fn query_tool() -> Tool {
+    let schema = json!({"type":"object","additionalProperties":false,
+    "required":["operation","arguments"],"properties":{
+        "operation":{"type":"string","maxLength":120},"arguments":{"type":"object"}
+    }});
+    let mut tool = Tool::new(
+        QUERY,
+        "Run a named read-only production query.",
+        schema.as_object().unwrap().clone(),
+    );
+    tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
+    tool
+}
+
+fn text_param(name: &str) -> Value {
+    json!({"name":name,"type":"string","required":true,"max_length":128})
+}
+
+fn field(name: &str, kind: &str, meaning: &str, nullable: bool) -> Value {
+    json!({"name":name,"type":kind,"meaning":meaning,"nullable":nullable})
+}
+
+fn operation(
+    site: &str,
+    id: &str,
+    label: &str,
+    capability: &str,
+    parameters: Value,
+    fields: Value,
+) -> Value {
+    json!({"id":id,"label":label,"kind":"query","capability":capability,"status":"enabled",
+        "parameters":parameters,"fields":fields,"freshness":{"mode":"live"},
+        "scope":{"limits":[{"dimension":"site","value":site,"enforcement":"binding"},
+            {"dimension":"run","enforcement":"binding"}]}})
+}
+
+pub(crate) fn extend_card(capabilities: &mut Value, site: &str) {
+    capabilities["card_version"] = json!("1.2");
+    capabilities["domain"] = json!({"id":"mes","label":"制造执行"});
+    capabilities["source"] = json!({"system":"mom-mcp","label":"MOM-MCP",
+        "version":env!("CARGO_PKG_VERSION"),"mapping_version":"production-reads-v1"});
+    capabilities["identifiers"] = json!([]);
+    // Explicitly keep the observation and subscription operations available on the upgraded card.
+    capabilities["operations"] = json!([
+        {"id":"mes.work_order.observe_get","label":"观察指定工单","kind":"observe","capability":"work_order","object_type":"work_order","mode":"get","status":"enabled"},
+        {"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"},
+        {"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"},
+        operation(site, ORDER, "读取工单计划与交期", "work_order", json!([
+            text_param("work_order"), {"name":"at_minute","type":"integer","required":false}
+        ]), json!([
+            field("work_order","string","工单编号",false),
+            field("planned_quantity","integer","计划生产数量",false),
+            field("quantity_unit","string","计划数量单位",false),
+            field("priority","integer","当前已提交优先级",false),
+            field("due_minute","integer","有效交期，按运行虚拟分钟计",true)
+        ])),
+        operation(site, STANDARD, "读取标准节拍", "production_standard", json!([
+            text_param("equipment_class"),text_param("operation"),text_param("route_version")
+        ]), json!([
+            field("standard_cycle_seconds","integer","已批准标准循环秒数",true),
+            field("cycle_quantity","integer","每循环计划产出",true),
+            field("quantity_unit","string","循环产出单位",true),
+            field("standard_source_ref","string","已批准的工艺标准版本",true)
+        ])),
+        operation(site, CALENDAR, "读取设备计划日历", "equipment_calendar", json!([
+            text_param("equipment_id"),text_param("local_date")
+        ]), json!([
+            field("equipment_id","string","设备编号",false),
+            field("timezone","string","冻结站点时区",false),
+            field("shift_windows","array","当地日期内的班次窗口，按运行分钟计",false),
+            field("planned_stop_windows","array","当地日期内的计划停机窗口，按运行分钟计",true)
+        ]))
+    ]);
+    let revision: String = Sha256::digest(capabilities.to_string())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    capabilities["card_revision"] = json!(revision);
+}

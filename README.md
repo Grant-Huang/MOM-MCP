@@ -91,6 +91,8 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
 
+需要在 AgentPod 读取绑定运行的工单计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。AgentPod 通过 v1.2 能力卡片发现命名查询。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询)
+
 ## 部署环境待验收
 
 部署 Agent 可按清单复测已授权工单快照、两种模拟运行绑定及本机预热接口。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。部署 Agent 请按 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) 在获授权的目标环境复跑并回传证据。
@@ -102,7 +104,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 | 五类车间如何启动、验收与恢复 | [五行业发布与恢复](docs/RELEASE.md) |
 | 模拟与外部适配的架构、目标和进度 | [架构设计](docs/DESIGN.md) · [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出) |
 | 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_OPERATING_SCENARIOS.md) |
-| 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) · [W-A 分析字段会签草案](docs/ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段会签草案263) |
+| 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) · [W-A 分析字段](docs/ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263) |
 
 ## 启动验收台
 
