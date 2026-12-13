@@ -33,7 +33,8 @@ const DEFAULT_EVENTS: u64 = 100;
 pub struct World {
     scenarios: Scenarios,
     run: String,
-    analysis_site: Option<String>,
+    query_site: Option<String>,
+    query_access: world_analysis::Access,
 }
 
 fn fail(code: &str, message: &str) -> Value {
@@ -63,16 +64,21 @@ fn now_rfc3339() -> String {
 
 impl World {
     /// 绑定到指定运行；运行不存在则启动失败（不静默降级）。
-    pub fn new(scenarios: Scenarios, run: String, analysis_reads: bool) -> anyhow::Result<Self> {
+    pub fn new(
+        scenarios: Scenarios,
+        run: String,
+        query_access: world_analysis::Access,
+    ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
         anyhow::ensure!(
-            !analysis_reads || site.is_some(),
-            "Analysis reads require a site-bound run"
+            !query_access.enabled() || site.is_some(),
+            "Named queries require a site-bound run"
         );
         let world = Self {
             scenarios,
             run,
-            analysis_site: site.filter(|_| analysis_reads),
+            query_site: site.filter(|_| query_access.enabled()),
+            query_access,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -115,7 +121,7 @@ impl World {
                 tool
             })
             .chain(
-                self.analysis_site
+                self.query_site
                     .as_ref()
                     .map(|_| world_analysis::query_tool()),
             )
@@ -129,16 +135,20 @@ impl World {
             DESCRIBE => Ok(fail("INVALID_ARGUMENT", "no arguments expected")),
             OBSERVE => self.observe(&args),
             SUBSCRIBE => self.subscribe(&args),
-            world_analysis::QUERY if self.analysis_site.is_some() => {
-                world_analysis::call(&self.scenarios, &self.run, &args, now_rfc3339)
-            }
+            world_analysis::QUERY if self.query_site.is_some() => world_analysis::call(
+                &self.scenarios,
+                &self.run,
+                self.query_access,
+                &args,
+                now_rfc3339,
+            ),
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
         }
     }
 
     pub fn is_world_tool(&self, name: &str) -> bool {
         matches!(name, DESCRIBE | OBSERVE | SUBSCRIBE)
-            || (name == world_analysis::QUERY && self.analysis_site.is_some())
+            || (name == world_analysis::QUERY && self.query_site.is_some())
     }
 
     fn describe(&self) -> Value {
@@ -155,8 +165,8 @@ impl World {
                 "actions": []
             }
         });
-        if let Some(site) = &self.analysis_site {
-            world_analysis::extend_card(&mut result["capabilities"], site);
+        if let Some(site) = &self.query_site {
+            world_analysis::extend_card(&mut result["capabilities"], site, self.query_access);
         }
         result
     }

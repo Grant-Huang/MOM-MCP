@@ -5,7 +5,7 @@
 | 用途 | 服务入口 | 握手预期 |
 | --- | --- | --- |
 | 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
-| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询扩展。 |
+| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询或设备清单。 |
 
 `--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
 
@@ -36,7 +36,7 @@
 
 ### 绑定运行的分析查询
 
-在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。省略 `--world-analysis-reads` 时，模拟连接继续使用三个基础只读工具。
+在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。基础连接默认使用三个只读工具，设备清单可独立启用。
 
 启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
 
@@ -47,6 +47,12 @@
 | `mes.equipment.read_calendar` | `equipment_id`、`local_date`（站点当地日期，YYYY-MM-DD）。 |
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
+
+### 绑定运行的设备清单
+
+在当前有站点绑定的 `mom-mcp stdio --world-protocol --world-run <运行ID>` 启动命令中加 `--world-equipment-list`。AgentPod 通过 v1.2 卡片发现 `mes.equipment.list`，使用 `world.query` 传 `{"operation":"mes.equipment.list","arguments":{}}`。站点与运行由受信启动方确定。
+
+回包的 `data` 包含绑定运行编号 `run_id` 与按编号排序的 `equipment`。每项只返回 `equipment_id`、`equipment_type`、`work_center_id`。机型取冻结配置。W-A 的新运行可用 `wa-cnc@2` 获取 26 个资源及机型；旧版本缺机型时返回 `null`。分析查询和设备清单分别启用，均使用同一绑定。 [设备清单验收](acceptance/P25.md#w-a-设备清单269)
 
 ## 规范与一致性检查
 
