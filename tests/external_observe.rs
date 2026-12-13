@@ -731,7 +731,9 @@ fn invalid_source_configuration_rejects_entire_registry() {
             assert!(
                 matches!(
                     ExternalObserve::new(binding),
-                    Err(ConfigurationError::InvalidSource(ReadError::InvalidBinding))
+                    Err(ConfigurationError::InvalidSource(
+                        ReadError::InvalidSourceField("base_url")
+                    ))
                 ),
                 "{invalid_origin}"
             );

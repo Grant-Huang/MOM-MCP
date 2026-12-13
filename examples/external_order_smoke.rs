@@ -65,7 +65,13 @@ async fn check() -> Result<(), &'static str> {
             site: "sample-site",
             instance: vendor,
         })
-        .map_err(|_| "Invalid sample connection")
+        .map_err(|error| match error {
+            ReadError::InvalidSourceField(field) => {
+                eprintln!("Invalid source configuration field: {field}");
+                "Invalid sample connection"
+            }
+            _ => "Unable to initialize sample connection",
+        })
     };
     let source = reader(token.as_str())?;
     source
@@ -84,6 +90,9 @@ async fn check() -> Result<(), &'static str> {
         .await
         .map_err(|error| match error {
             ReadError::SourceUnavailable => "Visible record: source unavailable",
+            ReadError::Unauthorized => {
+                "Visible record: upstream authentication or authorization refused"
+            }
             ReadError::NotVisible => "Visible record: not visible",
             _ => "Visible record: invalid response or binding",
         })?;

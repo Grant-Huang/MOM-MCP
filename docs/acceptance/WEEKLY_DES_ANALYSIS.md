@@ -25,6 +25,8 @@ node scripts/check-weekly-workbench.mjs target/weekly-des/acceptance/weekly-evid
 
 最后一条命令比较原型内置的已验收周数据与本次生成的业务汇总。更换场景后先用 `--workbench-data` 生成新的数据模块，核查差异后再替换原型数据。运行数据库、完整快照、随机种子、事件明细和受信回执留在本地验收目录。原型使用导出的业务汇总和选定的停机记录。浏览器验收需要 Playwright 已安装的 Chromium（也可指定 `MOM_CHROMIUM`）。
 
+完成时脚本打印可复制的 `mom-mcp stdio --world-protocol` 命令。`run-evidence.json` 的顶层 `run_id` 就是对账后恢复的可绑定运行，与旧字段 `restored_run` 相同。运行库还保留基线和恢复源记录供审计。绑定时使用证据中的运行 ID，运行库为同目录的 `runs.sqlite`，站点为 `SITE-A`，设置库为 `settings.sqlite`。 [部署绑定验收](DEPLOYMENT_TEST_CHECKLIST.md#三条连接命令)
+
 ## 五类分析的签收口径
 
 - 精益生产使用有开工记录的进单到开工历时。单工单的加工样本通过分析 MCP（模型上下文协议）读取，其余未分类时段单列。

@@ -199,6 +199,8 @@ fn observe_error(error: ReadError) -> ObserveError {
             ObserveError::InvalidSourceResponse
         }
         ReadError::InvalidBinding
+        | ReadError::InvalidSourceField(_)
+        | ReadError::Unauthorized
         | ReadError::SourceUnavailable
         | ReadError::EntitlementRequired
         | ReadError::UpstreamToolRefused => ObserveError::SourceUnavailable,

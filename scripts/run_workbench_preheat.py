@@ -120,7 +120,7 @@ def reconcile(binary, folder, database, scope, evidence, end):
 
 def execute(folder, binary, minutes, seed):
     output = folder / "run"
-    output.mkdir()
+    output.mkdir(parents=True)
     database, scope = prepare_run(binary, output)
 
     def progress(minute, phase="advancing"):
@@ -149,6 +149,7 @@ def main():
             os.read(0, 1)
             os._exit(1)
         threading.Thread(target=stop_on_parent_exit, daemon=True).start()
+    folder.parent.mkdir(parents=True, exist_ok=True)
     # The worker holds its own lock across Web restarts until it has finished or seen EOF.
     with (folder.parent / ".worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

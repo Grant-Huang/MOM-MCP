@@ -1,0 +1,21 @@
+{
+  "source": "openmes",
+  "site": "WB",
+  "source_instance": "WB-MES",
+  "observed_at": "2026-12-12T03:35:00Z",
+  "material": {},
+  "lots": {},
+  "equipment": {},
+  "production_due": {
+    "ORDER-223": {
+      "work_order": "WO-223",
+      "basis": "work_order_due_timestamp",
+      "deadline": "2026-05-15T13:00:00Z",
+      "completed_at": "2026-05-15T13:45:00Z",
+      "cancelled": false
+    }
+  },
+  "work_order_delays": {
+    "ORDER-223": { "line": "LINE-B", "stops": [] }
+  }
+}

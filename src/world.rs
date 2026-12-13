@@ -63,6 +63,7 @@ fn now_rfc3339() -> String {
 impl World {
     /// 绑定到指定运行；运行不存在则启动失败（不静默降级）。
     pub fn new(scenarios: Scenarios, run: String) -> anyhow::Result<Self> {
+        scenarios.check_world_binding(&run)?;
         let world = Self { scenarios, run };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(

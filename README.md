@@ -93,7 +93,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 ## 部署环境待验收
 
-部署 Agent 请按 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) 在获授权的目标环境复跑并回传证据。
+部署 Agent 可按清单复测已授权工单快照、两种模拟运行绑定及本机预热接口。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。部署 Agent 请按 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) 在获授权的目标环境复跑并回传证据。
 
 ## 文档导航
 

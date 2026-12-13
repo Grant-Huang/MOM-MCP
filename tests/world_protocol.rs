@@ -386,3 +386,73 @@ async fn world_05_run_binding() {
         .unwrap();
     assert!(!status.success());
 }
+
+#[tokio::test]
+async fn world_binding_stderr_distinguishes_missing_run_and_site_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings_path = settings.to_str().unwrap();
+    // Provision the settings database the same way as the operator.
+    let created = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .args(["settings-stdio", "--site", "SITE-A", "--db", settings_path])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(settings.is_file(), "{created:?}");
+    let (ctl, _child) = spawn(&[
+        "--db",
+        db.to_str().unwrap(),
+        "--scenario-tools",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings_path,
+    ])
+    .await;
+    let opened = call(
+        &ctl,
+        "open_scenario",
+        json!({"scenario_id":"cnc","version":3}),
+    )
+    .await;
+    assert_eq!(opened["site_id"], "SITE-A", "{opened}");
+    let run = opened["run_id"].as_str().unwrap();
+    for (id, flags, message) in [
+        ("no-such-run", vec![], "run ID not found"),
+        (
+            run,
+            vec![],
+            "supply --production-site and --production-settings-db",
+        ),
+        (
+            run,
+            vec![
+                "--production-site",
+                "SITE-B",
+                "--production-settings-db",
+                settings_path,
+            ],
+            "--production-site does not match the frozen site",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+            .args(["stdio", "--db"])
+            .arg(&db)
+            .args(["--world-protocol", "--world-run", id])
+            .args(flags)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+    }
+}

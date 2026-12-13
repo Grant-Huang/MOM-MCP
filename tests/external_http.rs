@@ -120,7 +120,7 @@ async fn reads_and_classifies_odoo_and_openmes_http_responses() {
     for (id, expected) in [
         ("43", ReadError::NotVisible),
         ("44", ReadError::NotVisible),
-        ("45", ReadError::SourceUnavailable),
+        ("45", ReadError::Unauthorized),
         ("46", ReadError::SourceUnavailable),
         ("47", ReadError::InvalidResponse),
         ("48", ReadError::UnexpectedRecord),
@@ -354,9 +354,27 @@ fn rejects_cleartext_remote_sources_and_non_origin_urls() {
     ] {
         assert!(matches!(
             HttpOrderReader::new(source(url, HttpSourceKind::OpenMes)),
-            Err(ReadError::InvalidBinding)
+            Err(ReadError::InvalidSourceField("base_url"))
         ));
     }
+}
+
+#[test]
+fn reports_only_the_invalid_trusted_source_field() {
+    let mut config = source("https://example.test", HttpSourceKind::OpenMes);
+    config.token = "\ninvalid";
+    assert!(matches!(
+        HttpOrderReader::new(config),
+        Err(ReadError::InvalidSourceField("token"))
+    ));
+    let config = source(
+        "https://example.test",
+        HttpSourceKind::Odoo { database: "" },
+    );
+    assert!(matches!(
+        HttpOrderReader::new(config),
+        Err(ReadError::InvalidSourceField("database"))
+    ));
 }
 
 #[tokio::test]
@@ -538,7 +556,7 @@ async fn carbon_rest_enforces_exact_id_and_company_and_classifies_failures() {
         ("wrong-id", ReadError::UnexpectedRecord),
         ("duplicate", ReadError::InvalidResponse),
         ("missing-company", ReadError::InvalidResponse),
-        ("auth-error", ReadError::SourceUnavailable),
+        ("auth-error", ReadError::Unauthorized),
         ("bad,id", ReadError::InvalidBinding),
     ] {
         assert_eq!(reader.read_order(id).await, Err(expected), "{id}");

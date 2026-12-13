@@ -156,12 +156,19 @@ async fn local_only(request: Request, next: Next) -> Response {
         host.is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
     });
     // A cross-origin browser cannot submit this custom header without a CORS grant.
-    if !local
-        || !same_origin
-        || (request.method() == Method::POST
-            && request.headers().get("x-mom-workbench") != Some(&HeaderValue::from_static("1")))
+    let rejection = if !local {
+        Some("LOOPBACK_HOST_REQUIRED")
+    } else if !same_origin {
+        Some("ORIGIN_MISMATCH")
+    } else if request.method() == Method::POST
+        && request.headers().get("x-mom-workbench") != Some(&HeaderValue::from_static("1"))
     {
-        return StatusCode::FORBIDDEN.into_response();
+        Some("WORKBENCH_HEADER_REQUIRED")
+    } else {
+        None
+    };
+    if let Some(code) = rejection {
+        return (StatusCode::FORBIDDEN, Json(json!({"error":code}))).into_response();
     }
     let mut response = next.run(request).await;
     response
@@ -227,8 +234,18 @@ async fn snapshot(
     Ok(Json(evidence))
 }
 
-async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Reply<Value> {
-    let folder = service.folder(&plan.id)?;
+async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Response {
+    let Ok(folder) = service.folder(&plan.id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"INVALID_PLAN_ID"})),
+        )
+            .into_response();
+    };
+    submit_plan(service, plan, folder).await.into_response()
+}
+
+async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<Value> {
     if plan.target != "mock" || !(1..=10_080).contains(&plan.minutes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }

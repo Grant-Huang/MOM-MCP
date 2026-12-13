@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import time
@@ -184,7 +185,7 @@ def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None):
         require(fork["run_id"] != run and fork["committed_minute"] == end, fork)
         for field in ("event_cursor", "business_cursor", "scenario_fingerprint"):
             require(fork[field] == snapshot[field], (field, fork, snapshot))
-        evidence = {"status": status, "snapshot": snapshot["snapshot_id"], "restored_run": fork["run_id"],
+        evidence = {"status": status, "snapshot": snapshot["snapshot_id"], "run_id": fork["run_id"], "restored_run": fork["run_id"],
                     "daily": daily, "repair_requests": repair_requests,
                     "advance_seconds": round(time.monotonic() - started, 2)}
     return evidence
@@ -245,6 +246,11 @@ def main():
     require(snapshot["watermarks"]["committed_minute"] == END, snapshot["watermarks"])
     save_json(output / "snapshot.json", snapshot)
     save_json(output / "run-evidence.json", evidence)
+    # Reopen the restored run with its frozen start time.
+    launch = [str(binary), "stdio", "--db", str(database), "--world-protocol",
+              "--world-run", evidence["run_id"], "--production-site", "SITE-A",
+              "--production-settings-db", str(output / "settings.sqlite")]
+    print(shlex.join(launch))
 
 
 if __name__ == "__main__":

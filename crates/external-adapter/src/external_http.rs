@@ -40,12 +40,24 @@ pub struct HttpSource<'a> {
 #[derive(Debug, Eq, PartialEq)]
 pub enum ReadError {
     InvalidBinding,
+    InvalidSourceField(&'static str),
+    Unauthorized,
     SourceUnavailable,
     EntitlementRequired,
     UpstreamToolRefused,
     NotVisible,
     InvalidResponse,
     UnexpectedRecord,
+}
+
+impl ReadError {
+    // Only the trusted caller receives this classification. Upstream bodies stay private.
+    fn for_http_status(status: StatusCode) -> Self {
+        match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Self::Unauthorized,
+            _ => Self::SourceUnavailable,
+        }
+    }
 }
 
 pub struct HttpOrderReader<'a> {
@@ -56,8 +68,8 @@ pub struct HttpOrderReader<'a> {
 
 impl<'a> HttpOrderReader<'a> {
     pub fn new(source: HttpSource<'a>) -> Result<Self, ReadError> {
-        use ReadError::InvalidBinding;
-        let origin = Url::parse(source.base_url).map_err(|_| InvalidBinding)?;
+        use ReadError::InvalidSourceField;
+        let origin = Url::parse(source.base_url).map_err(|_| InvalidSourceField("base_url"))?;
         let loopback = origin
             .host_str()
             .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
@@ -69,27 +81,38 @@ impl<'a> HttpOrderReader<'a> {
             || origin.query().is_some()
             || origin.fragment().is_some()
             || origin.path() != "/"
-            || [source.tenant, source.site, source.instance, source.token]
-                .iter()
-                .any(|value| value.trim().is_empty())
-            || HeaderValue::from_str(source.token).is_err()
         {
-            return Err(InvalidBinding);
+            return Err(InvalidSourceField("base_url"));
+        }
+        for (name, value) in [
+            ("tenant", source.tenant),
+            ("site", source.site),
+            ("instance", source.instance),
+            ("token", source.token),
+        ] {
+            if value.trim().is_empty() {
+                return Err(InvalidSourceField(name));
+            }
+        }
+        if HeaderValue::from_str(source.token).is_err() {
+            return Err(InvalidSourceField("token"));
         }
         if let HttpSourceKind::Odoo { database } = source.kind
             && (database.trim().is_empty() || HeaderValue::from_str(database).is_err())
         {
-            return Err(InvalidBinding);
+            return Err(InvalidSourceField("database"));
         }
         if let HttpSourceKind::CarbonRest {
             company,
             project_key,
         } = source.kind
-            && (!valid_carbon_id(company)
-                || project_key.trim().is_empty()
-                || HeaderValue::from_str(project_key).is_err())
         {
-            return Err(InvalidBinding);
+            if !valid_carbon_id(company) {
+                return Err(InvalidSourceField("company"));
+            }
+            if project_key.trim().is_empty() || HeaderValue::from_str(project_key).is_err() {
+                return Err(InvalidSourceField("project_key"));
+            }
         }
         let client = Client::builder()
             .redirect(Policy::none())
@@ -195,7 +218,7 @@ impl<'a> HttpOrderReader<'a> {
             .await
             .map_err(|_| SourceUnavailable)?;
         if response.status() != StatusCode::OK {
-            return Err(SourceUnavailable);
+            return Err(ReadError::for_http_status(response.status()));
         }
         let payload = read_json(response).await?;
         match payload.as_array().map(Vec::as_slice) {
@@ -266,7 +289,7 @@ impl<'a> HttpOrderReader<'a> {
                 return Err(NotVisible);
             }
             (_, StatusCode::OK) => {}
-            _ => return Err(SourceUnavailable),
+            (_, status) => return Err(ReadError::for_http_status(status)),
         }
         Ok((source, read_json(response).await?))
     }
