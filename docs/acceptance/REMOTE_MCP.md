@@ -46,3 +46,10 @@ cargo test --locked --example analysis_snapshot --test world_protocol
 本地验收使用脱敏测试快照与短期生成的随机令牌。检查大写及小写路由、初始化和工具发现、证据读回、越权引用、禁止写操作、错误令牌及浏览器 Origin（请求来源）拒绝。另验证指定代理 Host 可以访问、非法 Host 被拒绝、非回环监听和公开令牌文件无法启动。正式发布须在目标 HTTPS 地址上由独立外部客户端重复连接、调用和拒绝检查。 [功能地图](../feature-map.toml) · [工单只读闭环](WORK_ORDER_DELAY.md)
 
 验收项 `ADAPTER-WQ-01` 对照 v1.2 草案 C15–C19，检查卡片结构、未知及挂起操作、参数校验、快照时间、工具白名单和双入口结果等价。Rust 测试补验明确已存在但被授权范围排除的工单、歧义、回包大小上限以及既有模拟世界协议。AgentPod 实际客户端联调、生产 HTTPS 和员工身份动态撤权仍待验收。
+
+
+## 本地双快照对照
+
+`fixtures/work-order-delay-demo.json` 对应 WA 的 `WO-123` / `WO-124`，`fixtures/work-order-delay-demo-b.json` 对应 WB 的 `WO-223`。两份均为合成样本。分别用独立的 `analysis_snapshot <文件> --world-card-v1-2` 连接。核对各自的站点及工单。用对方的工单号或上一次连接返回的工单引用查询，应得到 `NOT_VISIBLE`。部署 D3 使用真实的受限身份、授权快照和撤权流程。
+
+工单快照可从这两个样本的结构开始准备。保留来源、站点、观测时间、空集合 `material`、`lots`、`equipment`，以及按同一内部引用建立的 `production_due` 与 `work_order_delays`。仅保留授权范围内的记录。每条迟交记录的引用需要对应一笔交期记录。`analysis-snapshot.json` 用于通用分析，它未提供工单迟交投影。

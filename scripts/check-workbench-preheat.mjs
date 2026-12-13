@@ -46,9 +46,16 @@ try {
     "x-mom-workbench":"1", ...headers},body:JSON.stringify(body)});
   assert.equal((await post(known)).status, 422);
   assert.equal((await post({...known, target:"mock", minutes:10081})).status, 422);
-  assert.equal((await post({...known, target:"mock"}, {origin:"https://other.invalid"})).status, 403);
-  assert.equal((await api("jobs", {method:"POST", headers:{"content-type":"application/json"},
-    body:JSON.stringify({...known,target:"mock"})})).status, 403);
+  const invalid = await post({...known, id:"invalid", target:"mock"});
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), {error:"INVALID_PLAN_ID"});
+  const crossOrigin = await post({...known, target:"mock"}, {origin:"https://other.invalid"});
+  assert.equal(crossOrigin.status, 403);
+  assert.deepEqual(await crossOrigin.json(), {error:"ORIGIN_MISMATCH"});
+  const missingHeader = await api("jobs", {method:"POST", headers:{"content-type":"application/json"},
+    body:JSON.stringify({...known,target:"mock"})});
+  assert.equal(missingHeader.status, 403);
+  assert.deepEqual(await missingHeader.json(), {error:"WORKBENCH_HEADER_REQUIRED"});
 
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage({viewport:{width:1240,height:850}});
@@ -164,6 +171,12 @@ try {
   assert.ok((await fetch(server.base + "/about")).ok);
   assert.ok((await fetch(server.base + "/acceptance")).ok);
   assert.ok((await fetch(server.base + "/docs/acceptance/MOCK_PREHEAT_WORKBENCH.md")).ok);
+
+  const nested = join(root, "manual", "missing-parent", "job");
+  const direct = spawnSync("python3", ["-B", worker, nested, binary, "1", "43"],
+    {encoding:"utf8",timeout:15_000});
+  assert.equal(direct.status, 0, direct.error?.message ?? direct.stderr);
+  assert.equal(JSON.parse(await readFile(join(nested, "evidence.json"), "utf8")).minutes, 1);
 
   const abandoned = join(root, "abandoned");
   await mkdir(abandoned);

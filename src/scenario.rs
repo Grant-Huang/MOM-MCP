@@ -1236,6 +1236,33 @@ impl Scenarios {
         Ok(())
     }
 
+    // Startup diagnostics stay on the launcher side. Dispatch still masks site mismatches.
+    pub(crate) fn check_world_binding(&self, run: &str) -> anyhow::Result<()> {
+        let snapshot: Option<Option<String>> = self
+            .connect()?
+            .query_row(
+                "SELECT s.snapshot FROM scenario_runs r
+             LEFT JOIN scenario_run_settings s ON r.id = s.run WHERE r.id = ?1",
+                [run],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let snapshot = snapshot.ok_or_else(|| anyhow::anyhow!(
+            "Cannot bind the world to the requested run: run ID not found in the supplied database"
+        ))?;
+        if let Some(snapshot) = snapshot {
+            let settings: RunSettings = serde_json::from_str(&snapshot)?;
+            let source = self.production.as_ref().ok_or_else(|| anyhow::anyhow!(
+                "Cannot bind the world to the requested run: supply --production-site and --production-settings-db for this site-bound run"
+            ))?;
+            anyhow::ensure!(
+                source.site.id() == settings.site(),
+                "Cannot bind the world to the requested run: --production-site does not match the frozen site"
+            );
+        }
+        Ok(())
+    }
+
     /// Only the host startup arguments can enable a run-bound read channel.
     pub fn bind_read_only_run(mut self, selector: Option<String>) -> anyhow::Result<Self> {
         if let Some(run) = selector {

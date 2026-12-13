@@ -101,10 +101,10 @@ impl HttpOrderReader<'_> {
                 return Err(if error["name"] == "odoo.exceptions.AccessError" {
                     ReadError::NotVisible
                 } else {
-                    ReadError::SourceUnavailable
+                    ReadError::Unauthorized
                 });
             }
-            _ => return Err(ReadError::SourceUnavailable),
+            status => return Err(ReadError::for_http_status(status)),
         }
         let work_order = single_row(read_json(response).await?)?;
         if positive_id(&work_order["id"])? != work_order_id {
@@ -174,7 +174,7 @@ impl HttpOrderReader<'_> {
             .await
             .map_err(|_| ReadError::SourceUnavailable)?;
         if response.status() != reqwest::StatusCode::OK {
-            return Err(ReadError::SourceUnavailable);
+            return Err(ReadError::for_http_status(response.status()));
         }
         let row = single_row(read_json(response).await?)?;
         let observed_id = positive_id(&row["id"])?;

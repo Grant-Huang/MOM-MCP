@@ -11,6 +11,23 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 
 浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。三个外部 MES 选项置灰，服务端也只接受 Mock MES。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
+## 本机提交接口
+
+`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 10080，`seed` 为 32 位无符号整数，`target` 为 `mock`。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+
+```sh
+mom_workbench_url=http://127.0.0.1:4173
+mom_workbench_id=$(openssl rand -hex 16)
+curl --fail-with-body -sS "$mom_workbench_url/api/preheat/jobs" \
+  -H 'Content-Type: application/json' -H 'x-mom-workbench: 1' \
+  -H "Origin: $mom_workbench_url" \
+  --data "{\"id\":\"$mom_workbench_id\",\"minutes\":1,\"seed\":43,\"target\":\"mock\"}"
+```
+
+- 无效 `id` 返回 400 和 `INVALID_PLAN_ID`。非回环主机、跨源请求及缺少提交标记分别返回 403 和 `LOOPBACK_HOST_REQUIRED`、`ORIGIN_MISMATCH`、`WORKBENCH_HEADER_REQUIRED`。这些原因在 JSON 的 `error` 字段。
+- 外部写入目标或超限运行返回 422。冲突任务返回 409。相同编号和参数可重复提交并取回同一任务。
+- 直接运行受信预热脚本时可指定尚未创建的多级目标目录。若目标已包含 `run` 子目录，脚本拒绝覆盖。
+
 ## 验收清单
 
 | 核查项 | 通过条件 |

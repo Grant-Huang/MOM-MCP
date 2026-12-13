@@ -231,6 +231,29 @@ mod tests {
     }
 
     #[test]
+    fn deployment_fixtures_isolate_site_and_work_order_references() {
+        let a = scoped(&serde_json::from_slice(SNAPSHOT).unwrap());
+        let b = scoped(
+            &serde_json::from_str(include_str!("../../fixtures/work-order-delay-demo-b.json"))
+                .unwrap(),
+        );
+        for (own, other, order, site) in [(&a, &b, "WO-123", "WA"), (&b, &a, "WO-223", "WB")] {
+            let args = json!({"order_number":order});
+            let found = run(own, &FIND, args.clone());
+            assert_eq!(found["ok"], true);
+            assert_eq!(run(other, &FIND, args)["code"], "NOT_VISIBLE");
+            let reference = json!({"reference":found["data"]["reference"]});
+            assert_eq!(run(own, &DELAY, reference.clone())["ok"], true);
+            assert_eq!(run(other, &DELAY, reference)["code"], "NOT_VISIBLE");
+            let card = describe(own);
+            assert_eq!(
+                card["capabilities"]["operations"][0]["scope"]["limits"][0]["value"],
+                site
+            );
+        }
+    }
+
+    #[test]
     fn world_card_revision_tracks_verified_source_metadata_without_changing_query_data() {
         let mut data: Value = serde_json::from_slice(SNAPSHOT).unwrap();
         let legacy = scoped(&data);

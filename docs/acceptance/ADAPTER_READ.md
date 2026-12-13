@@ -150,3 +150,6 @@ AgentNexus 系列 #251 已合并单站点探针，默认模式仍要求三源。
 ## Adapter 与 Mock 工单读取意图预验收
 
 运行 `cargo test --locked --test stdio adapter_and_mock_read_the_same_work_order_intent -- --exact`。 GitHub Actions 的 Acceptance 工作流在 `adapter-contracts` 中运行同一条命令。在同一验收用例中，Mock 走实际 stdio MCP 工具发现及 `get_work_order`，Adapter 走授权路由以及 OpenMES、Odoo 和 Carbon 社区 REST 回环接口。各路径读取相同显示号 `WO-1`，保留 Mock 的 `planned`、OpenMES 的 `ACCEPTED`、Odoo 的 `confirmed` 和 Carbon 的 `Ready`。Adapter 输出来源实例及世界内不透明引用，规范状态为空。Mock 缺失工单、来源对象不可见及来源不可用分别校验各自结果。正式联调仍需由共同宿主验证跨世界授权、来源标识、能力声明和公开错误包络。
+
+
+部署检查时，受信适配器的来源读取将 HTTP 401 和来源授权拒绝归为 `Unauthorized`，连接失败、超时和服务端故障归为 `SourceUnavailable`。OpenMES 用于遮蔽记录的 403 与 404 仍归为 `NotVisible`，Odoo 明确的记录访问拒绝也按不可见处理。配置检查可报告首个非法字段名（如 `base_url` 或 `token`）。验收程序仅向受信操作者报告分类和字段名，Observe 继续对外映射来源失败并省略上游内容。D1 的 401 检查在 MOM-MCP 自己的 HTTPS 入口执行，D4 的来源错误检查在适配器上执行。

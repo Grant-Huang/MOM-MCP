@@ -464,7 +464,7 @@ async fn reads_atomic_odoo_relation_with_fixed_fields_and_scoped_errors() {
         (45, ReadError::InvalidResponse),
         (46, ReadError::UnexpectedRecord),
         (47, ReadError::NotVisible),
-        (48, ReadError::SourceUnavailable),
+        (48, ReadError::Unauthorized),
         (49, ReadError::SourceUnavailable),
         (0, ReadError::InvalidBinding),
     ] {

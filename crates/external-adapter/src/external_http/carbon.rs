@@ -31,7 +31,7 @@ impl HttpOrderReader<'_> {
             return Err(ReadError::EntitlementRequired);
         }
         if !response.status().is_success() {
-            return Err(ReadError::SourceUnavailable);
+            return Err(ReadError::for_http_status(response.status()));
         }
         if response.headers().contains_key("mcp-session-id") {
             return Err(ReadError::InvalidResponse);

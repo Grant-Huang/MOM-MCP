@@ -7,14 +7,15 @@ id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs"]
+# Covers scoped snapshots, startup binding and trusted upstream diagnostics.
+tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
 [[workbench_case]]
 id = "MOCK-PREHEAT-WEB-01"
 spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
 features = ["F05", "F08", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
-# Covers shared navigation, configured site settings, snapshot return, local fonts and retry.
+# Covers shared navigation, configured site settings, snapshot return, local fonts, retry and local submission rejections.
 tests = ["scripts/check-workbench-preheat.mjs", "scripts/check-default-start.mjs", "scripts/check-document-routes.mjs"]
 
 [[case]]
