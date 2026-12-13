@@ -36,7 +36,7 @@
 
 ### 绑定运行的分析查询
 
-在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。省略 `--world-analysis-reads` 时，模拟连接继续使用三个基础只读工具。
+在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。基础连接默认使用三个只读工具，设备清单可独立启用。
 
 启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
 
