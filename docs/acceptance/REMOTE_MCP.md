@@ -2,7 +2,9 @@
 
 README 的[外部系统接入](../../README.md#外部系统接入)提供本地快速验证和客户端配置。本候选已通过本地协议和权限验收，外部 HTTPS 域名和部署目标尚未配置。
 
-对外路径为 `/MCP`，小写 `/mcp` 同样可用。后端使用标准 Streamable HTTP，逐请求校验 Bearer 集成令牌。默认开放 `find_work_order` 和 `read_work_order_delay`，数据来自部署方指定的一份已授权快照。端点使用无会话的 HTTP 请求响应模式。加 `--world-card-v1-2` 可在同一地址试用 v1.2 能力卡片和查询。 [命名查询请求与回包](../WORLD_PROTOCOL.md#v12-命名查询改造方案)
+对外路径为 `/MCP`，小写 `/mcp` 同样可用。后端使用标准 Streamable HTTP，逐请求校验 Bearer 集成令牌。默认开放普通工单工具及 v1.2 能力卡片和命名查询，数据来自部署方指定的一份已授权快照。端点使用无会话的 HTTP 请求响应模式。独立服务与联合启动均可加 `--no-world-card-v1-2`，仅发布 `find_work_order` 和 `read_work_order_delay`。 [命名查询请求与回包](../WORLD_PROTOCOL.md#v12-命名查询改造方案)
+
+默认启动读取快照中的 `work_order_delays` 工单投影。没有可见工单时可提供空对象。缺少该字段的通用分析快照会在启动时被拒绝。来源映射明确暂停时可使用 `--world-work-orders-disconnected`。
 
 这一版为服务到服务接入使用单独令牌，每个对接范围独立运行服务。员工身份映射、动态权限和 OAuth 登录仍由后续宿主联调。更换范围或收回访问时，由部署方替换令牌和授权快照，重启服务。快照标明观测时间，查询不实时读源。
 
@@ -36,8 +38,8 @@ mom.example.com {
 node --test docs/references/mcp/analysis-live-snapshot.test.mjs docs/references/mcp/analysis-native.test.mjs
 cargo build --locked --example analysis_snapshot
 node scripts/check-remote-mcp.mjs
-node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2
-node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2 --world-work-orders-disconnected
+node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --no-world-card-v1-2
+node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-work-orders-disconnected
 cargo test --locked --example analysis_snapshot --test world_protocol
 ```
 

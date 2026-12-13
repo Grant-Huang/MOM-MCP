@@ -9,11 +9,19 @@ from run_weekly_des import ROOT, mcp, require, save_json
 def check(binary, own, outside, known, missing_stop=False):
     with mcp(binary, str(own), "--work-order-assistant") as (call, exchange):
         tools = exchange("tools/list", {})["tools"]
-        require({tool["name"] for tool in tools} == {"find_work_order", "read_work_order_delay"}, tools)
+        require({tool["name"] for tool in tools} == {
+            "find_work_order", "read_work_order_delay",
+            "world.describe", "world.observe", "world.query", "world.subscribe",
+        }, tools)
         require(all(tool["annotations"]["readOnlyHint"] is True for tool in tools), tools)
         found = call("find_work_order", order_number=known.lower())
         require(found["work_order"] == known and found["source"] == "openmes", found)
         read = call("read_work_order_delay", reference=found["reference"])
+        card = call("world.describe")["capabilities"]
+        require(card["card_version"] == "1.2", card)
+        query = call("world.query", operation="mes.work_order.read_delay",
+                     arguments={"reference": found["reference"]})
+        require(query["data"] == read, query)
         evidence = read["evidence"]
         require(evidence["due"]["outcome"] == "completed_late" and evidence["late_seconds"] == 1800, read)
         require(evidence["root_cause"] == "not_established" and len(evidence["stops"]) == 1, read)

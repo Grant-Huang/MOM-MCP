@@ -15,11 +15,12 @@ const secretPath = join(temporary, "credential");
 await writeFile(secretPath, credential + "\n", { mode: 0o600 });
 const binary = resolve(process.argv[2] ?? "target/debug/examples/analysis_snapshot");
 const snapshot = resolve(process.argv[3] ?? "fixtures/work-order-delay-demo.json");
-const withCard = process.argv.includes("--world-card-v1-2");
+const withCard = !process.argv.includes("--no-world-card-v1-2");
+const explicitCard = process.argv.includes("--world-card-v1-2");
 const disconnected = process.argv.includes("--world-work-orders-disconnected");
 const publicHost = "mom-mcp.example";
 const child = spawn(binary, [snapshot, "--http-listen", "127.0.0.1:0", "--http-token-file", secretPath,
-  "--http-host", publicHost, ...(withCard ? ["--world-card-v1-2"] : []),
+  "--http-host", publicHost, ...(!withCard ? ["--no-world-card-v1-2"] : explicitCard ? ["--world-card-v1-2"] : []),
   ...(disconnected ? ["--world-work-orders-disconnected"] : [])],
   { stdio: ["ignore", "ignore", "pipe"] });
 const closed = once(child, "exit");
@@ -176,6 +177,11 @@ try {
   });
   assert.equal(await withHost(publicHost), 200);
   assert.ok([400, 403].includes(await withHost("unapproved.example")));
+  const badProjection = spawnSync(binary,
+    ["fixtures/analysis-snapshot.json", "--http-listen", "127.0.0.1:0", "--http-token-file", secretPath],
+    { encoding: "utf8", timeout: 5000 });
+  assert.notEqual(badProjection.status, 0);
+  assert.match(badProjection.stderr, /requires a work-order delay projection/);
   const badBind = spawnSync(binary,
     [snapshot, "--http-listen", "0.0.0.0:0", "--http-token-file", secretPath], { encoding: "utf8", timeout: 5000 });
   assert.notEqual(badBind.status, 0);
