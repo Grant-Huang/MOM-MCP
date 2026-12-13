@@ -49,17 +49,47 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 将客户端的服务地址填为 `http://127.0.0.1:4181/MCP`，令牌从该临时文件取得。外部部署使用预先授权的业务快照、独立集成令牌和 HTTPS 反向代理。 [部署和验收说明](docs/acceptance/REMOTE_MCP.md) · [工单迟交原型与复跑](docs/acceptance/WORK_ORDER_DELAY.md)
 
-远程 `/MCP`、`/mcp` 和 `--work-order-assistant` 工单连接默认开启 v1.2 能力卡片。联合启动和独立快照服务都支持加 `--no-world-card-v1-2`，此时工单连接只发布普通工具。标准输入输出的通用分析连接提供原有分析工具，如需切换为工单卡片通道，显式加 `--world-card-v1-2`。客户端调用 `world.describe` 读取能力，再用 `world.query` 依次执行 `mes.work_order.find` 和 `mes.work_order.read_delay`。两次查询都返回业务快照的观测时点。候选已在 MOM-MCP 侧验证，AgentPod 实际接入仍待联调。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
+`analysis_snapshot` 在 HTTP 模式和使用 `--work-order-assistant` 的工单模式中默认提供 v1.2 能力卡片。用 `--no-world-card-v1-2` 可保留普通工单工具。读取 v1.2 卡片后，客户端可用 `world.query` 按工单号查找，再用返回的引用读取迟交证据。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
 ### AgentPod 接入方式
 
+标准输入输出（stdio）是 AgentPod 启动本机子进程并与它交换请求的方式。先根据用途选择可执行文件。
+
 | 目的 | AgentPod 配置 | 数据输入 |
 | --- | --- | --- |
-| 查询真实来源的工单快照 | 推荐配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。远程默认提供 v1.2 能力卡片。 | MOM-MCP 部署方提供已授权的快照 JSON。 |
-| 用本机子进程查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的快照 JSON。 |
-| 观察模拟运行和续读事件 | `command` 指向 `mom-mcp`，`args` 为 `["stdio", "--db", "<运行数据库>", "--world-protocol", "--world-run", "<运行ID>"]`。 | 同一次已创建运行的 SQLite 数据库与实际运行 ID。 |
+| 远程查询工单快照 | 配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。 | 部署方提供已授权的 JSON 快照，HTTP 工单连接默认提供 v1.2 卡片。 |
+| 在本机查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的 JSON 快照。用 `world.describe` 和 `world.query` 查工单及迟交证据。 |
+| 观察模拟运行、续读事件 | `command` 指向 `mom-mcp`，`args` 从 `stdio` 开始，按下方对应的运行类型填写。 | 包含该运行的 SQLite 数据库和实际运行 ID。用 `world.describe`、`world.observe`、`world.subscribe`。 |
 
-`--world-card-v1-2` 属于 `analysis_snapshot`，`--world-protocol` 和 `--world-run` 属于 `mom-mcp stdio`。直接运行 `mom-mcp stdio --db probe.sqlite3` 通常用于探针验收，只提供 `get_probe` 和 `set_probe`。要订阅模拟事件，请使用实际的运行数据库和运行 ID。 [两种协议入口与启动校验](docs/WORLD_PROTOCOL.md#接入模式)
+先在仓库根目录构建两个可执行文件：
+
+```sh
+cargo build --locked --bin mom-mcp --example analysis_snapshot
+```
+
+**查询已授权的工单快照。** 本机示例使用脱敏快照，部署时替换成实际授权的 JSON 文件。
+
+```sh
+target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
+  --world-card-v1-2
+```
+
+**观察未绑定站点的模拟运行。** 将 `MOM_UNBOUND_RUN_ID` 设为该数据库中已创建的未绑定运行 ID，并替换数据库路径。
+
+```sh
+target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
+  --world-protocol --world-run "$MOM_UNBOUND_RUN_ID"
+```
+
+**观察已绑定站点的模拟运行。** 将 `MOM_BOUND_RUN_ID` 设为已绑定 `SITE-A` 的运行 ID。替换数据库路径，并填入创建运行时采用的站点及其设置库路径。
+
+```sh
+target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
+  --world-protocol --world-run "$MOM_BOUND_RUN_ID" \
+  --production-site SITE-A --production-settings-db /srv/mom-mcp/site-settings.sqlite3
+```
+
+站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
 
 ## 部署环境待验收
 
