@@ -50,6 +50,16 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 远程 `/MCP`、`/mcp` 和 `--work-order-assistant` 工单连接默认开启 v1.2 能力卡片。联合启动和独立快照服务都支持加 `--no-world-card-v1-2`，此时工单连接只发布普通工具。标准输入输出的通用分析连接提供原有分析工具，如需切换为工单卡片通道，显式加 `--world-card-v1-2`。客户端调用 `world.describe` 读取能力，再用 `world.query` 依次执行 `mes.work_order.find` 和 `mes.work_order.read_delay`。两次查询都返回业务快照的观测时点。候选已在 MOM-MCP 侧验证，AgentPod 实际接入仍待联调。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
+### AgentPod 接入方式
+
+| 目的 | AgentPod 配置 | 数据输入 |
+| --- | --- | --- |
+| 查询真实来源的工单快照 | 推荐配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。远程默认提供 v1.2 能力卡片。 | MOM-MCP 部署方提供已授权的快照 JSON。 |
+| 用本机子进程查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的快照 JSON。 |
+| 观察模拟运行和续读事件 | `command` 指向 `mom-mcp`，`args` 为 `["stdio", "--db", "<运行数据库>", "--world-protocol", "--world-run", "<运行ID>"]`。 | 同一次已创建运行的 SQLite 数据库与实际运行 ID。 |
+
+`--world-card-v1-2` 属于 `analysis_snapshot`，`--world-protocol` 和 `--world-run` 属于 `mom-mcp stdio`。直接运行 `mom-mcp stdio --db probe.sqlite3` 通常用于探针验收，只提供 `get_probe` 和 `set_probe`。要订阅模拟事件，请使用实际的运行数据库和运行 ID。 [两种协议入口与启动校验](docs/WORLD_PROTOCOL.md#接入模式)
+
 ## 部署环境待验收
 
 部署 Agent 请按 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) 在获授权的目标环境复跑并回传证据。

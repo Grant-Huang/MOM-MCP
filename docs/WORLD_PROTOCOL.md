@@ -1,6 +1,17 @@
 # 世界协议服务
 
-`stdio --world-protocol --world-run <RUN>` 启动一个只服务单个运行的只读进程，向外部 Agent 平台暴露三个工具：
+## 接入模式
+
+| 用途 | 服务入口 | 握手预期 |
+| --- | --- | --- |
+| 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
+| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口不声明 v1.2 能力卡片。 |
+
+`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
+
+## 模拟运行入口
+
+`mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>` 启动一个只服务单个运行的只读进程，向外部 Agent 平台暴露三个工具：
 
 | 工具 | 作用 |
 |---|---|
@@ -19,7 +30,7 @@
 ## 规范与一致性检查
 
 线上格式、错误码、版本协商和一致性检查项 C01–C09 以 AgentPod 仓库的 `docs/WORLD_PROTOCOL.md` 为准。
-一致性检查可在 AgentPod 中用 `npx tsx server/world/conformance-cli.ts -- <本程序> stdio --world-protocol --world-run <RUN>` 运行。
+一致性检查可在 AgentPod 中用 `npx tsx server/world/conformance-cli.ts -- <mom-mcp 路径> stdio --db <运行数据库> --world-protocol --world-run <RUN>` 运行。
 
 ## 已知限制
 
