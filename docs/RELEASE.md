@@ -32,7 +32,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp bash scripts/check-p15-release.sh <candid
 
 ```sh
 cargo build --release --locked
-./target/release/mom-mcp web --db ./acceptance.sqlite3
+./target/release/mom-mcp web --acceptance-only --db ./acceptance.sqlite3
 ```
 
 终端打印监听地址，默认绑定 `127.0.0.1:4173`。用页面查看场景和模拟状态。需要推进仿真或回放诊断时，在隔离的测试数据库上追加 `--control-tools`。常规验收台仅保留查询和行业操作。
