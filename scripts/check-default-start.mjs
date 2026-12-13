@@ -72,6 +72,10 @@ try {
   assert.deepEqual(await (await fetch(web+"/api/preheat/jobs")).json(),[]);
   assert.equal((await fetch(mcp+"/")).status,404);
   assert.equal((await fetch(mcp+"/api/preheat/jobs")).status,404);
+  assert.equal((await fetch(mcp+"/ui.css")).status,404);
+  assert.equal((await fetch(web+"/ui/fonts/not-a-font.woff2")).status,404);
+  assert.equal((await fetch(web+"/settings")).status,404);
+  assert.match(homepage, /data-nav="settings"[^>]* hidden>/);
   for (const path of ["/mcp","/MCP"]) {
     assert.equal((await exchange(mcp,path,null,publicHost)).status,401);
     assert.equal((await exchange(mcp,path,"0".repeat(64),publicHost)).status,401);

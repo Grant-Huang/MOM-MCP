@@ -14,6 +14,7 @@ id = "MOCK-PREHEAT-WEB-01"
 spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
 features = ["F05", "F08", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
+# Covers shared navigation, configured site settings, snapshot return, local fonts and retry.
 tests = ["scripts/check-workbench-preheat.mjs", "scripts/check-default-start.mjs", "scripts/check-document-routes.mjs"]
 
 [[case]]

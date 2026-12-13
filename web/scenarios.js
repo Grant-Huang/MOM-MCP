@@ -6,7 +6,7 @@ let busy = false;
 let controlEnabled = false;
 
 function show(value) {
-  $("response").textContent = JSON.stringify(value, null, 2);
+  momUI.result($("response"), value.ok ? "操作完成" : "操作未成功", value.ok ? "success" : "error", value);
 }
 
 function controls() {
@@ -34,6 +34,7 @@ function controls() {
 function clearSearch() {
   $("tool").replaceChildren();
   $("contract").textContent = "";
+  $("contract-details").hidden = true;
   $("arguments").value = "{}";
 }
 
@@ -62,7 +63,7 @@ async function request(name, args = {}) {
 async function action(callback) {
   if (busy) return;
   busy = true;
-  $("response").textContent = "正在处理";
+  momUI.result($("response"), "正在处理", "info");
   controls();
   try {
     show(await callback());
@@ -141,10 +142,14 @@ $("search").onsubmit = (event) => {
   });
 };
 
-$("tool").onchange = () => { $("contract").textContent = ""; };
+$("tool").onchange = () => { $("contract-details").hidden = true; };
 $("describe").onclick = () => action(async () => {
   const result = await request("describe_tool", { run_id: $("run").value, name: $("tool").value });
-  if (result.ok) $("contract").textContent = JSON.stringify(result.tool, null, 2);
+  if (result.ok) {
+    $("contract").textContent = JSON.stringify(result.tool, null, 2);
+    $("contract-details").hidden = false;
+    $("contract-details").open = true;
+  }
   return result;
 });
 

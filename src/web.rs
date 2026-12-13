@@ -3,7 +3,11 @@ use std::{path::PathBuf, time::Duration};
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header::HOST, uri::Authority},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CONTENT_TYPE, HOST},
+        uri::Authority,
+    },
     response::{Html, IntoResponse},
     routing::{get, post},
 };
@@ -22,6 +26,72 @@ struct Bridge {
     control_tools: bool,
     settings: Option<crate::settings::Settings>,
     production: Option<crate::production_settings::Source>,
+    ui: Ui,
+}
+
+#[derive(Clone, Copy)]
+struct Ui {
+    workbench: bool,
+    settings: bool,
+}
+
+impl Ui {
+    // Only local, compile-time page content is inserted into the shared shell.
+    fn page(self, body: &str, page: &str, title: &str, admin: bool) -> Html<String> {
+        let main = self.workbench && !admin;
+        let hidden = |visible| if visible { "" } else { "hidden" };
+        let shell = include_str!("../web/shell.html")
+            .replace("{{page}}", page)
+            .replace("{{mode}}", if main { "work" } else { "admin" })
+            .replace("{{crumb}}", title)
+            .replace(
+                "{{context}}",
+                if self.workbench {
+                    "本地 Mock MES"
+                } else {
+                    "本地验收"
+                },
+            )
+            .replace("{{work-hidden}}", hidden(main))
+            .replace("{{admin-hidden}}", hidden(!main))
+            .replace("{{workbench-hidden}}", hidden(self.workbench))
+            .replace("{{settings-hidden}}", hidden(self.settings));
+        Html(
+            body.replace("<!-- ui-shell -->", &shell)
+                .replace("<!-- /ui-shell -->", "</div></div>"),
+        )
+    }
+}
+
+async fn ui_font(Path(file): Path<String>) -> impl IntoResponse {
+    let (mime, content): (_, &'static [u8]) = match file.as_str() {
+        "dm-sans-latin-wght-normal.woff2" => (
+            "font/woff2",
+            include_bytes!("../web/fonts/dm-sans-latin-wght-normal.woff2"),
+        ),
+        "plus-jakarta-sans-latin-wght-normal.woff2" => (
+            "font/woff2",
+            include_bytes!("../web/fonts/plus-jakarta-sans-latin-wght-normal.woff2"),
+        ),
+        "jetbrains-mono-latin-wght-normal.woff2" => (
+            "font/woff2",
+            include_bytes!("../web/fonts/jetbrains-mono-latin-wght-normal.woff2"),
+        ),
+        "dm-sans.OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/fonts/dm-sans.OFL.txt"),
+        ),
+        "plus-jakarta-sans.OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/fonts/plus-jakarta-sans.OFL.txt"),
+        ),
+        "jetbrains-mono.OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/fonts/jetbrains-mono.OFL.txt"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(CONTENT_TYPE, mime)], content).into_response()
 }
 
 type Reply = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -233,21 +303,40 @@ pub async fn serve(
     production: Option<crate::production_settings::Source>,
     workbench: Option<preheat::Workbench>,
 ) -> anyhow::Result<()> {
+    let ui = Ui {
+        workbench: workbench.is_some(),
+        settings: settings_service.is_some(),
+    };
     let state = Bridge {
         db,
         control_tools,
         settings: settings_service,
         production,
         executable: std::env::current_exe()?,
+        ui,
     };
     let app = Router::new()
         .route(
             "/about",
-            get(|| async { Html(include_str!("../index.html")) }),
+            get(move || async move {
+                ui.page(
+                    include_str!("../index.html"),
+                    "about",
+                    "关于 MOM-MCP",
+                    false,
+                )
+            }),
         )
         .route(
             "/acceptance",
-            get(|| async { Html(include_str!("../web/acceptance.html")) }),
+            get(move || async move {
+                ui.page(
+                    include_str!("../web/acceptance.html"),
+                    "acceptance",
+                    "后台 / 接入验收",
+                    true,
+                )
+            }),
         )
         .route(
             "/acceptance.js",
@@ -259,6 +348,25 @@ pub async fn serve(
                     .into_response()
             }),
         )
+        .route(
+            "/ui.css",
+            get(|| async {
+                (
+                    [(CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/ui.css"),
+                )
+            }),
+        )
+        .route(
+            "/ui.js",
+            get(|| async {
+                (
+                    [(CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/ui.js"),
+                )
+            }),
+        )
+        .route("/ui/fonts/{file}", get(ui_font))
         .route("/docs/{*path}", get(document))
         .route(
             "/README.md",
@@ -280,7 +388,14 @@ pub async fn serve(
         )
         .route(
             "/scenarios",
-            get(|| async { Html(include_str!("../web/scenarios.html")) }),
+            get(move || async move {
+                ui.page(
+                    include_str!("../web/scenarios.html"),
+                    "scenarios",
+                    "后台 / 场景验收",
+                    true,
+                )
+            }),
         )
         .route(
             "/scenarios.js",
@@ -315,7 +430,10 @@ pub async fn serve(
                             },
                         );
                     }
-                    Html(page).into_response()
+                    bridge
+                        .ui
+                        .page(&page, "settings", "后台 / 站点设置", true)
+                        .into_response()
                 } else {
                     StatusCode::NOT_FOUND.into_response()
                 }
@@ -347,9 +465,19 @@ pub async fn serve(
         .route("/api/call", post(call))
         .with_state(state);
     let app = if let Some(workbench) = workbench {
-        app.merge(workbench.router())
+        app.merge(workbench.router(ui))
     } else {
-        app.route("/", get(|| async { Html(include_str!("../index.html")) }))
+        app.route(
+            "/",
+            get(move || async move {
+                ui.page(
+                    include_str!("../index.html"),
+                    "about",
+                    "关于 MOM-MCP",
+                    false,
+                )
+            }),
+        )
     };
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!(

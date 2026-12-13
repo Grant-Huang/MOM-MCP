@@ -15,6 +15,7 @@ function showTool() {
 
 discover.addEventListener("click", async () => {
   discover.disabled = true;
+  momUI.result(output, "正在加载工具", "info");
   try {
     const response = await fetch("/api/tools");
     if (!response.ok) throw new Error("MCP 工具发现失败");
@@ -22,9 +23,9 @@ discover.addEventListener("click", async () => {
     select.replaceChildren(...tools.map(({ name }) => new Option(name, name)));
     select.disabled = !tools.length;
     showTool();
-    output.textContent = `已发现 ${tools.length} 个工具`;
+    momUI.result(output, `已发现 ${tools.length} 个工具`, "success");
   } catch (error) {
-    output.textContent = error.message;
+    momUI.result(output, error.message, "error");
   } finally {
     discover.disabled = false;
   }
@@ -38,16 +39,18 @@ document.querySelector("#call").addEventListener("submit", async (event) => {
     ? { value: Number.isNaN(value) ? null : value, idempotency_key: document.querySelector("#key").value }
     : {};
   submit.disabled = true;
-  output.textContent = "正在调用";
+  momUI.result(output, "正在调用", "info");
   try {
     const response = await fetch("/api/call", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: select.value, arguments: args }),
     });
-    output.textContent = JSON.stringify(await response.json(), null, 2);
+    const result = await response.json();
+    const ok = response.ok && result.ok === true;
+    momUI.result(output, ok ? "调用完成" : "调用未成功", ok ? "success" : "error", result);
   } catch {
-    output.textContent = "无法读取调用结果，请先查询当前状态";
+    momUI.result(output, "无法读取调用结果，请先查询当前状态", "error");
   } finally {
     showTool();
   }

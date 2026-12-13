@@ -4,6 +4,10 @@ test("P6-04 keyboard navigation on desktop and mobile", async ({ page }) => {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 }]) {
     await page.setViewportSize(viewport);
     await page.goto("/");
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("link", { name: "跳到主要内容" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("main")).toBeFocused();
     const instructions = page.getByRole("link", { name: "使用说明", exact: true });
     let reached = false;
     for (let press = 0; press < 8; press++) {

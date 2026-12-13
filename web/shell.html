@@ -1,0 +1,37 @@
+<a class="skip-link secondary" href="#main">跳到主要内容</a>
+<div class="shell" id="shell" data-current="{{page}}" data-mode="{{mode}}">
+  <aside class="sidebar" aria-label="主导航">
+    <div class="brand">
+      <button type="button" class="icon" id="collapse" aria-expanded="true" aria-label="折叠侧栏" aria-controls="sidebar-links">
+        <span class="glyph" data-icon="sidebar" aria-hidden="true"></span>
+      </button>
+      <strong>MOM-MCP</strong>
+      <div class="switch" role="group" aria-label="切换视图" {{workbench-hidden}}>
+        <a href="/#home" data-view="work" title="工作台" aria-label="工作台"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span></a>
+        <a href="/#des" data-view="admin" title="管理后台" aria-label="管理后台"><span class="glyph" data-icon="settings" aria-hidden="true"></span></a>
+      </div>
+    </div>
+    <div class="switch compact-switch" role="group" aria-label="切换视图" {{workbench-hidden}}>
+      <a href="/#home" data-view="work" title="工作台" aria-label="工作台"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span></a>
+      <a href="/#des" data-view="admin" title="管理后台" aria-label="管理后台"><span class="glyph" data-icon="settings" aria-hidden="true"></span></a>
+    </div>
+    <div id="sidebar-links" class="stack">
+      <nav class="nav" aria-label="运营工作台" data-nav-mode="work" {{work-hidden}}>
+        <a class="nav-btn" href="/#home" data-nav="home" aria-label="运营概览" title="运营概览"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span><span class="caption">运营概览</span></a>
+        <a class="nav-btn" href="/#home" data-nav="evidence" aria-label="异常明细" title="异常明细" hidden><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">异常明细</span></a>
+      </nav>
+      <nav class="nav" aria-label="后台与验收" data-nav-mode="admin" {{admin-hidden}}>
+        <a class="nav-btn" href="/#des" data-nav="des" aria-label="DES 设置与预热" title="DES 设置与预热" {{workbench-hidden}}><span class="glyph" data-icon="clock" aria-hidden="true"></span><span class="caption">DES 设置与预热</span></a>
+        <a class="nav-btn" href="/#verify" data-nav="verify" aria-label="验证中心" title="验证中心" {{workbench-hidden}}><span class="glyph" data-icon="history" aria-hidden="true"></span><span class="caption">验证中心</span></a>
+        <a class="nav-btn" href="/settings" data-nav="settings" aria-label="站点设置" title="站点设置" {{settings-hidden}}><span class="glyph" data-icon="settings" aria-hidden="true"></span><span class="caption">站点设置</span></a>
+        <a class="nav-btn" href="/acceptance" data-nav="acceptance" aria-label="接入验收" title="接入验收"><span class="glyph" data-icon="plug" aria-hidden="true"></span><span class="caption">接入验收</span></a>
+        <a class="nav-btn" href="/scenarios" data-nav="scenarios" aria-label="场景验收" title="场景验收"><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">场景验收</span></a>
+      </nav>
+    </div>
+    <nav class="aside-foot" aria-label="项目与接入">
+      <a class="nav-btn" href="/about" data-nav="about" aria-label="关于 MOM-MCP" title="关于 MOM-MCP"><span class="glyph" data-icon="info" aria-hidden="true"></span><span class="caption">关于</span></a>
+      <a class="nav-btn" href="/#mcp" data-nav="mcp" aria-label="MCP 接入" title="MCP 接入" {{workbench-hidden}}><span class="glyph" data-icon="plug" aria-hidden="true"></span><span class="caption">MCP 接入</span></a>
+    </nav>
+  </aside>
+  <div>
+    <header class="bar"><small id="crumb">{{crumb}}</small><span class="pill neutral">{{context}}</span></header>
