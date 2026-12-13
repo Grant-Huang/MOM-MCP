@@ -58,6 +58,13 @@ struct Link {
 }
 
 impl Topology {
+    pub(crate) fn device_center(&self, id: &str) -> Option<&str> {
+        self.devices
+            .iter()
+            .find(|device| device.id == id)
+            .map(|device| device.work_center.as_str())
+    }
+
     pub(crate) fn device_pool(&self) -> BTreeMap<String, BTreeSet<String>> {
         let mut pool = BTreeMap::<String, BTreeSet<String>>::new();
         for device in &self.devices {

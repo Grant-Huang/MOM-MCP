@@ -31,6 +31,7 @@ mod transfers;
 mod web;
 mod wip;
 mod world;
+mod world_analysis;
 
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
@@ -72,6 +73,9 @@ enum Mode {
         /// The one run this World Protocol connection is bound to.
         #[arg(long, requires = "world_protocol")]
         world_run: Option<String>,
+        /// Publish approved manufacturing analysis fields for a site-bound World Protocol run.
+        #[arg(long, requires_all = ["world_protocol", "production_site"])]
+        world_analysis_reads: bool,
         #[arg(
             long,
             requires = "scenario_tools",
@@ -149,13 +153,14 @@ async fn main() -> anyhow::Result<()> {
             world_execute,
             world_protocol,
             world_run,
+            world_analysis_reads,
             control_tools,
             production,
         } => {
             let production = production.source();
             if world_protocol {
                 let run = world_run.expect("clap requires --world-run with --world-protocol");
-                return probe::Probe::world(db, production, run)?
+                return probe::Probe::world(db, production, run, world_analysis_reads)?
                     .serve(rmcp::transport::stdio())
                     .await?
                     .waiting()
