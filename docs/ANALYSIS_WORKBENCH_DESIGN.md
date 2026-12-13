@@ -31,6 +31,22 @@ Web 进程启动受信 Python 执行脚本。脚本使用现有内部 MCP 控制
 
 Web 服务内置共享样式及 DM Sans、Plus Jakarta Sans、JetBrains Mono 的拉丁字符字体。字体取自 Fontsource 对应可变字体包 5.3.1，SIL Open Font License 1.1（字体开源许可证）与字体一并提供。中文使用部署端浏览器的本地字体。独立的静态设计原型用于评审未来功能。本机 Web 资产随当前 Web 监听器提供，外部客户端沿原 `/MCP` 或 `/mcp` 接入。 [字体与许可](https://github.com/Grant-Huang/MOM-MCP/tree/master/web/fonts) · [界面验收](acceptance/MOCK_PREHEAT_WORKBENCH.md)
 
+## W-A 分析字段会签草案（#263）
+
+首期业务字段与交期变更口径已有确认。新增只读权限须按 R3（数据可见范围变更）单独会签。以下为拟验收的字段和发布条件。 [业务字段确认](https://github.com/Grant-Huang/MOM-MCP/issues/263#issuecomment-7541793209)
+
+| 读取项 | 首期字段与来源 |
+| --- | --- |
+| 工单计划与交期 | `work_order`、`planned_quantity`、`quantity_unit` 取已冻结的工单计划。`priority` 取已提交值。`due_minute` 以运行起点为基准，未知为 `null`，真实第 0 分钟有效。当前读取取最新已提交交期，历史查询取当时有效的交期。 |
+| 标准节拍 | 以已批准工艺版本、工序和设备类别定位。`standard_cycle_seconds`、`cycle_quantity`、`quantity_unit` 和 `standard_source_ref` 一起返回。缺已批准标准时标记缺口；缺口参与覆盖统计。 |
+| 计划日历 | 以设备和适用站点当地日定位，返回 `timezone`、`shift_windows` 和 `planned_stop_windows`。窗口按冻结时区、班次与设置版本换算为虚拟分钟，含起点、不含终点。明确没有计划停机窗口时返回空列表，缺来源时返回 `null`。 |
+
+主线 W-A 队列仍以 `0` 作为旧交接投影的默认交期。首期需给工单计划建立独立的冻结来源。冻结设置已可提供班次和时区，设备级计划停机和已批准标准节拍仍需要各自的权威数据。离散事件仿真的实际或配置加工时间保留其原有口径。库存批次到货时间延后。 [班次验收](acceptance/P16.md#生产运行按站点班次派工) · [W-A 验收](acceptance/P25.md)
+
+权限会签拟沿用已授权员工、冻结站点和唯一运行的绑定，以三组字段作为白名单。建议先验收工单计划与交期，供超期趋势和改期事件复用。对 AgentPod 发布前须确认发现与调用入口：当前模拟运行连接提供 `world.describe`、`world.observe` 和 `world.subscribe`。若选用可发现的命名查询，新增能力须作为显式启用项独立会签。历史绑定只读入口的合格产出授权仍按原审批记录使用。 [现有世界协议](WORLD_PROTOCOL.md#接入模式) · [已有绑定授权](https://github.com/Grant-Huang/MOM-MCP/issues/251#issuecomment-7510067404)
+
+验收须覆盖字段缺失、真实第 0 分钟交期、交期变更前后、标准来源缺失、跨午夜和夏令时、旧冻结版本重读。使用真实协议客户端验证已授权发现和直接调用，未启用、错站点、同站点跨运行及未知运行均按约定拒绝，并对账确认查询前后工单、台账和游标一致。拒绝回包统一遮蔽越界对象的存在性。
+
 ## 分析如何呈现
 
 | 页面 | 首屏信息 | 下钻与可得判断 |

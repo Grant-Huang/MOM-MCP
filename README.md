@@ -102,7 +102,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 | 五类车间如何启动、验收与恢复 | [五行业发布与恢复](docs/RELEASE.md) |
 | 模拟与外部适配的架构、目标和进度 | [架构设计](docs/DESIGN.md) · [双主轴路线与准出](docs/IMPLEMENTATION_PLAN.md#双主轴路线与准出) |
 | 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_OPERATING_SCENARIOS.md) |
-| 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
+| 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) · [W-A 分析字段会签草案](docs/ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段会签草案263) |
 
 ## 启动验收台
 
