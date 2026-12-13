@@ -11,7 +11,14 @@
 
 ## 模拟运行入口
 
-`mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>` 启动一个只服务单个运行的只读进程，向外部 Agent 平台暴露三个工具：
+在 `mom-mcp stdio` 上使用 `--world-protocol --world-run`，进程启动时用指定的 SQLite 文件和运行 ID 绑定一个已创建的运行。调用方根据运行保存的站点信息选择参数。 [本机启动示例](../README.md#agentpod-接入方式)
+
+| 运行状态 | 启动参数 | 绑定结果 |
+| --- | --- | --- |
+| 创建时未绑定站点 | `--db <运行库> --world-protocol --world-run <运行ID>` | 用运行库及运行 ID 绑定，可省略生产参数。 |
+| 创建时绑定 `SITE-A` | 在上述参数后加 `--production-site SITE-A --production-settings-db <站点设置库>` | 站点必须与运行冻结的站点一致。缺少生产参数、只提供一项或指定其他站点时拒绝启动。 |
+
+站点、当时的设置版本和仿真起始时间随运行冻结。观察现有运行时可省略 `--production-start`，读取沿用冻结值。CNC 和装配均适用这条绑定规则。绑定成功后提供以下工具：
 
 | 工具 | 作用 |
 |---|---|
@@ -34,13 +41,12 @@
 
 ## 已知限制
 
-- 目前只映射 `work_order` 一种对象类型，设备、库存、质量尚未接入。
-- 尚未验证与生产站点绑定的运行（`--production-site`）组合使用的路径。
+- 目前只映射 `work_order` 一种对象类型。按范围观察工单需要该场景版本提供工单列表工具。装配 v2（`assembly@2`）可用 `selection.id` 观察指定工单。
 
 
 ## v1.2 命名查询改造方案
 
-AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。工单快照通过远程 HTTP 或 `--work-order-assistant` 连接时默认提供 v1.2 卡片，正式接入仍按双方会签流程推进。使用 `--no-world-card-v1-2` 时工单连接仅公开普通工具。标准输入输出的通用分析通道保留原工具面，显式使用 `--world-card-v1-2` 可启用工单卡片通道。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
+AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。工单快照通过远程 HTTP 或 `--work-order-assistant` 连接时默认提供 v1.2 卡片，正式接入仍按双方会签流程推进。使用 `--no-world-card-v1-2` 时工单连接仅公开普通工具。以标准输入输出运行 `analysis_snapshot <授权快照.json>` 时，直接启动使用通用分析工具，加 `--world-card-v1-2` 可启用工单卡片和命名查询。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
 
 | 操作标识 | 普通 MCP 工具 | 参数与证据 |
 | --- | --- | --- |
