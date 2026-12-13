@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAnalysisSnapshot } from "./analysis-live-snapshot.mjs";
+import { readAnalysisBundle, readAnalysisSnapshot } from "./analysis-live-snapshot.mjs";
 
 const binding = { origin: "http://127.0.0.1:18765", site: "WA", reference: "REF-1" };
 const credentials = { token: "employee-session", projectKey: "public-key" };
@@ -18,6 +18,22 @@ const carbon = { ...binding, source: "carbon", companyId: "ca", itemId: "pi", lo
 const anchors = [1, 3].map((entryNumber) => ({ entryNumber, companyId: "ca", itemId: "pi",
   locationId: "la", createdAt: `2026-05-15T0${entryNumber}:00:00Z` }));
 const response = (value, status = 200) => new Response(JSON.stringify(value), { status });
+
+test("snapshot bundles preserve verified metadata and reject mixed sources before fetching", async () => {
+  const first = {...odoo, sourceInstance: "WA 工厂 / MES 主实例", sourceVersion: "fixture-rev-1"};
+  const second = {...first, reference: "REF-2"};
+  const snapshot = await readAnalysisBundle([first, second], credentials, async () => response([quant]));
+  assert.equal(snapshot.source_instance, first.sourceInstance);
+  assert.equal(snapshot.source_version, first.sourceVersion);
+  assert.deepEqual(Object.keys(snapshot.cycle_counts), ["REF-1", "REF-2"]);
+  const noRequest = () => assert.fail("inconsistent or invalid metadata reached a source");
+  await assert.rejects(readAnalysisBundle([first, {...second, sourceVersion: "fixture-rev-2"}],
+    credentials, noRequest), /consistent source metadata/);
+  await assert.rejects(readAnalysisSnapshot({...first, sourceInstance: "invalid\ninstance"},
+    credentials, noRequest), /Invalid public source instance or version/);
+  await assert.rejects(readAnalysisSnapshot({...first, sourceVersion: "\ud800"},
+    credentials, noRequest), /Invalid public source instance or version/);
+});
 
 test("Odoo requests only the bound quant and preserves a recorded zero count", async () => {
   const snapshot = await readAnalysisSnapshot(odoo, credentials, async (url, options) => {
