@@ -12,6 +12,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::{net::TcpListener, process::Command};
 
+#[path = "web/preheat.rs"]
+pub(crate) mod preheat;
+
 #[derive(Clone)]
 struct Bridge {
     db: PathBuf,
@@ -125,6 +128,10 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
         "MES_EXPANSION_PLAN.md" => include_str!("../docs/MES_EXPANSION_PLAN.md"),
         "RELEASE.md" => include_str!("../docs/RELEASE.md"),
         "DESIGN.md" => include_str!("../docs/DESIGN.md"),
+        "ANALYSIS_WORKBENCH_DESIGN.md" => include_str!("../docs/ANALYSIS_WORKBENCH_DESIGN.md"),
+        "acceptance/MOCK_PREHEAT_WORKBENCH.md" => {
+            include_str!("../docs/acceptance/MOCK_PREHEAT_WORKBENCH.md")
+        }
         "FEATURES.md" => include_str!("../docs/FEATURES.md"),
         "IMPLEMENTATION_PLAN.md" => include_str!("../docs/IMPLEMENTATION_PLAN.md"),
         "TEST_AND_MOCK_PLAN.md" => include_str!("../docs/TEST_AND_MOCK_PLAN.md"),
@@ -186,6 +193,7 @@ pub async fn serve(
     control_tools: bool,
     settings_service: Option<crate::settings::Settings>,
     production: Option<crate::production_settings::Source>,
+    workbench: Option<preheat::Workbench>,
 ) -> anyhow::Result<()> {
     let state = Bridge {
         db,
@@ -195,7 +203,10 @@ pub async fn serve(
         executable: std::env::current_exe()?,
     };
     let app = Router::new()
-        .route("/", get(|| async { Html(include_str!("../index.html")) }))
+        .route(
+            "/about",
+            get(|| async { Html(include_str!("../index.html")) }),
+        )
         .route(
             "/acceptance",
             get(|| async { Html(include_str!("../web/acceptance.html")) }),
@@ -297,6 +308,11 @@ pub async fn serve(
         .route("/api/tools", get(list))
         .route("/api/call", post(call))
         .with_state(state);
+    let app = if let Some(workbench) = workbench {
+        app.merge(workbench.router())
+    } else {
+        app.route("/", get(|| async { Html(include_str!("../index.html")) }))
+    };
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!(
         "Serving acceptance environment at http://{}",

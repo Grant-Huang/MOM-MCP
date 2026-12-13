@@ -1,0 +1,150 @@
+// Full browser flow through a real loopback web service and isolated Mock MES worker.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const root = await mkdtemp(join(tmpdir(), "mom-workbench-"));
+const binary = resolve(process.argv[2] ?? "target/debug/mom-mcp");
+const worker = resolve("scripts/run_workbench_preheat.py");
+
+async function start(workerPath = worker) {
+  const child = spawn(binary, ["web", "--db", join(root, "acceptance.sqlite"), "--port", "0",
+    "--preheat-dir", join(root, "jobs"), "--preheat-worker", workerPath], {stdio: ["ignore", "pipe", "inherit"]});
+  const exit = once(child, "exit");
+  const lines = createInterface({input: child.stdout});
+  const [line] = await Promise.race([
+    once(lines, "line"),
+    exit.then(() => assert.fail("Workbench failed to start")),
+  ]);
+  const base = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(base, line);
+  return {child, exit, base};
+}
+
+let server;
+let browser;
+try {
+  server = await start();
+  const api = (path, options) => fetch(server.base + "/api/preheat/" + path, options);
+  const waitPhase = async (id, phases) => {
+    const until = Date.now() + 30_000;
+    while (Date.now() < until) {
+      const job = await (await api("jobs/" + id)).json();
+      if (phases.includes(job.phase)) return job.phase;
+      await delay(100);
+    }
+    assert.fail("Did not observe " + phases.join(" or ") + " for " + id);
+  };
+  const known = {id:"a".repeat(32), minutes:1440, seed:43, target:"odoo"};
+  const post = (body, headers = {}) => api("jobs", {method:"POST", headers:{"content-type":"application/json",
+    "x-mom-workbench":"1", ...headers},body:JSON.stringify(body)});
+  assert.equal((await post(known)).status, 422);
+  assert.equal((await post({...known, target:"mock", minutes:10081})).status, 422);
+  assert.equal((await post({...known, target:"mock"}, {origin:"https://other.invalid"})).status, 403);
+  assert.equal((await api("jobs", {method:"POST", headers:{"content-type":"application/json"},
+    body:JSON.stringify({...known,target:"mock"})})).status, 403);
+
+  browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
+  const page = await browser.newPage({viewport:{width:1240,height:850}});
+  const pageErrors = [];
+  page.on("pageerror", error=>pageErrors.push(error.message));
+  await page.goto(server.base);
+  await page.getByRole("heading", {name:"车间运营概览"}).waitFor();
+  await page.getByText("暂无已验收快照", {exact:false}).waitFor();
+  await page.getByRole("link",{name:"去后台预热"}).click();
+  for (const target of ["Odoo","OpenMES","Carbon"]) {
+    assert.ok(await page.getByRole("radio",{name:new RegExp(target)}).isDisabled());
+  }
+  await page.getByLabel("天",{exact:true}).fill("1");
+  await page.getByRole("button",{name:"提交预热"}).click();
+  await page.waitForURL(/#des\?job=[a-f0-9]{32}$/);
+  const id = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("job");
+  const initial = await (await api("jobs/" + id)).json();
+  assert.ok(["preparing","advancing"].includes(initial.phase));
+  assert.equal((await api("snapshots/" + id)).status, 404);
+  assert.equal((await post({...initial.plan, id:"b".repeat(32)})).status, 409);
+  assert.equal((await post(initial.plan)).status, 200);
+  assert.equal((await post({...initial.plan, seed:44})).status, 409);
+
+  await page.reload();
+  await page.getByText("对账通过，快照已可用").waitFor({timeout:180_000});
+  await page.getByText("期初、收货、领用与期末库存").waitFor();
+  const evidence = await (await api("snapshots/" + id)).json();
+  assert.equal(evidence.minutes, 1440);
+  assert.ok(evidence.details.equipment.length > 0);
+  assert.ok(evidence.details.flow.length > 0);
+  assert.equal(evidence.totals.stockOpening + evidence.totals.stockReceived -
+    evidence.totals.stockConsumed, evidence.totals.stockClosing);
+  assert.equal(evidence.checks.length, 4);
+  assert.ok((await readFile(join(root, "jobs", id, "run", "runs.sqlite"))).length > 0);
+  await page.getByRole("link",{name:"在首页查看此快照"}).click();
+  await page.getByLabel("运行快照").selectOption(id);
+  await page.getByRole("link",{name:/设备停机.*分钟/}).click();
+  await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
+  await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
+  await page.getByRole("button",{name:"MCP 接入"}).click();
+  await page.getByRole("link",{name:"返回上一页"}).click();
+  await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
+  await page.getByRole("link",{name:"返回所选快照"}).click();
+  await page.getByLabel("运行快照").waitFor();
+  assert.equal(await page.getByLabel("运行快照").inputValue(),id);
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  assert.deepEqual(pageErrors, []);
+
+  const short = {...initial.plan,id:"c".repeat(32),minutes:1};
+  assert.equal((await post(short)).status, 200);
+  assert.equal(await waitPhase(short.id, ["accepted","failed"]), "accepted");
+  const shortResponse = await api("snapshots/" + short.id);
+  assert.equal(shortResponse.status, 200);
+  const quiet = (await shortResponse.json()).totals;
+  assert.equal(quiet.orders, 0);
+  assert.equal(quiet.good, 0);
+  assert.equal(quiet.stockOpening, quiet.stockClosing);
+  assert.equal(quiet.firstPass, null);
+  assert.equal(quiet.medianPrestart, null);
+
+  const interrupted = {...initial.plan,id:"d".repeat(32),minutes:10080};
+  assert.equal((await post(interrupted)).status, 200);
+  await waitPhase(interrupted.id, ["advancing"]);
+  server.child.kill();
+  await server.exit;
+  server = await start();
+  assert.equal((await (await api("jobs/" + interrupted.id)).json()).phase, "interrupted");
+  assert.equal((await api("snapshots/" + interrupted.id)).status, 404);
+  assert.deepEqual(await (await api("snapshots/" + id)).json(), evidence);
+  assert.ok((await fetch(server.base + "/about")).ok);
+  assert.ok((await fetch(server.base + "/acceptance")).ok);
+  assert.ok((await fetch(server.base + "/docs/acceptance/MOCK_PREHEAT_WORKBENCH.md")).ok);
+
+  const abandoned = join(root, "abandoned");
+  await mkdir(abandoned);
+  const deadParent = spawnSync("python3", ["-B", worker, abandoned, binary, "10080", "43", "--watch-parent"],
+    {stdio:"ignore",timeout:10_000});
+  assert.equal(deadParent.status, 1, "worker exits when its parent pipe closes");
+
+  server.child.kill();
+  await server.exit;
+  const failureWorker = join(root, "failure.py");
+  await writeFile(failureWorker,
+    'import pathlib, sys\npathlib.Path(sys.argv[1], "evidence.json").write_text("{}")\nraise SystemExit(1)\n');
+  server = await start(failureWorker);
+  const rejected = {...initial.plan,id:"e".repeat(32)};
+  assert.equal((await post(rejected)).status, 200);
+  await waitPhase(rejected.id, ["failed"]);
+  assert.equal((await api("snapshots/" + rejected.id)).status, 404);
+  console.log(`PASS: real 1-day preheat, restart-safe accepted snapshot, ${evidence.details.equipment.length} stops, ${evidence.totals.good} good pieces, browser drilldown and refusal checks`);
+} finally {
+  if (browser) await browser.close();
+  if (server) {
+    server.child.kill();
+    await server.exit;
+  }
+  await rm(root,{recursive:true,force:true});
+}

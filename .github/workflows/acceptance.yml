@@ -14,6 +14,10 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run acceptance -- P25
+      - name: Verify local Mock MES preheat and workbench evidence
+        run: |
+          cargo build --locked --bin mom-mcp
+          node scripts/check-workbench-preheat.mjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:

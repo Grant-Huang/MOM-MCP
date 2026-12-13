@@ -123,6 +123,12 @@ enum Mode {
         settings_activation_actor: Option<String>,
         #[arg(long, requires = "settings_db")]
         settings_audit: bool,
+        /// Store isolated Mock MES preheat jobs and enable the workbench homepage.
+        #[arg(long, requires = "preheat_worker")]
+        preheat_dir: Option<PathBuf>,
+        /// Trusted checkout's scripts/run_workbench_preheat.py. Requires Python 3.
+        #[arg(long, requires = "preheat_dir")]
+        preheat_worker: Option<PathBuf>,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
@@ -205,6 +211,8 @@ async fn main() -> anyhow::Result<()> {
             settings_db,
             settings_activation_actor,
             settings_audit,
+            preheat_dir,
+            preheat_worker,
             production,
         } => {
             let settings = settings_site
@@ -218,7 +226,19 @@ async fn main() -> anyhow::Result<()> {
                     )
                 })
                 .transpose()?;
-            web::serve(db, port, control_tools, settings, production.source()).await?;
+            let workbench = preheat_dir
+                .zip(preheat_worker)
+                .map(|(dir, worker)| web::preheat::Workbench::open(dir, worker))
+                .transpose()?;
+            web::serve(
+                db,
+                port,
+                control_tools,
+                settings,
+                production.source(),
+                workbench,
+            )
+            .await?;
         }
     }
     Ok(())

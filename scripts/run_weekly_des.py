@@ -138,21 +138,21 @@ def read_events(call, run, after, through):
     return records
 
 
-def run_week(binary, database, scope):
+def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None):
     with mcp(binary, "stdio", "--db", str(database), "--world-execute", *scope) as (call, _):
         base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
-        run = successful(call, "open_from_base", run_id=base["run_id"], seed=SEED,
+        run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
                          idempotency_key="week-seed")["run_id"]
         after = 0
         daily = []
         repair_requests = []
         started = time.monotonic()
-        for minute in range(1, END + 1):
+        for minute in range(1, end + 1):
             result = successful(call, "advance_to", run_id=run, target_minute=minute)
             require(result["committed_minute"] == minute, result)
             cursor = result["business_cursor"]
             for event in read_events(call, run, after, result["event_cursor"]):
-                if event["kind"] == "cnc_equipment_stopped" and minute < END:
+                if event["kind"] == "cnc_equipment_stopped" and minute < end:
                     asset = event["payload"]["asset"]
                     repair = successful(
                         call, "call_tool", run_id=run, name="request_maintenance",
@@ -162,22 +162,26 @@ def run_week(binary, database, scope):
                     )
                     repair_requests.append({"minute": minute, "asset": asset, "accepted": repair["ok"]})
             after = result["event_cursor"]
-            if minute % DAY == 0:
+            if progress and (minute == end or minute % 60 == 0):
+                progress(minute)
+            if minute % DAY == 0 or minute == end:
                 with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
                     row = connection.execute("SELECT state FROM mes_runs WHERE run=?", (run,)).fetchone()
-                    stock = json.loads(row[0])["stock"]
+                    # The mock allocates the MES state only after its first business change.
+                    stock = json.loads(row[0])["stock"] if row else scenario()["manufacturing"]["initial_stock"]
                 daily.append({"minute": minute, "raw_stock": stock})
-                print(f"Committed day {minute // DAY}/7 ({minute} minutes)", flush=True)
+                if not progress:
+                    print(f"Committed day {minute // DAY}/{end // DAY} ({minute} minutes)", flush=True)
 
-        require(successful(call, "advance_to", run_id=run, target_minute=END) == result,
+        require(successful(call, "advance_to", run_id=run, target_minute=end) == result,
                 "retry changed the final receipt")
         status = successful(call, "get_run", run_id=run)
         snapshot = successful(call, "save_snapshot", run_id=run, idempotency_key="week-snapshot",
-                              expected_committed_minute=END, expected_event_cursor=status["event_cursor"],
+                              expected_committed_minute=end, expected_event_cursor=status["event_cursor"],
                               expected_business_cursor=status["cursor"])
         fork = successful(call, "open_from_snapshot", snapshot_id=snapshot["snapshot_id"],
                           idempotency_key="week-fork")
-        require(fork["run_id"] != run and fork["committed_minute"] == END, fork)
+        require(fork["run_id"] != run and fork["committed_minute"] == end, fork)
         for field in ("event_cursor", "business_cursor", "scenario_fingerprint"):
             require(fork[field] == snapshot[field], (field, fork, snapshot))
         evidence = {"status": status, "snapshot": snapshot["snapshot_id"], "restored_run": fork["run_id"],
@@ -186,16 +190,16 @@ def run_week(binary, database, scope):
     return evidence
 
 
-def verify_readback(binary, database, scope, evidence):
+def verify_readback(binary, database, scope, evidence, *, end=END):
     run = evidence["restored_run"]
     flags = ["stdio", "--db", str(database), "--world-read-only", "--world-read-run", run, *scope]
     with mcp(binary, *flags) as (call, exchange):
         names = {tool["name"] for tool in exchange("tools/list", {})["tools"]}
         require("read_production_trend" in names and "advance_to" not in names, names)
-        require(call("advance_to", run_id=run, target_minute=END + 1)["code"] == "UNKNOWN_TOOL",
+        require(call("advance_to", run_id=run, target_minute=end + 1)["code"] == "UNKNOWN_TOOL",
                 "read-only endpoint accepted a write")
         status = successful(call, "get_run", run_id=run)
-        require(status["clock"] == END, status)
+        require(status["clock"] == end, status)
         points = []
         after = 0
         while True:
@@ -205,18 +209,11 @@ def verify_readback(binary, database, scope, evidence):
                 break
             require(page["next_after_minute"] > after, page)
             after = page["next_after_minute"]
-        require([minute for minute, _ in points] == list(range(1, END + 1)), "trend has gaps")
+        require([minute for minute, _ in points] == list(range(1, end + 1)), "trend has gaps")
     evidence["trend"] = points
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("output", type=Path, help="New output directory for the isolated run")
-    cli.add_argument("--binary", type=Path, default=ROOT / "target/debug/mom-mcp")
-    args = cli.parse_args()
-    binary = args.binary.resolve()
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
+def prepare_run(binary, output):
     database = output / "runs.sqlite"
     settings = output / "settings.sqlite"
     definition = scenario()
@@ -227,6 +224,17 @@ def main():
     configure_shifts(binary, settings, definition)
     scope = ["--production-site", "SITE-A", "--production-settings-db", str(settings),
              "--production-start", START]
+    return database, scope
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("output", type=Path, help="New output directory for the isolated run")
+    cli.add_argument("--binary", type=Path, default=ROOT / "target/debug/mom-mcp")
+    args = cli.parse_args()
+    binary = args.binary.resolve()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    database, scope = prepare_run(binary, output)
     evidence = run_week(binary, database, scope)
     verify_readback(binary, database, scope, evidence)
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:

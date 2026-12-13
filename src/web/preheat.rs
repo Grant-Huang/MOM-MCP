@@ -1,0 +1,290 @@
+//! Loopback workbench orchestration. Every worker gets its own Mock MES databases.
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    extract::{Path as RoutePath, Request, State},
+    http::{HeaderValue, Method, StatusCode, header, uri::Authority},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+#[derive(Clone)]
+pub(crate) struct Workbench(Arc<Inner>);
+
+struct Inner {
+    _root_lock: File,
+    root: PathBuf,
+    worker: PathBuf,
+    executable: PathBuf,
+    active: Mutex<Option<String>>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    id: String,
+    minutes: u32,
+    seed: u32,
+    target: String,
+}
+
+#[derive(Deserialize, Default)]
+struct Progress {
+    phase: String,
+    minute: u32,
+}
+
+#[derive(Serialize)]
+struct Job {
+    plan: Plan,
+    created: String,
+    phase: String,
+    minute: u32,
+}
+
+type Reply<T> = Result<Json<T>, StatusCode>;
+
+impl Workbench {
+    pub(crate) fn open(root: PathBuf, worker: PathBuf) -> anyhow::Result<Self> {
+        let worker = worker.canonicalize()?;
+        anyhow::ensure!(worker.is_file(), "preheat worker must be a Python script");
+        fs::create_dir_all(&root)?;
+        let root = root.canonicalize()?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".workbench.lock"))?;
+        lock.try_lock()
+            .map_err(|err| anyhow::anyhow!("preheat directory already in use: {err}"))?;
+        Ok(Self(Arc::new(Inner {
+            _root_lock: lock,
+            root,
+            worker,
+            executable: std::env::current_exe()?,
+            active: Mutex::new(None),
+        })))
+    }
+
+    pub(super) fn router(self) -> Router {
+        Router::new()
+            .route(
+                "/",
+                get(|| async { Html(include_str!("../../web/workbench.html")) }),
+            )
+            .route(
+                "/workbench.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                        include_str!("../../web/workbench.js"),
+                    )
+                }),
+            )
+            .route("/api/preheat/jobs", get(jobs).post(submit))
+            .route("/api/preheat/jobs/{id}", get(job))
+            .route("/api/preheat/snapshots/{id}", get(snapshot))
+            .route_layer(middleware::from_fn(local_only))
+            .with_state(self)
+    }
+
+    fn folder(&self, id: &str) -> Result<PathBuf, StatusCode> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(self.0.root.join(id))
+    }
+
+    fn job_at(&self, folder: &Path) -> anyhow::Result<Job> {
+        let plan: Plan = serde_json::from_slice(&fs::read(folder.join("plan.json"))?)?;
+        let active = self.0.active.lock().expect("preheat lock").as_deref() == Some(&plan.id);
+        let progress: Progress = read_json(&folder.join("progress.json"))?.unwrap_or_default();
+        let terminal: Option<String> = read_json(&folder.join("result.json"))?;
+        let phase = terminal.unwrap_or_else(|| {
+            if !active {
+                "interrupted".into()
+            } else if progress.phase.is_empty() {
+                "preparing".into()
+            } else {
+                progress.phase
+            }
+        });
+        let created = read_json(&folder.join("created.json"))?.unwrap_or_default();
+        Ok(Job {
+            plan,
+            created,
+            phase,
+            minute: progress.minute,
+        })
+    }
+}
+
+async fn local_only(request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    let local = host
+        .as_ref()
+        .is_some_and(|host| matches!(host.host(), "localhost" | "127.0.0.1"));
+    let same_origin = request.headers().get(header::ORIGIN).is_none_or(|origin| {
+        host.is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+    });
+    // A cross-origin browser cannot submit this custom header without a CORS grant.
+    if !local
+        || !same_origin
+        || (request.method() == Method::POST
+            && request.headers().get("x-mom-workbench") != Some(&HeaderValue::from_static("1")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, serde_json::to_vec(value)?)?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn internal(error: anyhow::Error) -> StatusCode {
+    eprintln!("Preheat storage: {error:#}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
+    let mut jobs = Vec::new();
+    for entry in fs::read_dir(&service.0.root).map_err(|err| internal(err.into()))? {
+        let entry = entry.map_err(|err| internal(err.into()))?;
+        if let Some(id) = entry.file_name().to_str()
+            && let Ok(folder) = service.folder(id)
+            && folder.join("plan.json").is_file()
+        {
+            jobs.push(service.job_at(&folder).map_err(internal)?);
+        }
+    }
+    Ok(Json(jobs))
+}
+
+async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>) -> Reply<Job> {
+    let folder = service.folder(&id)?;
+    if !folder.join("plan.json").is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(service.job_at(&folder).map_err(internal)?))
+}
+
+async fn snapshot(
+    State(service): State<Workbench>,
+    RoutePath(id): RoutePath<String>,
+) -> Reply<Value> {
+    let folder = service.folder(&id)?;
+    let status: Option<String> = read_json(&folder.join("result.json")).map_err(internal)?;
+    if status.as_deref() != Some("accepted") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let evidence: Value = read_json(&folder.join("evidence.json"))
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(evidence))
+}
+
+async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Reply<Value> {
+    let folder = service.folder(&plan.id)?;
+    if plan.target != "mock" || !(1..=10_080).contains(&plan.minutes) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut active = service.0.active.lock().expect("preheat lock");
+    if let Some(existing) = read_json::<Plan>(&folder.join("plan.json")).map_err(internal)? {
+        return if existing == plan {
+            Ok(Json(json!({"id": plan.id})))
+        } else {
+            Err(StatusCode::CONFLICT)
+        };
+    }
+    if active.is_some() || folder.exists() {
+        return Err(StatusCode::CONFLICT);
+    }
+    fs::create_dir(&folder).map_err(|err| internal(err.into()))?;
+    write_json(
+        &folder.join("created.json"),
+        &std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string(),
+    )
+    .map_err(internal)?;
+    write_json(&folder.join("plan.json"), &plan).map_err(internal)?;
+    *active = Some(plan.id.clone());
+    drop(active);
+    let id = plan.id.clone();
+    tokio::spawn(async move {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(&service.0.worker)
+            .arg(&folder)
+            .arg(&service.0.executable)
+            .arg(plan.minutes.to_string())
+            .arg(plan.seed.to_string())
+            .arg("--watch-parent")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(1800), async {
+            let mut child = command.spawn()?;
+            // Keep the pipe open until exit. The worker sees EOF even on a server crash.
+            let lifetime = child.stdin.take();
+            let result = child.wait().await;
+            drop(lifetime);
+            result
+        })
+        .await;
+        let phase = if matches!(outcome, Ok(Ok(status)) if status.success())
+            && folder.join("evidence.json").is_file()
+        {
+            "accepted"
+        } else {
+            eprintln!("Mock MES preheat {} failed: {outcome:?}", plan.id);
+            "failed"
+        };
+        // The worker writes evidence before exit. Only a successful exit makes that evidence visible.
+        if let Err(err) = write_json(&folder.join("result.json"), &phase) {
+            internal(err);
+        }
+        *service.0.active.lock().expect("preheat lock") = None;
+    });
+    Ok(Json(json!({"id": id})))
+}

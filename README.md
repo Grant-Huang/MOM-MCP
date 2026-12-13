@@ -43,6 +43,10 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 | 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md) |
 | 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
 
+## 启动本地预热工作台
+
+启用工作台模式后，首页可选择验收通过的运行快照并下钻异常。在后台提交一次真实的本地 Mock MES 预热，查看已提交模拟分钟和对账结果。外部 MES 保持读取与预热隔离。已有独立 `/MCP` 接入方式继续适用。 [启动、权限和验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
+
 ## 启动验收台
 
 使用仓库固定的 Rust 工具链，在仓库根目录运行：
