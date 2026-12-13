@@ -14,7 +14,7 @@ id = "MOCK-PREHEAT-WEB-01"
 spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
 features = ["F05", "F08", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
-tests = ["scripts/check-workbench-preheat.mjs"]
+tests = ["scripts/check-workbench-preheat.mjs", "scripts/check-default-start.mjs"]
 
 [[case]]
 id = "P0-01"

@@ -6,12 +6,10 @@
 
 ```sh
 cargo build --locked --bin mom-mcp
-target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173 \
-  --preheat-dir target/workbench/preheat \
-  --preheat-worker scripts/run_workbench_preheat.py
+target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-先创建 `target/workbench`，并按部署身份限制预热目录访问。浏览器打开 `http://127.0.0.1:4173/`。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。三个外部 MES 选项置灰，服务端也只接受 Mock MES。工作台启用时旧项目介绍移到 `/about`，旧验收和站点设置路径仍可使用。省略两项预热参数时，`/` 继续显示项目介绍。
+浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。三个外部 MES 选项置灰，服务端也只接受 Mock MES。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
 ## 验收清单
 
@@ -22,8 +20,10 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173 \
 | 快照签收 | 校验快照时点及游标、原料账、首检、批次与序列号、合格入库趋势、恢复后的只读权限及异常结果。对账完成且进程成功退出后，首页才列出快照。 |
 | 运营下钻 | 选择指定快照，从缺料、质量、设备或开工等待进入同范围业务记录，返回仍选中原快照；无记录时显示空结果。 |
 | 重启与兼容 | 重启后已验收快照仍可读取。旧验收 URL 保留。独立 `/MCP` 服务使用原接入命令、路由和令牌。 |
+| 联合启动 | 默认首页为运营工作台，「关于」可达。MCP 监听器能以部署 Host 和有效令牌访问两个路径，拒绝无令牌或错误令牌。预热路由只出现在本机工作台监听器。 |
 
 ```sh
+node scripts/check-default-start.mjs
 node scripts/check-workbench-preheat.mjs
 cargo build --locked --example analysis_snapshot
 node scripts/check-remote-mcp.mjs

@@ -4,6 +4,22 @@ MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统�
 
 DES（离散事件仿真）与模拟 MES 提供独立的模拟来源和验收数据，覆盖数控加工、表面贴装、按单装配、钣金和线束。看板与验收界面通过只读业务结果或已验收快照展示。 [制造能力边界](docs/MES_SCOPE.md) · [世界能力卡片 v1.2 改造方案](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
+## 启动工作台和 MCP
+
+在仓库根目录运行，先准备部署方核准的业务快照和权限为 `0600` 的集成令牌文件。
+
+```sh
+cargo build --locked --bin mom-mcp --example analysis_snapshot
+python3 scripts/start_mom_mcp.py \
+  --snapshot /srv/mom-mcp/approved-snapshot.json \
+  --token-file /run/secrets/mom-mcp-integration \
+  --mcp-host mom.example.com
+```
+
+- 工作台默认在 `http://127.0.0.1:4173/`，左栏「关于」打开 `/about`。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
+- 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。将示例域名替换为实际域名，然后在 AgentPod 填写 `https://<部署域名>/mcp` 和集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
+- 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。
@@ -43,16 +59,12 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 | 外部 MES 的原生证据和业务复跑 | [OpenMES 批次隔离与 Carbon 备料放行](docs/EXTERNAL_OPERATING_SCENARIOS.md) |
 | 运营工作台、数据口径与 AgentPod 接入分工 | [运营工作台设计](docs/ANALYSIS_WORKBENCH_DESIGN.md) |
 
-## 启动本地预热工作台
-
-启用工作台模式后，首页可选择验收通过的运行快照并下钻异常。在后台提交一次真实的本地 Mock MES 预热，查看已提交模拟分钟和对账结果。外部 MES 保持读取与预热隔离。已有独立 `/MCP` 接入方式继续适用。 [启动、权限和验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
-
 ## 启动验收台
 
 使用仓库固定的 Rust 工具链，在仓库根目录运行：
 
 ```sh
-cargo run --locked -- web --db probe.sqlite3
+cargo run --locked -- web --acceptance-only --db probe.sqlite3
 ```
 
 打开终端输出的本地地址，从介绍页进入接入验收台。点击「加载 MCP 工具」，先调用 `get_probe`，再选择 `set_probe` 填写测试值和幂等键，最后重新查询状态。首次验收可使用新的数据库文件路径，独立于已有的验收记录。
@@ -111,7 +123,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate
 仅在本地评测时启用控制入口：
 
 ```sh
-cargo run --locked -- web --db p2-test.sqlite3 --control-tools
+cargo run --locked -- web --acceptance-only --db p2-test.sqlite3 --control-tools
 ```
 
 评测 stdio 进程可使用 `stdio --scenario-tools --control-tools`。控制方通过 `advance_run` 指定事件和时间预算，`intervene_run` 根据当前服务端时刻安排维修，并可通过 `inspect_run` 获取未来候选、诊断、重放记录及重新执行的校验结果。隔离评测中的 Agent 使用 `--scenario-tools`。

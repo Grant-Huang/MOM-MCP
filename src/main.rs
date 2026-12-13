@@ -104,7 +104,7 @@ enum Mode {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Serve the loopback-only browser acceptance environment.
+    /// Serve the local operations workbench and browser acceptance environment.
     Web {
         #[arg(long)]
         db: PathBuf,
@@ -123,12 +123,15 @@ enum Mode {
         settings_activation_actor: Option<String>,
         #[arg(long, requires = "settings_db")]
         settings_audit: bool,
-        /// Store isolated Mock MES preheat jobs and enable the workbench homepage.
-        #[arg(long, requires = "preheat_worker")]
+        /// Keep the original acceptance homepage and skip starting the workbench.
+        #[arg(long, conflicts_with_all = ["preheat_dir", "preheat_worker"])]
+        acceptance_only: bool,
+        /// Store isolated preheat jobs. Defaults to the database path plus ".preheat".
+        #[arg(long)]
         preheat_dir: Option<PathBuf>,
-        /// Trusted checkout's scripts/run_workbench_preheat.py. Requires Python 3.
-        #[arg(long, requires = "preheat_dir")]
-        preheat_worker: Option<PathBuf>,
+        /// Trusted preheat script, relative to the working directory. Requires Python 3.
+        #[arg(long, default_value = "scripts/run_workbench_preheat.py")]
+        preheat_worker: PathBuf,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
@@ -211,6 +214,7 @@ async fn main() -> anyhow::Result<()> {
             settings_db,
             settings_activation_actor,
             settings_audit,
+            acceptance_only,
             preheat_dir,
             preheat_worker,
             production,
@@ -226,9 +230,15 @@ async fn main() -> anyhow::Result<()> {
                     )
                 })
                 .transpose()?;
-            let workbench = preheat_dir
-                .zip(preheat_worker)
-                .map(|(dir, worker)| web::preheat::Workbench::open(dir, worker))
+            let workbench = (!acceptance_only)
+                .then(|| {
+                    let dir = preheat_dir.unwrap_or_else(|| {
+                        let mut name = db.as_os_str().to_os_string();
+                        name.push(".preheat");
+                        PathBuf::from(name)
+                    });
+                    web::preheat::Workbench::open(dir, preheat_worker)
+                })
                 .transpose()?;
             web::serve(
                 db,

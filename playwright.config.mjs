@@ -16,8 +16,8 @@ export default defineConfig({
   },
   webServer: {
     command: process.env.MOM_ACCEPTANCE_BINARY
-      ? '"$MOM_ACCEPTANCE_BINARY" web --control-tools --db "$MOM_TEST_DB"' + settings
-      : 'cargo run --locked -- web --control-tools --db "$MOM_TEST_DB"' + settings,
+      ? '"$MOM_ACCEPTANCE_BINARY" web --acceptance-only --control-tools --db "$MOM_TEST_DB"' + settings
+      : 'cargo run --locked -- web --acceptance-only --control-tools --db "$MOM_TEST_DB"' + settings,
     url: baseURL,
     timeout: 120_000,
   },

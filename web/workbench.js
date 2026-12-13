@@ -168,7 +168,7 @@ function render(page) {
   const admin = ["des","verify"].includes(page.page);
   const links = admin ? [
     ["des","#des","◷","DES 设置与预热"], ["verify","#verify","✓","验证中心"],
-    ["settings","/settings","⚙","站点设置"], ["about","/about","ⓘ","项目介绍"],
+    ["settings","/settings","⚙","站点设置"],
   ] : [
     ["home","#home","▦","运营概览"],
     ["evidence",state.evidence && page.snapshot ? evidenceLink(page.snapshot,page.topic) : "#home","≡","异常明细"],
