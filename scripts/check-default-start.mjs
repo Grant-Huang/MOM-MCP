@@ -37,10 +37,13 @@ function listen({child,exit}, stream, pattern) {
   ]).finally(()=>lines.close());
 }
 
-function initialize(origin,path,token,host) {
+function exchange(origin,path,token,host,method = "initialize",params = {
+  protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"default-start-test",version:"1"},
+}) {
   return new Promise((done, reject) => {
     const req = request(origin+path,{method:"POST",signal:AbortSignal.timeout(5000),headers:{
       "content-type":"application/json",accept:"application/json, text/event-stream",
+      "mcp-protocol-version":"2025-11-25",
       ...(host?{host}:{}), ...(token?{authorization:"Bearer "+token}:{}),
     }},res=>{
       let body="";
@@ -49,9 +52,7 @@ function initialize(origin,path,token,host) {
       res.on("error",reject);
     });
     req.on("error",reject);
-    req.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{
-      protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"default-start-test",version:"1"},
-    }}));
+    req.end(JSON.stringify({jsonrpc:"2.0",id:1,method,params}));
   });
 }
 
@@ -72,11 +73,13 @@ try {
   assert.equal((await fetch(mcp+"/")).status,404);
   assert.equal((await fetch(mcp+"/api/preheat/jobs")).status,404);
   for (const path of ["/mcp","/MCP"]) {
-    assert.equal((await initialize(mcp,path,null,publicHost)).status,401);
-    assert.equal((await initialize(mcp,path,"0".repeat(64),publicHost)).status,401);
-    const authenticated = await initialize(mcp,path,credential,publicHost);
+    assert.equal((await exchange(mcp,path,null,publicHost)).status,401);
+    assert.equal((await exchange(mcp,path,"0".repeat(64),publicHost)).status,401);
+    const authenticated = await exchange(mcp,path,credential,publicHost);
     assert.equal(authenticated.status,200);
     assert.equal(JSON.parse(authenticated.body).result.protocolVersion,"2025-11-25");
+    const described = await exchange(mcp,path,credential,publicHost,"tools/call",{name:"world.describe"});
+    assert.equal(JSON.parse(described.body).result.structuredContent.capabilities.card_version,"1.2");
   }
   assert.equal((await fetch(web+"/mcp")).status,404);
   pair.child.kill();

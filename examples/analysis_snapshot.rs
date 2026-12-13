@@ -124,14 +124,29 @@ struct Args {
     /// Offer only order lookup and delay evidence on the employee connection.
     #[arg(long)]
     work_order_assistant: bool,
-    /// Enable the candidate world capability card on the read-only work-order connection.
+    /// Enable the v1.2 card explicitly, including on a dedicated stdio connection.
     #[arg(long)]
     world_card_v1_2: bool,
+    /// Expose only ordinary tools on HTTP or work-order assistant connections.
+    #[arg(long, conflicts_with_all = ["world_card_v1_2", "world_work_orders_disconnected"])]
+    no_world_card_v1_2: bool,
     /// Declare that the work-order source mapping is suspended for this connection.
-    #[arg(long, requires = "world_card_v1_2")]
+    #[arg(long)]
     world_work_orders_disconnected: bool,
     #[command(flatten)]
     http: http::Options,
+}
+
+impl Args {
+    fn world_card_enabled(&self) -> bool {
+        // The v1.2 contract advertises only the work-order tools. Generic stdio
+        // clients retain their broader analysis surface unless explicitly scoped.
+        !self.no_world_card_v1_2
+            && (self.http.http_listen.is_some()
+                || self.work_order_assistant
+                || self.world_card_v1_2
+                || self.world_work_orders_disconnected)
+    }
 }
 
 #[derive(Deserialize)]
@@ -163,7 +178,8 @@ struct Snapshot {
     #[serde(default)]
     production_due: BTreeMap<String, ProductionDue>,
     #[serde(default)]
-    work_order_delays: BTreeMap<String, DelayEvidence>,
+    // An explicitly empty work-order projection still represents an authorized scope.
+    work_order_delays: Option<BTreeMap<String, DelayEvidence>>,
     #[serde(default)]
     quality_observations: BTreeMap<String, QualityObservation>,
     #[serde(default)]
@@ -312,7 +328,7 @@ impl Analysis {
         for observation in data.maintenance_observations.values() {
             observation.validate(data.observed_at)?;
         }
-        for (reference, delay) in &data.work_order_delays {
+        for (reference, delay) in data.work_order_delays.iter().flatten() {
             let due = data.production_due.get(reference).ok_or_else(|| {
                 anyhow::anyhow!("Work-order delay evidence has no deadline record")
             })?;
@@ -338,7 +354,11 @@ impl Analysis {
             FIND_WORK_ORDER | WORK_ORDER_DELAY if self.world_card_v1_2 => {
                 !self.world_work_orders_disconnected
             }
-            FIND_WORK_ORDER | WORK_ORDER_DELAY => !self.snapshot.work_order_delays.is_empty(),
+            FIND_WORK_ORDER | WORK_ORDER_DELAY => self
+                .snapshot
+                .work_order_delays
+                .as_ref()
+                .is_some_and(|orders| !orders.is_empty()),
             DUE => !self.snapshot.production_due.is_empty(),
             QUALITY_OBSERVATION => !self.snapshot.quality_observations.is_empty(),
             STOCK_POSITION => !self.snapshot.stock_positions.is_empty(),
@@ -349,15 +369,16 @@ impl Analysis {
 
     fn find_work_order(&self, order_number: &str) -> Value {
         let data = &self.snapshot;
-        let mut matches = data
-            .work_order_delays
-            .iter()
-            .filter_map(|(reference, detail)| {
-                let due = &data.production_due[reference];
-                due.work_order()
-                    .eq_ignore_ascii_case(order_number)
-                    .then_some((reference, due, detail))
-            });
+        let mut matches =
+            data.work_order_delays
+                .iter()
+                .flatten()
+                .filter_map(|(reference, detail)| {
+                    let due = &data.production_due[reference];
+                    due.work_order()
+                        .eq_ignore_ascii_case(order_number)
+                        .then_some((reference, due, detail))
+                });
         match (matches.next(), matches.next()) {
             (Some((reference, due, detail)), None) => json!({
                 "reference":reference,"work_order":due.work_order(),"line":detail.line,
@@ -422,6 +443,7 @@ impl Analysis {
             PREVENTIVE => data.preventive.get(reference)?.evidence(),
             WORK_ORDER_DELAY => data
                 .work_order_delays
+                .as_ref()?
                 .get(reference)?
                 .evidence(data.production_due.get(reference)?, data.observed_at),
             DUE => data
@@ -507,18 +529,26 @@ impl ServerHandler for Analysis {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let snapshot = std::fs::read(args.snapshot)?;
+    let snapshot = std::fs::read(&args.snapshot)?;
     let mut service = Analysis::load(&snapshot)?;
-    service.world_card_v1_2 = args.world_card_v1_2;
+    service.world_card_v1_2 = args.world_card_enabled();
     service.world_work_orders_disconnected = args.world_work_orders_disconnected;
-    service.work_order_assistant = args.work_order_assistant || args.world_card_v1_2;
+    service.work_order_assistant =
+        args.work_order_assistant || args.http.http_listen.is_some() || service.world_card_v1_2;
+    if service.world_card_v1_2 {
+        anyhow::ensure!(
+            service.snapshot.work_order_delays.is_some()
+                || args.world_work_orders_disconnected
+                || args.world_card_v1_2,
+            "Default work-order card requires a work-order delay projection in the snapshot"
+        );
+    }
     if let Some(listen) = args.http.http_listen {
         // Remote access is currently scoped to the verified employee work-order workflow.
         anyhow::ensure!(
-            args.world_card_v1_2 || !service.snapshot.work_order_delays.is_empty(),
+            service.world_card_v1_2 || service.supports(WORK_ORDER_DELAY),
             "HTTP requires work-order delay evidence"
         );
-        service.work_order_assistant = true;
         return http::serve(service, listen, args.http).await;
     }
     service

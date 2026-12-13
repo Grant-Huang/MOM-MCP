@@ -28,7 +28,9 @@ def main():
     parser.add_argument("--snapshot", type=Path, required=True, help="Authorized business snapshot")
     parser.add_argument("--token-file", type=Path, required=True, help="Private integration token file")
     parser.add_argument("--mcp-host", help="Additional Host allowed from the MCP TLS proxy")
-    parser.add_argument("--world-card-v1-2", action="store_true", help="Enable the optional world card")
+    card = parser.add_mutually_exclusive_group()
+    card.add_argument("--world-card-v1-2", action="store_true", help="Enable the default v1.2 world card")
+    card.add_argument("--no-world-card-v1-2", action="store_true", help="Publish only ordinary MCP tools")
     parser.add_argument("--db", default=ROOT / "target/mom-mcp/acceptance.sqlite", type=Path)
     parser.add_argument("--preheat-dir", type=Path, help="Override workbench job storage")
     parser.add_argument("--preheat-worker", type=Path, default=ROOT / "scripts/run_workbench_preheat.py")
@@ -53,6 +55,8 @@ def main():
         mcp.extend(["--http-host", args.mcp_host])
     if args.world_card_v1_2:
         mcp.append("--world-card-v1-2")
+    elif args.no_world_card_v1_2:
+        mcp.append("--no-world-card-v1-2")
 
     stopping = False
 

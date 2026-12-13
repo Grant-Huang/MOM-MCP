@@ -27,7 +27,7 @@ node scripts/check-default-start.mjs
 node scripts/check-workbench-preheat.mjs
 cargo build --locked --example analysis_snapshot
 node scripts/check-remote-mcp.mjs
-node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --world-card-v1-2
+node scripts/check-remote-mcp.mjs target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json --no-world-card-v1-2
 ```
 
 可另外对相同 Worker 执行七天完整验收：

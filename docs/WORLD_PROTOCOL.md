@@ -29,14 +29,14 @@
 
 ## v1.2 命名查询改造方案
 
-AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。工单快照候选可通过 `analysis_snapshot --world-card-v1-2` 试用，正式接入仍按双方会签流程推进。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
+AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选扩展。MOM-MCP 负责把各来源的业务差异收敛为一致的操作。工单快照通过远程 HTTP 或 `--work-order-assistant` 连接时默认提供 v1.2 卡片，正式接入仍按双方会签流程推进。使用 `--no-world-card-v1-2` 时工单连接仅公开普通工具。标准输入输出的通用分析通道保留原工具面，显式使用 `--world-card-v1-2` 可启用工单卡片通道。 [AgentPod#49 草案](https://github.com/Grant-Huang/AgentPod/pull/49)
 
 | 操作标识 | 普通 MCP 工具 | 参数与证据 |
 | --- | --- | --- |
 | `mes.work_order.find` | `find_work_order` | 按完整 `order_number` 查找，返回本授权快照中的 `reference`。 |
 | `mes.work_order.read_delay` | `read_work_order_delay` | 使用上一步返回的 `reference`，读取交期、实际完工、超期时长和停工证据。 |
 
-在现有远程 `/MCP` 或独立快照的标准输入输出连接上开启候选后，`world.describe` 在 `capabilities` 中返回版本 1.2 的只读卡片。每项操作声明业务来源、字段、绑定范围、快照方式和原型成熟度。卡片修订号随卡片内容变化，快照时点由查询回包提供。普通入口保留原有回包，两种入口共用同一份授权快照与参数校验。
+在启用卡片的连接上，`world.describe` 在 `capabilities` 中返回版本 1.2 的只读卡片。每项操作声明业务来源、字段、绑定范围、快照方式和原型成熟度。卡片修订号随卡片内容变化，快照时点由查询回包提供。普通入口保留原有回包，两种入口共用同一份授权快照与参数校验。
 
 卡片用 `source.system` 标识来源系统，`source.label` 显示 OpenMES、Odoo 或 Carbon 等人读名称。受信启动方在来源绑定中可提供 `sourceInstance` 和 `sourceVersion`，读取器分别写入快照的 `source_instance` 和 `source_version`。实例别名应稳定且可公开，来源版本应随实际采集的上游版本一同核实。旧快照可继续使用，缺实例时省略，缺版本时显示 `unknown`。授权站点仍由操作范围声明。合并多条绑定时，这两项信息必须一致。
 
