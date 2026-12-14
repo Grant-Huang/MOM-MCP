@@ -29,6 +29,7 @@ python3 scripts/start_mom_mcp.py \
 - 受信启动方可核对三家来源的整单计划用料。Odoo 可读指定取料库位账面与预留，OpenMES 可分别读租户库存与指定仓库的冻结、放行批号余额。 [整单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源整单用料及库存证据)
 - 受信启动方可核查指定仓库的批号和已过账变动。Odoo 读到单库位，OpenMES 读仓库批号与 ERP 单据，Carbon 从已对账地点台账筛出所属仓库的库位行。 [库存证据验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源仓库库位批号与库存流水)
 - 受信启动方可核对 OpenMES 生产质检及序列追溯、Carbon 作业与批号共同关联的不合格单，以及 Odoo、Carbon 的已过账领用。 [质量与追溯验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#质量检验与批次追溯)
+- 外部工单创建进入会签。首单草案覆盖草稿状态、同一请求重试及创建后读回。 [创建工单会签草案](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#创建工单会签草案)
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
