@@ -83,6 +83,215 @@ function sourceReader(binding, credentials, request) {
   return { headers, read, projectKey };
 }
 
+export async function readStockAudit(b, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(b, credentials, request);
+  guard(publicSourceText(b.item) && publicSourceText(b.unit)
+    && (b.lotNumber === undefined || publicSourceText(b.lotNumber)), "Invalid inventory audit binding");
+  let audit;
+  if (b.source === "odoo") audit = await readOdooStockAudit(b, headers, read);
+  else if (b.source === "openmes") audit = await readOpenMesStockAudit(b, read, credentials.erpToken, request);
+  else if (b.source === "carbon") {
+    guard(typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon audit credential");
+    headers.apikey = projectKey;
+    audit = await readCarbonStockAudit(b, read);
+  } else throw new ReadError("Unsupported inventory audit source");
+  if (b.lotNumber !== undefined) {
+    const matches = audit.lots.filter(lot => lot.number === b.lotNumber);
+    guard(matches.length === 1, "Lot is not uniquely visible in the authorized warehouse and item");
+    audit.lots = matches;
+  }
+  return { source: b.source, site: b.site, item: b.item, unit: b.unit, ...audit };
+}
+
+function stockWindow(b) {
+  guard(time(b.from) && time(b.until) && Date.parse(b.from) < Date.parse(b.until)
+    && Date.parse(b.until) <= Date.now(), "Invalid inventory audit window");
+}
+
+async function scopedOdooStockRows(read, model, domain, fields, context) {
+  const count = await read(`/json/2/${model}/search_count`, {}, { domain, context });
+  guard(Number.isSafeInteger(count) && count >= 0 && count <= 100, "Inventory audit range exceeds 100 records");
+  const rows = await read(`/json/2/${model}/search_read`, {}, { domain, fields, context, order: "id asc", limit: 101 });
+  guard(Array.isArray(rows) && rows.length === count
+    && rows.every(row => id(row?.id)) && new Set(rows.map(row => row.id)).size === rows.length,
+  "Incomplete or duplicate Odoo inventory audit records");
+  return rows;
+}
+
+async function readOdooStockAudit(b, headers, read) {
+  stockWindow(b);
+  guard([b.companyId, b.warehouseId, b.locationId, b.itemId].every(id) && key(b.database)
+    && [b.from, b.until].every(value => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)),
+  "Invalid Odoo stock audit scope");
+  headers["X-Odoo-Database"] = b.database;
+  const context = { allowed_company_ids: [b.companyId], active_test: false };
+  const company = ["company_id", "=", b.companyId];
+  const lookup = async (model, recordId, fields) => {
+    const row = record(await read(`/json/2/${model}/search_read`, {}, {
+      domain: [["id", "=", recordId], company], fields: ["id", "company_id", ...fields], context, limit: 2,
+    }));
+    guard(row.id === recordId && row.company_id?.[0] === b.companyId, "Odoo inventory record is outside the bound company");
+    return row;
+  };
+  const warehouse = await lookup("stock.warehouse", b.warehouseId, ["name", "code", "view_location_id"]);
+  const location = await lookup("stock.location", b.locationId, ["complete_name", "parent_path", "usage"]);
+  guard(id(warehouse.view_location_id?.[0]) && location.usage === "internal"
+    && typeof location.parent_path === "string" && location.parent_path.split("/").includes(String(warehouse.view_location_id[0]))
+    && publicSourceText(location.complete_name) && publicSourceText(warehouse.name) && publicSourceText(warehouse.code),
+  "Odoo stock location is outside the bound warehouse");
+  const product = await lookup("product.product", b.itemId, ["default_code", "uom_id"]);
+  guard(product.default_code === b.item && id(product.uom_id?.[0]) && product.uom_id[1] === b.unit,
+    "Odoo inventory item or unit does not match binding");
+  const material = [company, ["product_id", "=", b.itemId]];
+  const quants = await scopedOdooStockRows(read, "stock.quant", [...material, ["location_id", "=", b.locationId]],
+    ["id", "company_id", "product_id", "location_id", "lot_id", "quantity", "reserved_quantity"], context);
+  const format = instant => instant.slice(0, 19).replace("T", " ");
+  const moves = await scopedOdooStockRows(read, "stock.move.line", [...material, ["state", "=", "done"],
+    ["date", ">=", format(b.from)], ["date", "<", format(b.until)], "|",
+    ["location_id", "=", b.locationId], ["location_dest_id", "=", b.locationId]],
+  ["id", "company_id", "product_id", "location_id", "location_dest_id", "lot_id", "date", "state", "quantity_product_uom"], context);
+  const balances = new Map();
+  const lotIds = new Set();
+  const lotId = row => {
+    if (row.lot_id === false) return null;
+    guard(id(row.lot_id?.[0]), "Invalid Odoo stock lot relation");
+    lotIds.add(row.lot_id[0]);
+    return row.lot_id[0];
+  };
+  const matchesItem = row => row.company_id?.[0] === b.companyId && row.product_id?.[0] === b.itemId;
+  for (const row of quants) {
+    guard(matchesItem(row) && row.location_id?.[0] === b.locationId && row.reserved_quantity != null,
+      "Odoo stock balance is outside the bound location");
+    const id = lotId(row);
+    const balance = balances.get(id) ?? { booked: 0, reserved: 0 };
+    balance.booked = whole(balance.booked + whole(row.quantity));
+    balance.reserved = whole(balance.reserved + positiveQuantity(row.reserved_quantity));
+    balances.set(id, balance);
+  }
+  const movements = moves.map(row => {
+    const at = odooTime(row.date);
+    const source = row.location_id?.[0];
+    const destination = row.location_dest_id?.[0];
+    guard(matchesItem(row) && id(source) && id(destination) && (source === b.locationId || destination === b.locationId)
+      && row.state === "done" && at && Date.parse(at) >= Date.parse(b.from) && Date.parse(at) < Date.parse(b.until)
+      && row.quantity_product_uom != null, "Odoo movement is outside the bound location or window");
+    const quantity = positiveQuantity(row.quantity_product_uom);
+    return { at, lotId: lotId(row), quantity, change: quantity * (Number(destination === b.locationId)
+      - Number(source === b.locationId)) };
+  });
+  const names = new Map();
+  for (const id of lotIds) {
+    const lot = await lookup("stock.lot", id, ["name", "product_id"]);
+    guard(lot.product_id?.[0] === b.itemId && publicSourceText(lot.name), "Odoo lot is outside the bound item");
+    names.set(id, lot.name);
+  }
+  return { warehouse: warehouse.name, locations: [location.complete_name],
+    lots: [...names].map(([id, number]) => ({ number, status: null, booked: balances.get(id)?.booked ?? 0,
+      reserved: balances.get(id)?.reserved ?? 0 })),
+    movements: movements.map(({ lotId, ...row }) => ({ ...row, lot: names.get(lotId) ?? null })),
+    net_change: movements.reduce((total, row) => whole(total + row.change), 0),
+    movement_scope: "posted_exact_location", balance_verified: null };
+}
+
+async function readOpenMesStockAudit(b, read, erpToken, request) {
+  guard([b.tenantId, b.warehouseId, b.itemId].every(id), "Invalid OpenMES inventory scope");
+  const material = (await read(`/api/v1/materials/${b.itemId}`))?.data;
+  guard(material?.id === b.itemId && material.tenant_id === b.tenantId && material.code === b.item
+    && material.unit_of_measure === b.unit, "OpenMES inventory material is outside the bound tenant or item");
+  const page = await read("/api/v1/material-lots", { material_id: b.itemId, page: 1, per_page: 100 });
+  guard(Array.isArray(page?.data) && page.meta?.current_page === 1 && page.meta?.last_page === 1
+    && page.meta?.total === page.data.length && page.data.length <= 100, "Incomplete OpenMES inventory lots");
+  const seen = new Set();
+  const lots = [];
+  for (const row of page.data) {
+    guard(id(row?.id) && !seen.has(row.id) && row.material_id === b.itemId && row.tenant_id === b.tenantId,
+      "OpenMES inventory lot is outside the bound tenant or item");
+    seen.add(row.id);
+    if (row.warehouse_id !== b.warehouseId) continue;
+    guard(row.unit_of_measure === b.unit && publicSourceText(row.lot_number) && row.quantity_available != null
+      && ["received", "quarantine", "released", "consumed", "expired", "rejected"].includes(row.status),
+    "Invalid OpenMES warehouse lot fields");
+    lots.push({ number: row.lot_number, status: row.status, lot_balance: positiveQuantity(row.quantity_available) });
+  }
+  const result = { warehouse: null, locations: null, lots, lot_warehouse_id: b.warehouseId,
+    movements: null, net_change: null, movement_warehouse_code: null, movement_scope: null, balance_verified: null };
+  // ERP documents use a different credential and a warehouse code rather than the lot API's numeric ID.
+  if (b.warehouseCode === undefined) return result;
+  stockWindow(b);
+  guard(publicSourceText(b.warehouseCode), "Invalid OpenMES ERP warehouse code");
+  const { read: erp } = sourceReader(b, { token: erpToken }, request);
+  const identity = (await erp("/api/v1/erp/me"))?.data;
+  guard(identity?.tenant?.id === b.tenantId && Array.isArray(identity.scopes)
+    && ["erp:masterdata:read", "erp:stock:read"].every(scope => identity.scopes.includes(scope)),
+  "OpenMES ERP credential does not match the bound tenant or read scopes");
+  const complete = async (path, query = {}) => {
+    const page = await erp(path, { ...query, limit: 100 });
+    guard(Array.isArray(page?.data) && page.data.length <= 100 && page.meta?.count === page.data.length
+      && page.meta?.has_more === false && page.meta?.next_cursor === null, "Incomplete OpenMES ERP audit page");
+    return page.data;
+  };
+  const warehouses = await complete("/api/v1/erp/warehouses");
+  const warehouse = record(warehouses.filter(row => row?.code === b.warehouseCode));
+  guard(publicSourceText(warehouse.name), "Invalid OpenMES ERP warehouse");
+  const documents = await complete("/api/v1/erp/stock-documents",
+    { warehouse: b.warehouseCode, status: "posted", since: b.from });
+  const documentIds = new Set();
+  const movements = [];
+  for (const doc of documents) {
+    guard(id(doc?.id) && !documentIds.has(doc.id) && doc.warehouse_code === b.warehouseCode && doc.status === "posted"
+      && ["in", "out"].includes(doc.direction) && publicSourceText(doc.type) && time(doc.posted_at)
+      && Array.isArray(doc.lines) && doc.lines.length <= 100, "OpenMES ERP document is outside the bound warehouse");
+    documentIds.add(doc.id);
+    if (Date.parse(doc.posted_at) < Date.parse(b.from) || Date.parse(doc.posted_at) >= Date.parse(b.until)) continue;
+    for (const line of doc.lines.filter(line => line?.material_code === b.item)) {
+      guard(line.unit_of_measure === b.unit && line.quantity != null
+        && (line.lot_number === null || publicSourceText(line.lot_number)), "Invalid OpenMES ERP stock line");
+      const quantity = positiveQuantity(line.quantity);
+      movements.push({ at: doc.posted_at, type: doc.type, lot: line.lot_number, quantity,
+        change: doc.direction === "in" ? quantity : -quantity });
+    }
+    guard(movements.length <= 200, "OpenMES ERP stock movement range exceeds 200 records");
+  }
+  return { ...result, warehouse: warehouse.name, movements, movement_warehouse_code: b.warehouseCode,
+    net_change: movements.reduce((total, row) => whole(total + row.change), 0),
+    movement_scope: "posted_erp_warehouse_documents" };
+}
+
+async function readCarbonStockAudit(b, read) {
+  guard([b.companyId, b.locationId, b.warehouseId, b.itemId].every(key), "Invalid Carbon inventory scope");
+  const scope = { companyId: b.companyId, locationId: b.locationId };
+  const warehouse = await readCarbonRow(read, "/rest/v1/warehouse", { ...scope, id: b.warehouseId }, ["name"]);
+  const units = await read("/rest/v1/storageUnit", {
+    select: "id,name,companyId,locationId,warehouseId", companyId: `eq.${b.companyId}`,
+    locationId: `eq.${b.locationId}`, warehouseId: `eq.${b.warehouseId}`, limit: "101",
+  }, undefined, true);
+  guard(publicSourceText(warehouse.name) && units.length <= 100 && new Set(units.map(row => row?.id)).size === units.length
+    && units.every(row => key(row?.id) && publicSourceText(row.name) && row.companyId === b.companyId
+      && row.locationId === b.locationId && row.warehouseId === b.warehouseId), "Carbon storage unit is outside the bound warehouse");
+  const item = await readCarbonRow(read, "/rest/v1/item", { companyId: b.companyId, id: b.itemId },
+    ["readableId", "unitOfMeasureCode"]);
+  guard(item.readableId === b.item && item.unitOfMeasureCode === b.unit, "Carbon inventory item or unit does not match binding");
+  // The upstream balance RPC is location-wide. Check it before projecting only this warehouse's bins.
+  const snapshot = {};
+  const verified = await readCarbon({ ...b, location: b.locationId, includeMovements: true }, read, snapshot, b.reference, true);
+  const locations = new Map(units.map(row => [row.id, row.name]));
+  const inWarehouse = verified.filter(row => locations.has(row.storageUnitId));
+  const lots = new Map();
+  for (const lotId of new Set(inWarehouse.map(row => row.trackedEntityId))) {
+    if (lotId === null) continue;
+    const lot = await readCarbonRow(read, "/rest/v1/trackedEntity",
+      { id: lotId, itemId: b.itemId, companyId: b.companyId }, ["readableId", "status"]);
+    guard(publicSourceText(lot.readableId) && publicSourceText(lot.status), "Invalid Carbon tracked lot evidence");
+    lots.set(lotId, { number: lot.readableId, status: lot.status, booked: null });
+  }
+  const movements = inWarehouse.map(row => ({ at: row.createdAt, type: row.itemLedgerType,
+    location: locations.get(row.storageUnitId), lot: lots.get(row.trackedEntityId)?.number ?? null,
+    quantity: Math.abs(whole(row.quantity)), change: row.trackedEntityStatus === "Rejected" ? 0 : whole(row.quantity) }));
+  return { warehouse: warehouse.name, locations: [...locations.values()], lots: [...lots.values()], movements,
+    net_change: movements.reduce((total, row) => whole(total + row.change), 0),
+    movement_scope: "posted_warehouse_storage_units", balance_verified: "location_window" };
+}
+
 export async function readAnalysisSnapshot(binding, credentials, request = fetch) {
   const { headers, read, projectKey } = sourceReader(binding, credentials, request);
   const snapshot = { source: binding.source, site: binding.site, material: {}, lots: {}, equipment: {} };
@@ -1086,8 +1295,9 @@ async function readOpenMes(b, read, snapshot, ref) {
     total_pieces: positiveQuantity(row.total_produced), good_pieces: positiveQuantity(row.good_produced) } };
 }
 
-async function readCarbon(b, read, snapshot, ref) {
-  guard([b.companyId, b.itemId, b.locationId, b.item, b.location, b.unit].every(key)
+async function readCarbon(b, read, snapshot, ref, includeRows = false) {
+  guard([b.companyId, b.itemId, b.locationId, b.location].every(key)
+    && [b.item, b.unit].every(includeRows ? publicSourceText : key)
     && (b.includeMovements === undefined || typeof b.includeMovements === "boolean")
     && id(b.openEntry) && id(b.closeEntry) && b.closeEntry > b.openEntry && b.closeEntry <= 2147483647,
   "Invalid Carbon ledger binding");
@@ -1106,20 +1316,22 @@ async function readCarbon(b, read, snapshot, ref) {
   }));
   const openingOnHand = await balance(b.openEntry);
   const closingOnHand = await balance(b.closeEntry);
-  const movements = b.includeMovements
-    ? await readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand)
+  const verified = b.includeMovements
+    ? await readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand, includeRows)
     : null;
   snapshot.inventory = { [ref]: { item: b.item, location: b.location, unit: b.unit,
     from: opening.createdAt, until: closing.createdAt,
     opening_on_hand: openingOnHand, closing_on_hand: closingOnHand,
-    closing_issuable: null, movements, layers: null } };
+    closing_issuable: null, movements: verified?.totals ?? null, layers: null } };
+  return verified?.rows;
 }
 
-async function readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand) {
+async function readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand, includeRows) {
   const item = await readCarbonRow(read, "/rest/v1/item", { id: b.itemId, companyId: b.companyId }, ["unitOfMeasureCode"]);
   guard(item.unitOfMeasureCode === b.unit, "Carbon inventory unit does not match binding");
   const rows = await read("/rest/v1/itemLedger", {
-    select: "entryNumber,companyId,locationId,itemId,createdAt,itemLedgerType,documentType,quantity,trackedEntityStatus",
+    select: "entryNumber,companyId,locationId,itemId,createdAt,itemLedgerType,documentType,quantity,trackedEntityStatus"
+      + (includeRows ? ",storageUnitId,trackedEntityId" : ""),
     ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])),
     and: `(entryNumber.gt.${b.openEntry},entryNumber.lte.${b.closeEntry})`, order: "entryNumber.asc", limit: "201",
   }, undefined, true);
@@ -1134,7 +1346,8 @@ async function readCarbonMovements(b, read, scope, opening, closing, openingOnHa
       && Date.parse(row.createdAt) <= Date.parse(closing.createdAt)
       && publicSourceText(row.itemLedgerType)
       && (row.documentType === null || publicSourceText(row.documentType))
-      && (row.trackedEntityStatus === null || publicSourceText(row.trackedEntityStatus)),
+      && (row.trackedEntityStatus === null || publicSourceText(row.trackedEntityStatus))
+      && (!includeRows || [row.storageUnitId, row.trackedEntityId].every(value => value === null || key(value))),
     "Carbon ledger movement does not match binding");
     previousEntry = row.entryNumber;
     // Match Carbon's balance function: rejected tracked stock contributes zero to on-hand.
@@ -1153,7 +1366,8 @@ async function readCarbonMovements(b, read, scope, opening, closing, openingOnHa
   }
   const change = totals.receipts - totals.production_issues + totals.transfers_in - totals.transfers_out + totals.other_net;
   guard(BigInt(openingOnHand) + change === BigInt(closingOnHand), "Carbon ledger movements do not reconcile with balances");
-  return Object.fromEntries(Object.entries(totals).map(([name, quantity]) => [name, whole(quantity.toString())]));
+  return { totals: Object.fromEntries(Object.entries(totals).map(([name, quantity]) => [name, whole(quantity.toString())])),
+    rows: includeRows ? rows : undefined };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -1161,15 +1375,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const operations = process.argv[2] === "--operations";
     const items = process.argv[2] === "--items";
     const kit = process.argv[2] === "--kit";
-    guard(process.argv.length === (operations || items || kit ? 4 : 3),
-      "Usage: node analysis-live-snapshot.mjs [--operations|--items|--kit] BINDING.json");
+    const audit = process.argv[2] === "--stock-audit";
+    guard(process.argv.length === (operations || items || kit || audit ? 4 : 3),
+      "Usage: node analysis-live-snapshot.mjs [--operations|--items|--kit|--stock-audit] BINDING.json");
     const binding = JSON.parse(await readFile(process.argv.at(-1), "utf8"));
     const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
+      erpToken: process.env.MOM_ANALYSIS_OPENMES_ERP_TOKEN,
     };
     const snapshot = operations ? await readOperationEvidence(binding, credentials)
       : items ? await readItemEvidence(binding, credentials)
-      : kit ? await readKitEvidence(binding, credentials) : Array.isArray(binding)
+      : kit ? await readKitEvidence(binding, credentials)
+      : audit ? await readStockAudit(binding, credentials) : Array.isArray(binding)
       ? await readAnalysisBundle(binding, credentials)
       : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readKitEvidence, readOperationEvidence } from "./analysis-live-snapshot.mjs";
+import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readKitEvidence, readOperationEvidence,
+  readStockAudit } from "./analysis-live-snapshot.mjs";
 
 const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
 const credentials = { token: "fixture", projectKey: "fixture-project" };
@@ -9,6 +10,110 @@ const read = (binding, handle) => readAnalysisSnapshot({ ...common, ...binding }
 const operations = (binding, handle) => readOperationEvidence({ ...common, ...binding }, credentials, handle);
 const catalog = (binding, handle) => readItemEvidence({ ...common, ...binding }, credentials, handle);
 const kit = (binding, handle) => readKitEvidence({ ...common, ...binding }, credentials, handle);
+const audit = (binding, handle) => readStockAudit({ ...common, ...binding }, { ...credentials, erpToken: binding.erpToken }, handle);
+const stockWindow = { from: "2026-05-10T00:00:00Z", until: "2026-05-12T00:00:00Z" };
+
+test("Odoo inventory audit links lot balances to a warehouse bin and signs posted movement lines", async () => {
+  const b = { ...stockWindow, source: "odoo", database: "lab", companyId: 2, warehouseId: 3, locationId: 4,
+    itemId: 5, item: "PUMP", unit: "pcs" };
+  const base = { company_id: [2, "Company"], product_id: [5, "Pump"], lot_id: [7, "LOT-7"] };
+  const moves = [[10, 9, 4, 12], [11, 4, 9, 5], [12, 4, 4, 2]].map(([id, from, to, quantity]) => ({
+    ...base, id, location_id: [from, "from"], location_dest_id: [to, "to"], quantity_product_uom: quantity,
+    state: "done", date: "2026-05-11 00:00:00",
+  }));
+  const source = (parent = "2/4/", rows = moves) => (url, options) => {
+    const model = url.pathname.split("/")[3];
+    const input = JSON.parse(options.body);
+    assert.equal(options.headers["X-Odoo-Database"], "lab");
+    if (model === "stock.warehouse") return response([{ id: 3, company_id: [2, "Company"], name: "Warehouse 3",
+      code: "WH-3", view_location_id: [2, "Root"] }]);
+    if (model === "stock.location") return response([{ id: 4, company_id: [2, "Company"], complete_name: "Root/Bin",
+      parent_path: parent, usage: "internal" }]);
+    if (model === "product.product") return response([{ id: 5, company_id: [2, "Company"], default_code: "PUMP",
+      uom_id: [6, "pcs"] }]);
+    if (model === "stock.lot") return response([{ ...base, id: 7, name: "LOT-7" }]);
+    if (model === "stock.quant") return url.pathname.endsWith("search_count") ? response(1)
+      : response([{ ...base, id: 8, location_id: [4, "Bin"], quantity: 7, reserved_quantity: 2 }]);
+    assert.equal(model, "stock.move.line");
+    assert.ok(input.domain.some(filter => Array.isArray(filter) && filter[0] === "state" && filter[2] === "done"));
+    return url.pathname.endsWith("search_count") ? response(3) : response(rows);
+  };
+  const result = await audit({ ...b, lotNumber: "LOT-7" }, source());
+  assert.deepEqual(result.locations, ["Root/Bin"]);
+  assert.deepEqual(result.lots, [{ number: "LOT-7", status: null, booked: 7, reserved: 2 }]);
+  assert.deepEqual(result.movements.map(row => row.change), [12, -5, 0]);
+  assert.equal(result.net_change, 7);
+  assert.equal(result.balance_verified, null);
+  await assert.rejects(audit(b, source("12/4/")), /outside the bound warehouse/);
+  await assert.rejects(audit(b, source("2/4/", moves.slice(0, 2))), /Incomplete/);
+  await assert.rejects(audit({ ...b, lotNumber: "FOREIGN" }, source()), /not uniquely visible/);
+});
+
+test("OpenMES inventory audit uses separate tenant ERP credentials and refuses foreign warehouse documents", async () => {
+  const b = { ...stockWindow, source: "openmes", tenantId: 7, warehouseId: 3, warehouseCode: "WH-3",
+    itemId: 5, item: "PUMP", unit: "pcs", erpToken: "erp-test" };
+  const lots = [[1, 3, "HELD", "quarantine", 5], [2, 4, "FOREIGN", "released", 9]]
+    .map(([id, warehouse_id, lot_number, status, quantity_available]) => ({
+      id, warehouse_id, lot_number, status, quantity_available, tenant_id: 7, material_id: 5, unit_of_measure: "pcs",
+    }));
+  const page = data => response({ data, meta: { has_more: false, next_cursor: null, count: data.length } });
+  const source = (tenant = 7, warehouse = "WH-3") => (url, options) => {
+    const erp = url.pathname.includes("/erp/");
+    assert.equal(options.headers.Authorization, erp ? "Bearer erp-test" : "Bearer fixture");
+    if (url.pathname.endsWith("/materials/5")) return response({ data: { id: 5, tenant_id: 7, code: "PUMP",
+      unit_of_measure: "pcs" } });
+    if (url.pathname.endsWith("material-lots")) return response({ data: lots,
+      meta: { current_page: 1, last_page: 1, total: 2 } });
+    if (url.pathname.endsWith("/me")) return response({ data: { tenant: { id: tenant },
+      scopes: ["erp:masterdata:read", "erp:stock:read"] } });
+    if (url.pathname.endsWith("/warehouses")) return page([{ code: "WH-3", name: "Approved Warehouse" }]);
+    return page([{ id: 1, warehouse_code: warehouse, status: "posted", direction: "in", type: "material_receipt",
+      posted_at: "2026-05-11T00:00:00Z", lines: [{ material_code: "PUMP", lot_number: "HELD", quantity: 5,
+        unit_of_measure: "pcs", notes: "private fields" }] }]);
+  };
+  const result = await audit(b, source());
+  assert.equal(result.warehouse, "Approved Warehouse");
+  assert.deepEqual(result.lots, [{ number: "HELD", status: "quarantine", lot_balance: 5 }]);
+  assert.equal(result.net_change, 5);
+  assert.equal(result.movement_scope, "posted_erp_warehouse_documents");
+  assert.ok(!JSON.stringify(result).includes("private"));
+  await assert.rejects(audit(b, source(999)), /credential/);
+  await assert.rejects(audit(b, source(7, "FOREIGN")), /outside the bound warehouse/);
+  await assert.rejects(audit({ ...b, lotNumber: "FOREIGN" }, source()), /not uniquely visible/);
+});
+
+test("Carbon stock audit reconciles the location ledger but exposes only bound warehouse rows and lot names", async () => {
+  const b = { source: "carbon", companyId: "C", locationId: "L", warehouseId: "W", itemId: "I", item: "PUMP",
+    unit: "pcs", openEntry: 1, closeEntry: 3 };
+  const scope = { companyId: "C", locationId: "L", itemId: "I" };
+  const at = entry => `2026-05-1${entry}T00:00:00Z`;
+  const entries = [[2, "BIN", "T", 7], [3, "FOREIGN", null, 11]].map(([entryNumber, storageUnitId, trackedEntityId, quantity]) => ({
+    ...scope, entryNumber, storageUnitId, trackedEntityId, quantity, createdAt: at(entryNumber),
+    itemLedgerType: "Purchase", documentType: "Purchase Receipt", trackedEntityStatus: null,
+  }));
+  const source = (closing = 23, warehouse = "W") => url => {
+    switch (url.pathname) {
+      case "/rest/v1/warehouse": return response([{ id: "W", locationId: "L", companyId: "C", name: "Warehouse" }]);
+      case "/rest/v1/storageUnit": return new Response(JSON.stringify([
+        { id: "BIN", companyId: "C", locationId: "L", warehouseId: warehouse, name: "Bin" },
+      ]), { headers: { "Content-Range": "0-0/1" } });
+      case "/rest/v1/item": return response([{ id: "I", companyId: "C", readableId: "PUMP", unitOfMeasureCode: "pcs" }]);
+      case "/rest/v1/trackedEntity": return response([{ id: "T", itemId: "I", companyId: "C",
+        readableId: "LOT-T", status: "Available" }]);
+      case "/rest/v1/rpc/get_item_ledger_balance": return response(url.searchParams.get("entry_number") === "1" ? 5 : closing);
+      default: return url.searchParams.has("and") ? new Response(JSON.stringify(entries), { headers: { "Content-Range": "0-1/2" } })
+        : response([1, 3].map(entryNumber => ({ ...scope, entryNumber, createdAt: at(entryNumber) })));
+    }
+  };
+  const result = await audit(b, source());
+  assert.deepEqual(result.locations, ["Bin"]);
+  assert.deepEqual(result.lots, [{ number: "LOT-T", status: "Available", booked: null }]);
+  assert.equal(result.movements.length, 1);
+  assert.equal(result.net_change, 7);
+  assert.equal(result.balance_verified, "location_window");
+  await assert.rejects(audit(b, source(24)), /do not reconcile/);
+  await assert.rejects(audit(b, source(23, "FOREIGN")), /outside the bound warehouse/);
+});
 
 test("Odoo whole-order plan aggregates duplicate moves but keeps scoped reservations separate from availability", async () => {
   const b = { source: "odoo", database: "lab", companyId: 2, locationId: 3, orderId: 4, workOrder: "MO-4",
