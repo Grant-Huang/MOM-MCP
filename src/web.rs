@@ -47,7 +47,7 @@ impl Ui {
             .replace(
                 "{{context}}",
                 if self.workbench {
-                    "本地 Mock MES"
+                    "本地模拟"
                 } else {
                     "本地验收"
                 },

@@ -1,5 +1,16 @@
 # 隔离 Odoo 模拟来源方案（SW-06）
 
+## MOM-MCP 本机单机预热
+
+工作台首期把 DES 已提交的分钟同步到有模拟标记的本地 Odoo 隔离库，每个任务在库内创建独立的物料、库位、工作中心和工单。固定场景只产生一张订单，Odoo 用原生库存移动把领用原料转入工单暂存库位，制造单完工后过账耗用和成品入库。对于设备故障和修复，分别建立和关闭同一条工作中心停机记录。
+
+写入驱动先锁定运行，按任务编号、分钟和请求摘要核对重试，在同一 Odoo 事务提交业务变更和回执。驱动分别接收 Odoo 提交回执和提交后的独立回读。未确认上一分钟之前暂停推进。发生断线时，使用同一请求重连并读回；发生不一致时，任务失败，首页只接收完成对账的快照。虚拟分钟与原生审计时间分别保留。外部 MCP 发布及 AgentPod 权限沿用现有入口。 [本机启动与验收](acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热)
+
+在 Odoo Community 19.0-20261112 的隔离库通过 240 分钟和 1,440 分钟验收。240 分钟用例在首次入库后丢弃回执并重连，Odoo 读回一个入库移动、一个批次和 10 件成品。24 小时用例由工作台提交，逐分钟回读 31 次停机与 31 次对应恢复，期末原料和暂存各为 0，成品 10 件。浏览器从首页打开已验收快照并查看停机明细。
+
+下文记录较完整的来源接线设计，独立数据库快照恢复、人工批准回传和更广业务场景仍是后续交付。
+
+
 文中的旧仓会签与宿主路径保留为历史设计依据。当前跨仓对接见 [AgentDeck 需求对照](AGENTDECK_M1_REQUESTS.md)。
 
 第 0 线已按 O-01～O-06 有条件会签。第 8 线负责来源适配与灌数，第 7 线维护场景及 DES，第 3 线维护宿主绑定、审批与公开响应。方案可先审查，产品实现和串联验收依赖 S1 链路及 F2 演示与快照证据。真实 Odoo 首站走单独的部署审批。 [派工 #751](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/751) · [方案会签 #798](https://github.com/Grant-Huang/multi-agent-conv-mvp/issues/798) · [两仓对齐设计](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/MOM_MCP_ALIGNMENT.md) · [模拟世界总体框架](https://github.com/Grant-Huang/multi-agent-conv-mvp/blob/master/docs/mom/SIM_WORLD_FRAMEWORK.md)

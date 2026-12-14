@@ -11,6 +11,8 @@ const topics = {
 const phases = {
   preparing: "准备场景和隔离运行库",
   advancing: "推进 DES 并提交 Mock MES 业务记录",
+  writing: "向 Odoo 提交本分钟业务记录",
+  reading: "从 Odoo 读回制造单和库存，核对本分钟",
   reconciling: "恢复快照并通过只读工具核对台账",
   accepted: "对账通过，快照已可用",
   failed: "任务失败，快照不可用。可用当前参数重新提交。",
@@ -25,7 +27,8 @@ function phaseBadge(phase) {
 
 const state = {loading: true, jobs: [], evidence: null, job: null, pending: false, request: null,
   lastWork: "#home", lastAdmin: "#des", returnFromMcp: "#home",
-  draft: {days: "7", hours: "0", minutes: "0", seed: "43"}};
+  targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: "mock"}};
+const targetLabel = target => target === "odoo" ? "Odoo · 隔离模拟" : "Mock MES";
 const titles = {home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", mcp: "MCP 接入"};
 const apiRoot = "/api/preheat";
 const headings = ["识别运行", "推进模拟时间", "读回与对账"];
@@ -71,7 +74,7 @@ function home(page) {
   const selector = `<div class="context"><label for="choose-snapshot"><strong>运行快照</strong></label>
     <select id="choose-snapshot" ${state.loading ? "disabled" : ""}><option value="">请选择已验收快照</option>${choices.map(({plan})=>
       `<option value="${escape(plan.id)}" ${page.snapshot === plan.id ? "selected" : ""}>
-      W-A · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
+      W-A · ${targetLabel(plan.target)} · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
   const title = heading("车间运营概览", "查看已验收的本地模拟运行及异常证据。", link("去后台预热", "#des"));
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
   if (!data) return title + selector + `<section class="empty"><p>${choices.length ?
@@ -131,12 +134,15 @@ function des() {
     `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
       <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",7)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
-      <p class="muted">运行范围为 1 分钟至 7 天。从基础状态启动。下方运行状态来自已提交的任务。</p>
+      <p class="muted">Mock MES 最长 7 天。Odoo 使用单机、单制造单的隔离场景，最长 24 小时。</p>
       <div class="actions"><button class="primary" type="submit" id="submit-run" ${state.loading ? "disabled" : ""}>提交预热</button><span class="note form-feedback" id="form-status" role="status"></span></div></form>
       <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>
       <section class="card stack"><h2>本次写入目标</h2><div class="choices" role="group" aria-label="目标 MES">
-      <label class="choice"><input type="radio" name="target" checked><strong>Mock MES</strong><span class="pill info">本地预热</span></label>
-      ${["Odoo","OpenMES","Carbon"].map(name =>
+      <label class="choice"><input form="preheat-form" type="radio" name="target" value="mock" ${state.draft.target === "mock" ? "checked" : ""}><strong>Mock MES</strong><span class="pill info">本地预热</span></label>
+      <label class="choice ${state.targets.odoo ? "" : "unavailable"}"><input form="preheat-form" type="radio" name="target" value="odoo"
+        ${state.targets.odoo ? "" : "disabled"} ${state.draft.target === "odoo" ? "checked" : ""}>
+        <strong>Odoo</strong><span class="pill ${state.targets.odoo ? "info" : "neutral"}">${state.targets.odoo ? "隔离模拟" : "未配置隔离库"}</span></label>
+      ${["OpenMES","Carbon"].map(name =>
         `<label class="choice unavailable"><input type="radio" name="target" disabled><strong>${name}</strong><span class="pill neutral">写入待接入</span></label>`).join("")}</div></section></div>`;
 }
 
@@ -144,13 +150,20 @@ function jobPanel(job, data) {
   if (!job) return '<h2>运行状态</h2>' + (state.loading
     ? '<p class="note info" role="status">正在读取运行状态</p>'
     : '<p class="empty">等待提交任务。</p>');
-  const {plan, phase, minute} = job;
-  const current = ["preparing","advancing","reconciling"].indexOf(phase);
+  const {plan, phase, minute, written_minute, audited_minute} = job;
+  const odoo = plan.target === "odoo";
+  const current = ["preparing","advancing","reconciling"].indexOf(
+    phase === "writing" ? "advancing" : phase === "reading" ? "reconciling" : phase);
+  const status = phase === "advancing" && odoo ? "正在推进 DES，上一分钟的 Odoo 数据已对账" : phases[phase];
   return `<div class="card-head"><h2>运行状态</h2><span class="pill neutral">${escape(plan.id.slice(0,8))}</span></div>
-    <div class="run-panel"><p id="current-phase" class="note ${phaseTones[phase] || "info"}" role="status">${phases[phase] || "正在读取运行状态"}</p>
+    <div class="run-panel"><p id="current-phase" class="note ${phaseTones[phase] || "info"}" role="status">${status || "正在读取运行状态"}</p>
     <ol>${headings.map((title,i)=>`<li ${current===i?'aria-current="step"':phase==="accepted"||current>i?'class="success"':""}>${title}</li>`).join("")}</ol>
-    <label for="elapsed">已提交 ${minute} / ${plan.minutes} 模拟分钟</label>
-    <progress id="elapsed" value="${minute}" max="${plan.minutes}"></progress></div>
+    <label for="elapsed">${odoo ? "DES 已提交" : "已提交"} ${minute} / ${plan.minutes} 模拟分钟</label>
+    <progress id="elapsed" value="${minute}" max="${plan.minutes}"></progress>
+    ${odoo ? `<label for="written">Odoo 已写入 ${written_minute ?? 0} / ${plan.minutes} 模拟分钟</label>
+    <progress id="written" value="${written_minute ?? 0}" max="${plan.minutes}"></progress>
+    <label for="audited">Odoo 已对账 ${audited_minute ?? 0} / ${plan.minutes} 模拟分钟</label>
+    <progress id="audited" value="${audited_minute ?? 0}" max="${plan.minutes}"></progress>` : ""}</div>
     ${phase === "accepted" ? `<ul>${(data?.checks || []).map(check=>`<li>${escape(check)}</li>`).join("")}</ul>
     ${link("在首页查看此快照",`#home?snapshot=${encodeURIComponent(plan.id)}`)}` : ""}`;
 }
@@ -159,7 +172,7 @@ function verify() {
   const recent = [...state.jobs].sort((a,b)=>b.created.localeCompare(a.created));
   return heading("验证中心","查看系统保留的运行状态、已提交分钟和验收快照。",link("去预热","#des")) +
     `<section class="card stack"><h2>运行历史</h2>${state.loading ? '<p class="note info" role="status">正在读取运行历史</p>' : recent.length ? table(["运行","时长","状态","操作"],
-       recent.map(({plan,phase}) => [escape(plan.id.slice(0,8)), `${plan.minutes} 分钟`, phaseBadge(phase),
+       recent.map(({plan,phase}) => [`${escape(plan.id.slice(0,8))} · ${targetLabel(plan.target)}`, `${plan.minutes} 分钟`, phaseBadge(phase),
          link("查看状态",`#des?job=${encodeURIComponent(plan.id)}`,"plain")])) : '<p class="empty">暂无运行记录。</p>'}</section>`;
 }
 
@@ -199,9 +212,11 @@ async function navigate() {
   render(page);
   if (page.page === "mcp") return;
   try {
-    const jobs = await api("/jobs");
+    const [jobs, targets] = await Promise.all([api("/jobs"), api("/targets")]);
     if (version !== routeVersion) return;
     state.jobs = jobs;
+    state.targets = targets;
+    if (!targets.odoo) state.draft.target = "mock";
     if (["home","evidence"].includes(page.page) && page.snapshot) {
       const candidate = jobs.find(job => job.plan.id === page.snapshot && job.phase === "accepted");
       if (candidate) {
@@ -212,6 +227,7 @@ async function navigate() {
     }
     state.loading = false;
     if (page.page === "des") {
+      render(page);
       const id = page.job || jobs.find(job => !terminal(job.phase))?.plan.id;
       if (id) {
         if (!page.job) {
@@ -289,7 +305,7 @@ document.addEventListener("change",event=>{
     `home?snapshot=${encodeURIComponent(event.target.value)}` : "home";
 });
 document.addEventListener("input",event=>{
-  if (event.target.closest("#preheat-form")) {
+  if (event.target.form?.id === "preheat-form") {
     state.draft[event.target.name] = event.target.value;
     state.request = null;
   }
@@ -299,9 +315,14 @@ document.addEventListener("submit",async event=>{
   event.preventDefault();
   if (state.loading || state.pending || (state.job && !terminal(state.job.phase))) return;
   const data = new FormData(event.target);
+  const target = data.get("target");
   const minutes = Number(data.get("days"))*1440+Number(data.get("hours"))*60+Number(data.get("minutes"));
   if (minutes < 1 || minutes > 10080) {
     momUI.feedback($("#form-status"), "请输入 1 分钟至 7 天的总时长。", "warning");
+    return;
+  }
+  if (target === "odoo" && minutes > 1440) {
+    momUI.feedback($("#form-status"), "Odoo 隔离预热最长 24 小时。", "warning");
     return;
   }
   const version = routeVersion;
@@ -309,7 +330,7 @@ document.addEventListener("submit",async event=>{
   momUI.feedback($("#form-status"), "正在提交预热", "info");
   updateSubmit();
   try {
-    state.request ||= {id: crypto.randomUUID().replaceAll("-",""), target:"mock", minutes, seed:Number(data.get("seed"))};
+    state.request ||= {id: crypto.randomUUID().replaceAll("-",""), target, minutes, seed:Number(data.get("seed"))};
     const {id} = await api("/jobs", {method:"POST",headers:{"content-type":"application/json","x-mom-workbench":"1"},
       body:JSON.stringify(state.request)});
     state.request = null;
