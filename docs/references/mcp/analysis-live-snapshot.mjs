@@ -83,6 +83,261 @@ function sourceReader(binding, credentials, request) {
   return { headers, read, projectKey };
 }
 
+export async function readQualityTrace(b, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(b, credentials, request);
+  guard(["inspections", "trace"].includes(b.mode) && ["odoo", "openmes", "carbon"].includes(b.source),
+    "Invalid quality trace mode or source");
+  if (b.source === "carbon") {
+    guard(typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon quality credential");
+    headers.apikey = projectKey;
+  }
+  const context = { source: b.source, site: b.site };
+  if (b.mode === "inspections") {
+    guard(displayOrderNumber(b.workOrder) && (b.inspectionReference === undefined || /^QC-[a-f0-9]{48}$/.test(b.inspectionReference)),
+      "Invalid inspection scope");
+    const rows = b.source === "openmes" ? await readOpenMesInspections(b, read)
+      : b.source === "carbon" ? await readCarbonJobCases(b, read) : null;
+    guard(rows !== null, "No verified Odoo Community inspection source for this binding");
+    const inspections = rows.map(({ id, ...row }) => {
+      const binding = JSON.stringify([b.origin, b.source, b.site, b.reference, b.companyId, b.locationId,
+        b.tenantId, b.lineId, b.orderId, b.batchId, b.lotId, id]);
+      const reference = `QC-${createHash("sha256").update(binding).digest("hex").slice(0, 48)}`;
+      return { reference, ...row };
+    });
+    if (b.inspectionReference === undefined) return { ...context, work_order: b.workOrder, inspections };
+    const inspection = inspections.find(row => row.reference === b.inspectionReference);
+    guard(inspection, "Inspection is not visible for the bound work order");
+    return { ...context, work_order: b.workOrder, inspection };
+  }
+  guard(publicSourceText(b.lotNumber), "Invalid trace lot number");
+  const result = b.source === "openmes" ? await readOpenMesTrace(b, read)
+    : b.source === "odoo" ? await readOdooTrace(b, headers, read) : await readCarbonTrace(b, read);
+  return { ...context, lot: b.lotNumber, ...result };
+}
+
+async function readOpenMesInspections(b, read) {
+  guard([b.tenantId, b.batchId].every(id) && publicSourceText(b.lotNumber), "Invalid OpenMES production inspection scope");
+  const order = await readOpenMesOrder(b, read, true);
+  guard(order.tenant_id === b.tenantId, "OpenMES inspection tenant does not match binding");
+  const batch = (await read(`/api/v1/batches/${b.batchId}`))?.data;
+  guard(batch?.id === b.batchId && batch.work_order_id === b.orderId && batch.lot_number === b.lotNumber,
+    "OpenMES inspection batch is outside the bound work order or lot");
+  const rows = (await read(`/api/v1/batches/${b.batchId}/quality-checks`))?.data;
+  guard(Array.isArray(rows) && rows.length <= 100 && new Set(rows.map(row => row?.id)).size === rows.length,
+    "Incomplete OpenMES production inspections");
+  return rows.map(row => {
+    guard(id(row?.id) && row.batch_id === b.batchId && row.tenant_id === b.tenantId && time(row.checked_at)
+      && Date.parse(row.checked_at) <= Date.now() && typeof row.all_passed === "boolean",
+    "OpenMES inspection is outside the bound batch or has invalid fields");
+    return { id: row.id, kind: "production_check", lot: b.lotNumber, checked_at: row.checked_at,
+      result: row.all_passed ? "pass" : "fail", production_quantity: positiveQuantity(row.production_quantity) };
+  });
+}
+
+async function readOpenMesTrace(b, read) {
+  guard([b.tenantId, b.lineId, b.warehouseId, b.materialId, b.lotId].every(id), "Invalid OpenMES lot trace scope");
+  const lot = (await read(`/api/v1/material-lots/${b.lotId}`))?.data;
+  guard(lot?.id === b.lotId && lot.tenant_id === b.tenantId && lot.warehouse_id === b.warehouseId
+    && lot.material_id === b.materialId && lot.lot_number === b.lotNumber, "OpenMES trace lot does not match binding");
+  const direct = (await readOpenMesLotOrders({ ...b, genealogyLineId: b.lineId }, lot.status, read))
+    .map(work_order => ({ work_order }));
+  const trace = (await read(`/api/v1/material-lots/${b.lotId}/where-used`, {
+    max_depth: "8", limit: "32", include_removed: "0",
+  }))?.data;
+  guard(trace?.lot?.id === b.lotId && trace.lot.lot_number === b.lotNumber && trace.lot.material?.id === b.materialId
+    && trace.truncated === false && ["unit", "batch", "none"].includes(trace.precision)
+    && Array.isArray(trace.direct_units) && Array.isArray(trace.parent_units)
+    && trace.direct_units.length === trace.totals?.direct_units && trace.parent_units.length === trace.totals?.parent_units
+    && trace.direct_units.length + trace.parent_units.length <= 32, "Incomplete OpenMES serial containment trace");
+  if (trace.precision !== "unit") {
+    guard(trace.direct_units.length === 0 && trace.parent_units.length === 0,
+      "Unexpected units in OpenMES batch fallback");
+    return { direct, trace_scope: direct.length ? "direct_batch_consumption"
+      : trace.precision === "none" && trace.batch_level?.totals?.quantity_consumed === 0
+        ? "no_recorded_usage" : "unverified_usage", downstream_units: null };
+  }
+  const nodes = new Map();
+  for (const row of [...trace.direct_units, ...trace.parent_units]) {
+    guard(id(row?.id) && !nodes.has(row.id) && Number.isSafeInteger(row.depth) && row.depth >= 0 && row.depth <= 8
+      && publicSourceText(row.serial_no ?? row.psn) && id(row.work_order?.id) && displayOrderNumber(row.work_order.order_no)
+      && id(row.batch?.id) && Array.isArray(row.contained_in) && row.contained_in.length <= 32,
+    "Incomplete OpenMES serial unit context");
+    nodes.set(row.id, row);
+  }
+  guard(trace.direct_units.length > 0 && trace.direct_units.every(row => row.depth === 0
+    && Array.isArray(row.bindings) && row.bindings.some(binding => binding?.installed === true && binding.match === "material_lot"))
+    && trace.parent_units.every(row => row.depth > 0), "OpenMES lot has no verified direct serial binding");
+  const active = new Set();
+  const visited = new Set();
+  function visit(id) {
+    guard(nodes.has(id) && !active.has(id), "OpenMES serial containment has a cycle or missing link");
+    if (visited.has(id)) return;
+    active.add(id);
+    for (const edge of nodes.get(id).contained_in) visit(edge?.id);
+    active.delete(id);
+    visited.add(id);
+  }
+  for (const row of trace.direct_units) visit(row.id);
+  guard(visited.size === nodes.size, "OpenMES serial containment includes an unreachable unit");
+  const frontier = trace.direct_units.map(row => [row.id, 0]);
+  const checked = new Set();
+  for (let index = 0; index < frontier.length; index++) {
+    const [id, depth] = frontier[index];
+    if (checked.has(id)) continue;
+    checked.add(id);
+    const row = nodes.get(id);
+    guard(row.depth === depth, "OpenMES serial containment depth does not match its links");
+    for (const edge of row.contained_in) frontier.push([edge.id, depth + 1]);
+  }
+  const orders = new Map();
+  const batches = new Map();
+  const downstream_units = [];
+  for (const row of nodes.values()) {
+    const orderId = row.work_order.id;
+    const batchId = row.batch.id;
+    if (!orders.has(orderId)) {
+      const order = await readOpenMesOrder({ ...b, orderId, workOrder: row.work_order.order_no }, read, true);
+      guard(order.tenant_id === b.tenantId, "OpenMES serial work order is outside the bound tenant");
+      orders.set(orderId, order.order_no);
+    }
+    guard(orders.get(orderId) === row.work_order.order_no, "OpenMES serial work order number changed");
+    if (!batches.has(batchId)) {
+      const batch = (await read(`/api/v1/batches/${batchId}`))?.data;
+      guard(batch?.id === batchId, "OpenMES serial batch is unavailable");
+      batches.set(batchId, batch.work_order_id);
+    }
+    guard(batches.get(batchId) === orderId, "OpenMES serial batch does not match its work order");
+    const unit = (await read(`/api/v1/serial-units/${row.id}`))?.data;
+    guard(unit?.id === row.id && unit.tenant_id === b.tenantId && unit.work_order_id === orderId && unit.batch_id === batchId
+      && (unit.serial_no ?? unit.psn) === (row.serial_no ?? row.psn), "OpenMES serial identity is outside the bound order");
+    downstream_units.push({ serial: unit.serial_no ?? unit.psn, work_order: orders.get(orderId), depth: row.depth });
+  }
+  return { direct, trace_scope: "verified_serial_containment", downstream_units };
+}
+
+async function readScopedCarbonQualityRows(read, path, scope, fields) {
+  const rows = await read(path, {
+    select: [...Object.keys(scope), ...fields].join(","),
+    ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])), limit: "101",
+  }, undefined, true);
+  guard(rows.length <= 100 && new Set(rows.map(row => row?.id)).size === rows.length
+    && rows.every(row => key(row?.id) && Object.entries(scope).every(([name, value]) => row[name] === value)),
+  "Incomplete or out-of-scope Carbon quality records");
+  return rows;
+}
+
+async function readCarbonJobCases(b, read) {
+  guard([b.companyId, b.locationId, b.orderId, b.itemId, b.lotId].every(key) && publicSourceText(b.lotNumber),
+    "Invalid Carbon quality case scope");
+  const job = await readCarbonRow(read, "/rest/v1/job",
+    { id: b.orderId, companyId: b.companyId, locationId: b.locationId }, ["jobId"]);
+  guard(job.jobId === b.workOrder, "Carbon job number does not match inspection scope");
+  await verifyCarbonTraceLot(b, read);
+  const productionLinks = await readScopedCarbonQualityRows(read, "/rest/v1/nonConformanceJobOperation",
+    { jobId: b.orderId, companyId: b.companyId }, ["id", "nonConformanceId", "jobOperationId"]);
+  const lotLinks = await readScopedCarbonQualityRows(read, "/rest/v1/nonConformanceTrackedEntity",
+    { trackedEntityId: b.lotId, companyId: b.companyId }, ["id", "nonConformanceId"]);
+  guard([...productionLinks, ...lotLinks].every(row => key(row.nonConformanceId))
+    && productionLinks.every(row => key(row.jobOperationId)), "Invalid Carbon case links");
+  const lotCases = new Set(lotLinks.map(row => row.nonConformanceId));
+  const matches = productionLinks.filter(row => lotCases.has(row.nonConformanceId));
+  const cases = [];
+  for (const operationId of new Set(matches.map(row => row.jobOperationId))) {
+    await readCarbonRow(read, "/rest/v1/jobOperation",
+      { id: operationId, jobId: b.orderId, companyId: b.companyId }, []);
+  }
+  for (const caseId of new Set(matches.map(row => row.nonConformanceId))) {
+    const quality = await readCarbonQuality({ ...b, caseId, item: b.itemId }, read);
+    cases.push({ id: caseId, kind: quality.kind, lot: b.lotNumber, opened_on: quality.opened_on,
+      closed_on: quality.closed_on, status: quality.status, affected_quantity: quality.affected_quantity });
+  }
+  return cases;
+}
+
+async function verifyCarbonTraceLot(b, read) {
+  const lot = await readCarbonRow(read, "/rest/v1/trackedEntity",
+    { id: b.lotId, companyId: b.companyId, itemId: b.itemId }, ["readableId"]);
+  guard(lot.readableId === b.lotNumber, "Carbon tracked lot number does not match binding");
+}
+
+async function readCarbonTrace(b, read) {
+  guard([b.companyId, b.locationId, b.itemId, b.lotId].every(key), "Invalid Carbon trace stock scope");
+  stockWindow(b);
+  await verifyCarbonTraceLot(b, read);
+  const scope = { companyId: b.companyId, locationId: b.locationId, itemId: b.itemId, trackedEntityId: b.lotId,
+    entryType: "Consumption", documentType: "Job Consumption" };
+  const rows = await read("/rest/v1/itemLedger", {
+    select: [...Object.keys(scope), "entryNumber", "documentId", "quantity", "createdAt"].join(","),
+    ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])),
+    and: `(createdAt.gte.${b.from},createdAt.lt.${b.until})`, limit: "101",
+  }, undefined, true);
+  guard(rows.length <= 100 && new Set(rows.map(row => row?.entryNumber)).size === rows.length
+    && rows.every(row => row && id(row.entryNumber) && key(row.documentId) && time(row.createdAt)
+      && Date.parse(row.createdAt) >= Date.parse(b.from) && Date.parse(row.createdAt) < Date.parse(b.until)
+      && Object.entries(scope).every(([name, value]) => row[name] === value)), "Carbon lot consumption is outside the bound scope");
+  const totals = new Map();
+  for (const row of rows) {
+    const quantity = whole(row.quantity);
+    if (quantity < 0) totals.set(row.documentId, whole((totals.get(row.documentId) ?? 0) - quantity));
+  }
+  const direct = [];
+  for (const [jobId, quantity] of totals) {
+    const job = await readCarbonRow(read, "/rest/v1/job",
+      { id: jobId, companyId: b.companyId, locationId: b.locationId }, ["jobId"]);
+    guard(displayOrderNumber(job.jobId), "Carbon consuming job has no readable number");
+    direct.push({ work_order: job.jobId, posted_consumption: quantity });
+  }
+  return { direct, trace_scope: "posted_job_consumption", downstream_units: null };
+}
+
+async function readOdooTrace(b, headers, read) {
+  guard(key(b.database) && [b.companyId, b.locationId, b.productId, b.lotId].every(id)
+    && [b.from, b.until].every(value => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)),
+  "Invalid Odoo trace location or lot scope");
+  stockWindow(b);
+  headers["X-Odoo-Database"] = b.database;
+  const context = { allowed_company_ids: [b.companyId] };
+  const company = ["company_id", "=", b.companyId];
+  const lookup = (model, id, fields) => read(`/json/2/${model}/search_read`, {}, {
+    domain: [["id", "=", id], company], fields: ["id", "company_id", ...fields], context, limit: 2,
+  }).then(record);
+  const lot = await lookup("stock.lot", b.lotId, ["product_id", "name"]);
+  guard(lot.id === b.lotId && lot.company_id?.[0] === b.companyId && lot.product_id?.[0] === b.productId
+    && lot.name === b.lotNumber, "Odoo trace lot is outside the bound company or product");
+  const format = instant => instant.slice(0, 19).replace("T", " ");
+  const candidates = await scopedOdooStockRows(read, "stock.move.line",
+    [company, ["product_id", "=", b.productId], ["lot_id", "=", b.lotId], ["location_id", "=", b.locationId],
+      ["state", "=", "done"], ["date", ">=", format(b.from)], ["date", "<", format(b.until)]],
+    ["id", "company_id", "product_id", "lot_id", "location_id", "state", "date", "move_id", "quantity_product_uom"], context);
+  const totals = new Map();
+  for (const row of candidates) {
+    const at = odooTime(row.date);
+    guard(row.company_id?.[0] === b.companyId && row.product_id?.[0] === b.productId && row.lot_id?.[0] === b.lotId
+      && row.location_id?.[0] === b.locationId && row.state === "done" && at && Date.parse(at) >= Date.parse(b.from)
+      && Date.parse(at) < Date.parse(b.until) && id(row.move_id?.[0]) && row.quantity_product_uom != null,
+    "Odoo lot movement is outside the bound location or window");
+    totals.set(row.move_id[0], whole((totals.get(row.move_id[0]) ?? 0) + positiveQuantity(row.quantity_product_uom)));
+  }
+  const orders = new Map();
+  for (const [moveId, quantity] of totals) {
+    const move = await lookup("stock.move", moveId, ["raw_material_production_id", "product_id", "location_id", "state"]);
+    guard(move.id === moveId && move.company_id?.[0] === b.companyId && move.product_id?.[0] === b.productId
+      && move.location_id?.[0] === b.locationId && move.state === "done", "Odoo lot movement does not match binding");
+    if (move.raw_material_production_id === false || quantity === 0) continue;
+    const orderId = move.raw_material_production_id?.[0];
+    guard(id(orderId), "Odoo consuming manufacturing order is missing");
+    orders.set(orderId, whole((orders.get(orderId) ?? 0) + quantity));
+  }
+  const direct = [];
+  for (const [orderId, quantity] of orders) {
+    const order = await lookup("mrp.production", orderId, ["name", "location_src_id"]);
+    guard(order.id === orderId && order.company_id?.[0] === b.companyId && order.location_src_id?.[0] === b.locationId
+      && displayOrderNumber(order.name), "Odoo consuming order is outside the bound location");
+    direct.push({ work_order: order.name, posted_consumption: quantity });
+  }
+  return { direct, trace_scope: "posted_manufacturing_consumption", downstream_units: null };
+}
+
 export async function readStockAudit(b, credentials, request = fetch) {
   const { headers, read, projectKey } = sourceReader(b, credentials, request);
   guard(publicSourceText(b.item) && publicSourceText(b.unit)
@@ -1183,7 +1438,8 @@ async function readOpenMesLotOrders(b, lotStatus, read) {
   const orders = [];
   for (const [orderId, workOrder] of claims) {
     // The lot endpoint does not bind the linked work order to this employee's line.
-    await readOpenMesOrder({ orderId, lineId: b.genealogyLineId, workOrder }, read, true);
+    const order = await readOpenMesOrder({ orderId, lineId: b.genealogyLineId, workOrder }, read, true);
+    guard(b.tenantId === undefined || order.tenant_id === b.tenantId, "OpenMES lot order is outside the bound tenant");
     orders.push(workOrder);
   }
   return orders.sort();
@@ -1330,7 +1586,7 @@ async function readCarbonMovements(b, read, scope, opening, closing, openingOnHa
   const item = await readCarbonRow(read, "/rest/v1/item", { id: b.itemId, companyId: b.companyId }, ["unitOfMeasureCode"]);
   guard(item.unitOfMeasureCode === b.unit, "Carbon inventory unit does not match binding");
   const rows = await read("/rest/v1/itemLedger", {
-    select: "entryNumber,companyId,locationId,itemId,createdAt,itemLedgerType,documentType,quantity,trackedEntityStatus"
+    select: "entryNumber,companyId,locationId,itemId,createdAt,itemLedgerType:entryType,documentType,quantity,trackedEntityStatus"
       + (includeRows ? ",storageUnitId,trackedEntityId" : ""),
     ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])),
     and: `(entryNumber.gt.${b.openEntry},entryNumber.lte.${b.closeEntry})`, order: "entryNumber.asc", limit: "201",
@@ -1376,8 +1632,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const items = process.argv[2] === "--items";
     const kit = process.argv[2] === "--kit";
     const audit = process.argv[2] === "--stock-audit";
-    guard(process.argv.length === (operations || items || kit || audit ? 4 : 3),
-      "Usage: node analysis-live-snapshot.mjs [--operations|--items|--kit|--stock-audit] BINDING.json");
+    const qualityTrace = process.argv[2] === "--quality-trace";
+    guard(process.argv.length === (operations || items || kit || audit || qualityTrace ? 4 : 3),
+      "Usage: node analysis-live-snapshot.mjs [--operations|--items|--kit|--stock-audit|--quality-trace] BINDING.json");
     const binding = JSON.parse(await readFile(process.argv.at(-1), "utf8"));
     const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
@@ -1386,7 +1643,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const snapshot = operations ? await readOperationEvidence(binding, credentials)
       : items ? await readItemEvidence(binding, credentials)
       : kit ? await readKitEvidence(binding, credentials)
-      : audit ? await readStockAudit(binding, credentials) : Array.isArray(binding)
+      : audit ? await readStockAudit(binding, credentials)
+      : qualityTrace ? await readQualityTrace(binding, credentials) : Array.isArray(binding)
       ? await readAnalysisBundle(binding, credentials)
       : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));

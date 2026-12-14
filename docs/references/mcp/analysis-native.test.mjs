@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readKitEvidence, readOperationEvidence,
-  readStockAudit } from "./analysis-live-snapshot.mjs";
+  readQualityTrace, readStockAudit } from "./analysis-live-snapshot.mjs";
 
 const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
 const credentials = { token: "fixture", projectKey: "fixture-project" };
@@ -12,6 +12,127 @@ const catalog = (binding, handle) => readItemEvidence({ ...common, ...binding },
 const kit = (binding, handle) => readKitEvidence({ ...common, ...binding }, credentials, handle);
 const audit = (binding, handle) => readStockAudit({ ...common, ...binding }, { ...credentials, erpToken: binding.erpToken }, handle);
 const stockWindow = { from: "2026-05-10T00:00:00Z", until: "2026-05-12T00:00:00Z" };
+const qualityTrace = (binding, handle) => readQualityTrace({ ...common, ...binding }, credentials, handle);
+
+test("OpenMES lists and reads inspections only after verifying the work order, batch and lot", async () => {
+  const b = { source: "openmes", mode: "inspections", tenantId: 1, lineId: 2, orderId: 3,
+    workOrder: "WO-3", batchId: 4, lotNumber: "FINISHED" };
+  const source = (order = 3, lot = "FINISHED") => url => {
+    if (url.pathname.endsWith("/work-orders/3")) return response({ data: { id: 3, line_id: 2, tenant_id: 1,
+      order_no: "WO-3", status: "DONE" } });
+    if (url.pathname.endsWith("/batches/4")) return response({ data: { id: 4, work_order_id: order, lot_number: lot } });
+    return response({ data: [{ id: 5, batch_id: 4, tenant_id: 1, all_passed: false, production_quantity: 7,
+      checked_at: "2026-05-11T00:00:00Z", checked_by: "private worker" }] });
+  };
+  const result = await qualityTrace(b, source());
+  assert.equal(result.inspections[0].lot, "FINISHED");
+  assert.equal(result.inspections[0].result, "fail");
+  assert.ok(!JSON.stringify(result).includes("private"));
+  assert.deepEqual((await qualityTrace({ ...b, inspectionReference: result.inspections[0].reference }, source())).inspection,
+    result.inspections[0]);
+  await assert.rejects(qualityTrace(b, source(9)), /outside the bound work order/);
+  await assert.rejects(qualityTrace(b, source(3, "OTHER")), /outside the bound work order/);
+});
+
+test("OpenMES verifies a two-level serial chain, refusing cycles, missing links and foreign orders", async () => {
+  const b = { source: "openmes", mode: "trace", tenantId: 1, lineId: 2, warehouseId: 3, materialId: 4,
+    lotId: 5, lotNumber: "RAW" };
+  const detail = { id: 5, tenant_id: 1, warehouse_id: 3, material_id: 4, lot_number: "RAW", status: "released" };
+  const direct = { id: 6, depth: 0, serial_no: "S-6", work_order: { id: 8, order_no: "WO-8" }, batch: { id: 10 },
+    contained_in: [{ id: 7 }], bindings: [{ installed: true, match: "material_lot" }] };
+  const parent = { id: 7, depth: 1, serial_no: "S-7", work_order: { id: 9, order_no: "WO-9" }, batch: { id: 11 },
+    contained_in: [] };
+  const source = ({ upper = parent, secondLine = 2, truncated = false, precision = "unit" } = {}) => url => {
+    const path = url.pathname;
+    if (path.endsWith("/material-lots/5")) return response({ data: detail });
+    if (path.endsWith("/genealogy/forward")) return response({ data: { lot: detail, consumptions: [] } });
+    if (path.endsWith("/where-used")) return response({ data: { lot: { ...detail, material: { id: 4 } },
+      precision, truncated, direct_units: precision === "unit" ? [direct] : [], parent_units: upper ? [upper] : [],
+      totals: { direct_units: precision === "unit" ? 1 : 0, parent_units: upper ? 1 : 0 },
+      batch_level: { totals: { quantity_consumed: 0 } } } });
+    const id = Number(path.split("/").at(-1));
+    if (path.includes("/work-orders/")) return response({ data: { id, order_no: `WO-${id}`,
+      line_id: id === 9 ? secondLine : 2, tenant_id: 1, status: "DONE" } });
+    if (path.includes("/batches/")) return response({ data: { id, work_order_id: id - 2 } });
+    return response({ data: { id, serial_no: `S-${id}`, work_order_id: id + 2, batch_id: id + 4, tenant_id: 1 } });
+  };
+  assert.deepEqual((await qualityTrace(b, source())).downstream_units.map(row => [row.serial, row.depth]), [["S-6", 0], ["S-7", 1]]);
+  await assert.rejects(qualityTrace(b, source({ upper: { ...parent, contained_in: [{ id: 6 }] } })), /cycle/);
+  await assert.rejects(qualityTrace(b, source({ upper: null })), /missing link/);
+  await assert.rejects(qualityTrace(b, source({ secondLine: 3 })), /does not match/);
+  await assert.rejects(qualityTrace(b, source({ truncated: true })), /Incomplete/);
+  const empty = await qualityTrace(b, source({ upper: null, precision: "none" }));
+  assert.equal(empty.trace_scope, "no_recorded_usage");
+  assert.equal(empty.downstream_units, null);
+});
+
+test("Carbon reads only cases linked to both the authorized job and tracked lot", async () => {
+  const b = { source: "carbon", mode: "inspections", companyId: "C", locationId: "L", orderId: "J",
+    workOrder: "JOB-J", itemId: "I", lotId: "T", lotNumber: "LOT-T" };
+  const exact = data => new Response(JSON.stringify(data), { headers: {
+    "Content-Range": data.length ? `0-${data.length - 1}/${data.length}` : "*/0",
+  } });
+  const source = (opJob = "J", linked = true) => url => {
+    switch (url.pathname) {
+      case "/rest/v1/job": return response([{ id: "J", companyId: "C", locationId: "L", jobId: "JOB-J" }]);
+      case "/rest/v1/trackedEntity": return response([{ id: "T", itemId: "I", companyId: "C", readableId: "LOT-T" }]);
+      case "/rest/v1/nonConformanceJobOperation":
+        return exact([{ id: "LK1", companyId: "C", jobId: "J", jobOperationId: "OP", nonConformanceId: "NC" }]);
+      case "/rest/v1/nonConformanceTrackedEntity":
+        return exact(linked ? [{ id: "LK2", companyId: "C", trackedEntityId: "T", nonConformanceId: "NC" }] : []);
+      case "/rest/v1/jobOperation": return response([{ id: "OP", companyId: "C", jobId: opJob }]);
+      case "/rest/v1/nonConformance": return response([{ id: "NC", companyId: "C", locationId: "L", itemId: "I",
+        status: "Registered", openDate: "2026-05-10", closeDate: null, quantity: 2 }]);
+      default: assert.fail(url.pathname);
+    }
+  };
+  const result = await qualityTrace(b, source());
+  assert.equal(result.inspections[0].kind, "nonconformance");
+  assert.equal(result.inspections[0].affected_quantity, 2);
+  assert.deepEqual((await qualityTrace(b, source("J", false))).inspections, []);
+  await assert.rejects(qualityTrace(b, source("FOREIGN")), /does not match binding/);
+});
+
+test("Odoo Community trace includes only posted raw material consumption into verified orders", async () => {
+  const b = { ...stockWindow, source: "odoo", mode: "trace", database: "lab", companyId: 2, locationId: 3,
+    productId: 4, lotId: 5, lotNumber: "LOT-5" };
+  const company_id = [2, "Company"], location_id = [3, "Stock"], product_id = [4, "Material"];
+  const source = (location = 3) => url => {
+    const model = url.pathname.split("/")[3];
+    if (model === "stock.lot") return response([{ id: 5, name: "LOT-5", company_id, product_id }]);
+    if (model === "stock.move.line") return url.pathname.endsWith("search_count") ? response(1)
+      : response([{ id: 6, company_id, location_id, product_id, lot_id: [5, "LOT-5"], date: "2026-05-11 03:00:00",
+        state: "done", move_id: [7, "Movement"], quantity_product_uom: 4 }]);
+    if (model === "stock.move") return response([{ id: 7, company_id, product_id, location_id, state: "done",
+      raw_material_production_id: [8, "WO-8"] }]);
+    return response([{ id: 8, company_id, location_src_id: [location, "Stock"], name: "WO-8" }]);
+  };
+  const result = await qualityTrace(b, source());
+  assert.deepEqual(result.direct, [{ work_order: "WO-8", posted_consumption: 4 }]);
+  assert.equal(result.downstream_units, null);
+  await assert.rejects(qualityTrace(b, source(9)), /outside the bound location/);
+  await assert.rejects(qualityTrace({ ...b, mode: "inspections", workOrder: "WO-8" },
+    () => assert.fail("Unverified Odoo quality endpoint used")), /No verified/);
+});
+
+test("Carbon reads exact posted lot consumption and withholds an unverified downstream graph", async () => {
+  const b = { ...stockWindow, source: "carbon", mode: "trace", companyId: "C", locationId: "L",
+    itemId: "I", lotId: "T", lotNumber: "LOT-T" };
+  const source = (jobLocation = "L") => url => {
+    if (url.pathname.endsWith("trackedEntity")) return response([{ id: "T", companyId: "C", itemId: "I", readableId: "LOT-T" }]);
+    if (url.pathname.endsWith("itemLedger")) {
+      assert.equal(url.searchParams.get("entryType"), "eq.Consumption");
+      return new Response(JSON.stringify([{ entryNumber: 10, companyId: "C", locationId: "L", itemId: "I",
+        trackedEntityId: "T", entryType: "Consumption", documentType: "Job Consumption", documentId: "J",
+        quantity: -3, createdAt: "2026-05-11T00:30:00Z" }]), { headers: { "Content-Range": "0-0/1" } });
+    }
+    return response([{ id: "J", companyId: "C", locationId: jobLocation, jobId: "JOB-1" }]);
+  };
+  const result = await qualityTrace(b, source());
+  assert.deepEqual(result.direct, [{ work_order: "JOB-1", posted_consumption: 3 }]);
+  assert.equal(result.downstream_units, null);
+  await assert.rejects(qualityTrace(b, source("FOREIGN")), /does not match binding/);
+});
 
 test("Odoo inventory audit links lot balances to a warehouse bin and signs posted movement lines", async () => {
   const b = { ...stockWindow, source: "odoo", database: "lab", companyId: 2, warehouseId: 3, locationId: 4,
@@ -101,8 +222,10 @@ test("Carbon stock audit reconciles the location ledger but exposes only bound w
       case "/rest/v1/trackedEntity": return response([{ id: "T", itemId: "I", companyId: "C",
         readableId: "LOT-T", status: "Available" }]);
       case "/rest/v1/rpc/get_item_ledger_balance": return response(url.searchParams.get("entry_number") === "1" ? 5 : closing);
-      default: return url.searchParams.has("and") ? new Response(JSON.stringify(entries), { headers: { "Content-Range": "0-1/2" } })
-        : response([1, 3].map(entryNumber => ({ ...scope, entryNumber, createdAt: at(entryNumber) })));
+      default:
+        if (!url.searchParams.has("and")) return response([1, 3].map(entryNumber => ({ ...scope, entryNumber, createdAt: at(entryNumber) })));
+        assert.ok(url.searchParams.get("select").includes("itemLedgerType:entryType"));
+        return new Response(JSON.stringify(entries), { headers: { "Content-Range": "0-1/2" } });
     }
   };
   const result = await audit(b, source());
