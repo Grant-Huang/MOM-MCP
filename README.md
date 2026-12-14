@@ -19,7 +19,7 @@ python3 scripts/start_mom_mcp.py \
 - 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「工作台」和「管理后台」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。将示例域名替换为实际域名，然后在 AgentPod 填写 `https://<部署域名>/mcp` 和集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
-- 工作台可选已配置的本机 Odoo 隔离库。首期为一台机、一张制造单，支持最多 24 小时预热。页面分别显示 DES 已提交、Odoo 已写入及已对账分钟。配置、回执丢失重试和复测见 [Odoo 隔离库预热](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热)。
+- 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 24 小时预热。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
 ## 外部系统接入

@@ -9,11 +9,11 @@ cargo build --locked --bin mom-mcp
 target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。Odoo 仅在启动方配置隔离目标后可选，OpenMES 与 Carbon 仍置灰。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
+浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。Odoo 和 OpenMES 仅在启动方配置隔离目标后可选。Carbon 仍置灰。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
 ## 本机提交接口
 
-`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 10080，`seed` 为 32 位无符号整数，`target` 为 `mock`，或在配置隔离库时为 `odoo`（上限 1,440 分钟）。`GET /api/preheat/targets` 返回 Odoo 配置是否启用。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 10080，`seed` 为 32 位无符号整数，`target` 为 `mock`，或在配置隔离库时为 `odoo`、`openmes`（上限 1,440 分钟）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
 
 ```sh
 mom_workbench_url=http://127.0.0.1:4173
@@ -81,7 +81,7 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 | 单机最小链 | 一张制造单，原料 10 件领入暂存，完工后原料和暂存各为 0，成品库存 10 件、一个入库移动和一个批次。 |
 | 停机与恢复 | VMC-01 对应的 Odoo 工作中心进入阻塞；修复时关闭同一停机记录。每分钟核对停机、修复和是否仍阻塞。 |
 | 回执丢失 | 在首次成品入库提交后、调用方记录回执前注入一次断开。新 Odoo 进程按原分钟重试，读回原回执，成品仍为 10 件、一个入库移动和一个批次。 |
-| 24 小时 | 从页面提交。三个进度都达到 1,440，仅在结束后可以读取快照；从首页进入停机记录。Odoo 超过 24 小时、OpenMES 和 Carbon 提交返回 422。 |
+| 24 小时 | 从页面提交。三个进度都达到 1,440，仅在结束后可以读取快照；从首页进入停机记录。超时长、未配置目标和 Carbon 提交返回 422。 |
 
 先复跑 240 分钟的断线用例，再运行 24 小时浏览器验收。生产入口不接受断线注入参数。
 
@@ -90,7 +90,40 @@ run_dir="target/odoo-preheat-evidence/$(openssl rand -hex 16)"
 mkdir -p "$run_dir"
 python3 -B scripts/run_workbench_preheat.py "$run_dir" "$(pwd)/target/debug/mom-mcp" \
   240 43 --target odoo --test-drop-odoo-receipt
-MOM_CHROMIUM=/usr/bin/chromium node scripts/check-odoo-preheat.mjs
+MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs odoo
 ```
 
 最小场景仅支持一台加工机、虚拟装配与检验工位、一张合格完工单。Odoo 源端保留虚拟分钟回执和原生审计时间。它使用已配置隔离库内的新数据完成每次运行；工作台进程中断后可用新任务复跑。本轮恢复验收覆盖 Odoo 侧提交后回执丢失及重新连接。
+
+
+## OpenMES 隔离库预热
+
+使用固定 OpenMES 后端及已安装依赖的原生应用，默认验收基线为 `faccc52`。在新建 SQLite 测试库运行 Laravel 迁移和权限种子，再登记成预热专用库。登记前必须没有业务工单和产线。工作台启动进程应与 OpenMES 使用同一个 SQLite 文件和测试环境变量，PHP 可通过 `MOM_OPENMES_PREHEAT_PHP` 指定已安装的 CLI（命令行解释器）。
+
+```sh
+export MOM_OPENMES_PREHEAT_BACKEND=/absolute/path/to/OpenMes/backend
+export APP_ENV=testing DB_CONNECTION=sqlite
+export DB_DATABASE="$(pwd)/target/openmes-preheat/application.sqlite"
+mkdir -p "$(dirname "$DB_DATABASE")"
+touch "$DB_DATABASE"
+export APP_KEY="base64:$(openssl rand -base64 32)"
+php "$MOM_OPENMES_PREHEAT_BACKEND/artisan" migrate --force --no-interaction
+php "$MOM_OPENMES_PREHEAT_BACKEND/artisan" db:seed --class=RolesAndPermissionsSeeder --force
+php scripts/openmes_preheat_server.php --register-empty-simulation
+cargo build --locked --bin mom-mcp
+target/debug/mom-mcp web --db target/workbench/openmes.sqlite --port 4173
+```
+
+每个任务创建独立租户和运行记录，产品为“CNC 泵壳成品”，原料为“CNC 泵壳毛坯”。原生批次服务记录开工和完工，原料领用写入批次追溯，设备停机服务记录停机及恢复。完工数量由生产批读回。OpenMES 的完工生产批保留 10 件，Odoo 的成品库存过账由其自身流程验收。两者使用同一运行规模和故障计划。
+
+选 OpenMES 后先复跑 240 分钟断线用例，再验证工作台 1,440 分钟和首页停机明细。
+
+```sh
+run_dir="target/openmes-preheat-evidence/$(openssl rand -hex 16)"
+mkdir -p "$run_dir"
+python3 -B scripts/run_workbench_preheat.py "$run_dir" "$(pwd)/target/debug/mom-mcp" \
+  240 43 --target openmes --test-drop-source-receipt
+MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs openmes
+```
+
+验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例。

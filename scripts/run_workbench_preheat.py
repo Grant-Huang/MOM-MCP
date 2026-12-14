@@ -140,8 +140,9 @@ def main():
     parser.add_argument("minutes", type=int)
     parser.add_argument("seed", type=int)
     parser.add_argument("--watch-parent", action="store_true")
-    parser.add_argument("--target", choices=("mock", "odoo"), default="mock")
-    parser.add_argument("--test-drop-odoo-receipt", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--target", choices=("mock", "odoo", "openmes"), default="mock")
+    parser.add_argument("--test-drop-source-receipt", "--test-drop-odoo-receipt",
+                        action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(1 <= args.minutes <= END and 0 <= args.seed <= 2**32 - 1, "invalid run parameters")
     folder = args.folder.resolve()
@@ -155,11 +156,11 @@ def main():
     # The worker holds its own lock across Web restarts until it has finished or seen EOF.
     with (folder.parent / ".worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if args.target == "odoo":
-            from run_odoo_preheat import execute as execute_odoo
-            require(args.minutes <= 1440, "Odoo single-machine preheat is limited to one day")
-            execute_odoo(folder, args.binary, args.minutes, args.seed, publish,
-                         lose_receipt=args.test_drop_odoo_receipt)
+        if args.target != "mock":
+            from run_external_preheat import execute as execute_source
+            require(args.minutes <= 1440, "Single-machine source preheat is limited to one day")
+            execute_source(folder, args.binary, args.minutes, args.seed, publish, source=args.target,
+                           lose_receipt=args.test_drop_source_receipt)
         else:
             execute(folder, args.binary, args.minutes, args.seed)
 

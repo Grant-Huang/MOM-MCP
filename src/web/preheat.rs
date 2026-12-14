@@ -29,6 +29,7 @@ struct Inner {
     worker: PathBuf,
     executable: PathBuf,
     odoo_configured: bool,
+    openmes_configured: bool,
     active: Mutex<Option<String>>,
 }
 
@@ -81,6 +82,9 @@ impl Workbench {
             worker,
             executable: std::env::current_exe()?,
             odoo_configured: ["MOM_ODOO_PREHEAT_CONTAINER", "MOM_ODOO_PREHEAT_DATABASE"]
+                .iter()
+                .all(|variable| std::env::var(variable).is_ok_and(|value| !value.is_empty())),
+            openmes_configured: ["MOM_OPENMES_PREHEAT_BACKEND", "DB_DATABASE"]
                 .iter()
                 .all(|variable| std::env::var(variable).is_ok_and(|value| !value.is_empty())),
             active: Mutex::new(None),
@@ -223,7 +227,7 @@ async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
 }
 
 async fn targets(State(service): State<Workbench>) -> Json<Value> {
-    Json(json!({"odoo": service.0.odoo_configured}))
+    Json(json!({"odoo": service.0.odoo_configured, "openmes": service.0.openmes_configured}))
 }
 
 async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>) -> Reply<Job> {
@@ -264,6 +268,7 @@ async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<V
     let limit = match plan.target.as_str() {
         "mock" => 10_080,
         "odoo" if service.0.odoo_configured => 1440,
+        "openmes" if service.0.openmes_configured => 1440,
         _ => return Err(StatusCode::UNPROCESSABLE_ENTITY),
     };
     if !(1..=limit).contains(&plan.minutes) {
@@ -307,8 +312,8 @@ async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<V
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .kill_on_drop(true);
-        if plan.target == "odoo" {
-            command.args(["--target", "odoo"]);
+        if plan.target != "mock" {
+            command.args(["--target", &plan.target]);
         }
         let outcome = tokio::time::timeout(Duration::from_secs(1800), async {
             let mut child = command.spawn()?;
