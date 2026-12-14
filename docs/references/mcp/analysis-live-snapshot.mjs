@@ -295,6 +295,180 @@ async function readCarbonMaterialRequirement(b, read, headers, projectKey) {
   return line.estimatedQuantity;
 }
 
+// A scoped planning snapshot. Inventory positions and quality balances are independent evidence until
+// the source proves they refer to the same stock and excludes this order's existing allocations correctly.
+export async function readKitEvidence(b, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(b, credentials, request);
+  const readers = { odoo: readOdooKit, openmes: readOpenMesKit, carbon: readCarbonKit };
+  guard(Object.hasOwn(readers, b.source) && displayOrderNumber(b.workOrder)
+    && Array.isArray(b.items) && b.items.length >= 1 && b.items.length <= 32
+    && b.items.every(entry => entry && publicSourceText(entry.number) && (b.source === "carbon" ? key(entry.id) : id(entry.id))),
+  "Invalid kit material binding");
+  const items = new Map(b.items.map(item => [item.id, item.number]));
+  guard(items.size === b.items.length && new Set(items.values()).size === items.size, "Duplicate kit material binding");
+  const { lines, inventory } = await readers[b.source](b, items, headers, read, projectKey);
+  const demand = new Map();
+  for (const line of lines) {
+    const material = items.get(line.itemId);
+    guard(material && publicSourceText(line.unit) && line.required != null, "Kit material or unit does not match binding");
+    const group = JSON.stringify([material, line.unit]);
+    const previous = demand.get(group)?.required ?? 0;
+    demand.set(group, { material, unit: line.unit, required: whole(previous + positiveQuantity(line.required)),
+      available: null, shortage: null, stock: inventory.get(line.itemId)?.unit === line.unit
+        ? inventory.get(line.itemId).stock : null });
+  }
+  return { source: b.source, site: b.site, work_order: b.workOrder, quantity_basis: "planned",
+    readiness: "unknown", materials: [...demand.values()].sort((a, z) => a.material.localeCompare(z.material)
+      || a.unit.localeCompare(z.unit)) };
+}
+
+async function readOdooKit(b, items, headers, read) {
+  guard(key(b.database) && [b.companyId, b.locationId, b.orderId].every(id), "Invalid Odoo kit scope");
+  headers["X-Odoo-Database"] = b.database;
+  const context = { allowed_company_ids: [b.companyId] };
+  const parent = record(await read("/json/2/mrp.production/search_read", {}, {
+    domain: [["id", "=", b.orderId], ["company_id", "=", b.companyId], ["location_src_id", "=", b.locationId]],
+    fields: ["id", "name", "company_id", "location_src_id", "move_raw_ids"], context, limit: 2,
+  }));
+  guard(parent.id === b.orderId && parent.name === b.workOrder && parent.company_id?.[0] === b.companyId
+    && parent.location_src_id?.[0] === b.locationId && Array.isArray(parent.move_raw_ids)
+    && parent.move_raw_ids.length <= 100 && parent.move_raw_ids.every(id), "Odoo kit order does not match binding");
+  const expected = new Set(parent.move_raw_ids);
+  guard(expected.size === parent.move_raw_ids.length, "Duplicate Odoo kit movement");
+  const moves = expected.size ? await read("/json/2/stock.move/search_read", {}, {
+    domain: [["id", "in", [...expected]], ["raw_material_production_id", "=", b.orderId],
+      ["company_id", "=", b.companyId], ["location_id", "=", b.locationId]],
+    fields: ["id", "raw_material_production_id", "company_id", "location_id", "product_id", "product_uom",
+      "product_uom_qty", "state"], context, limit: 101,
+  }) : [];
+  guard(Array.isArray(moves) && moves.length === expected.size, "Incomplete Odoo kit movements");
+  const lines = [];
+  for (const row of moves) {
+    guard(expected.delete(row?.id) && row.raw_material_production_id?.[0] === b.orderId
+      && row.company_id?.[0] === b.companyId && row.location_id?.[0] === b.locationId
+      && ["draft", "waiting", "confirmed", "partially_available", "assigned", "done", "cancel"].includes(row.state),
+    "Odoo kit movement does not match binding");
+    if (row.state !== "cancel") lines.push({ itemId: row.product_id?.[0], unit: row.product_uom?.[1],
+      unitId: row.product_uom?.[0], required: row.product_uom_qty });
+  }
+  const inventory = new Map();
+  for (const itemId of new Set(lines.map(line => line.itemId))) {
+    guard(items.has(itemId), "Odoo kit contains an unapproved material");
+    const product = record(await read("/json/2/product.product/search_read", {}, {
+      domain: [["id", "=", itemId], ["company_id", "=", b.companyId]],
+      fields: ["id", "company_id", "default_code", "uom_id"], context, limit: 2,
+    }));
+    guard(product.id === itemId && product.company_id?.[0] === b.companyId && product.default_code === items.get(itemId)
+      && id(product.uom_id?.[0]), "Odoo kit product does not match binding");
+    // Do not compare or combine move quantities and balances in different unit systems.
+    guard(lines.filter(line => line.itemId === itemId)
+      .every(line => line.unitId === product.uom_id[0] && line.unit === product.uom_id[1]), "Odoo kit units differ");
+    const domain = [["product_id", "=", itemId], ["company_id", "=", b.companyId], ["location_id", "=", b.locationId]];
+    const count = await read("/json/2/stock.quant/search_count", {}, { domain, context });
+    const rows = await read("/json/2/stock.quant/search_read", {}, {
+      domain, context, fields: ["id", "product_id", "company_id", "location_id", "product_uom_id", "quantity",
+        "reserved_quantity"], limit: 101,
+    });
+    guard(Number.isSafeInteger(count) && Array.isArray(rows) && rows.length === count && count <= 100,
+      "Incomplete Odoo kit stock positions");
+    const seen = new Set();
+    let booked = 0;
+    let reserved = 0;
+    for (const row of rows) {
+      guard(id(row?.id) && !seen.has(row.id) && row.product_id?.[0] === itemId && row.company_id?.[0] === b.companyId
+        && row.location_id?.[0] === b.locationId && row.product_uom_id?.[0] === product.uom_id[0]
+        && row.reserved_quantity != null, "Odoo kit stock position does not match binding");
+      seen.add(row.id);
+      booked = whole(booked + whole(row.quantity));
+      reserved = whole(reserved + positiveQuantity(row.reserved_quantity));
+    }
+    inventory.set(itemId, { unit: product.uom_id[1], stock: { booked, reserved,
+      reservation_scope: "source_location", quality_frozen: null, released_lot_balance: null } });
+  }
+  return { lines, inventory };
+}
+
+async function readOpenMesKit(b, items, _headers, read) {
+  guard([b.tenantId, b.batchId, b.warehouseId].every(id), "Invalid OpenMES kit scope");
+  const order = await readOpenMesOrder(b, read, true);
+  const planned = positiveQuantity(order.planned_qty);
+  guard(order.tenant_id === b.tenantId && planned > 0 && Array.isArray(order.batches)
+    && order.batches.length === 1 && order.batches[0]?.id === b.batchId, "OpenMES kit requires one full-order batch");
+  const batch = (await read(`/api/v1/batches/${b.batchId}`))?.data;
+  guard(batch?.id === b.batchId && batch.work_order_id === b.orderId && ["PENDING", "IN_PROGRESS", "DONE"].includes(batch.status)
+    && positiveQuantity(batch.target_qty) === planned, "OpenMES kit batch does not cover the full order");
+  const bom = order.process_snapshot?.bom;
+  const preview = (await read(`/api/v1/batches/${b.batchId}/allocation-preview`))?.data;
+  guard(Array.isArray(bom) && Array.isArray(preview) && preview.length === bom.length && preview.length <= 100,
+    "Incomplete OpenMES kit preview");
+  const byNumber = new Map([...items].map(([itemId, number]) => [number, itemId]));
+  const lines = preview.map((row, index) => {
+    const itemId = byNumber.get(row?.material_code);
+    guard(itemId && row.material_exists === true && (bom[index]?.material_id === itemId
+      || (bom[index]?.material_id == null && bom[index]?.material_code === row.material_code)),
+    "OpenMES kit material does not match the order BOM");
+    return { itemId, unit: row.unit_of_measure, required: row.required_qty };
+  });
+  const inventory = new Map();
+  for (const itemId of new Set(lines.map(line => line.itemId))) {
+    const item = (await read(`/api/v1/materials/${itemId}`))?.data;
+    guard(item?.id === itemId && item.tenant_id === b.tenantId && item.code === items.get(itemId)
+      && lines.filter(line => line.itemId === itemId).every(line => line.unit === item.unit_of_measure)
+      && item.reserved_quantity != null, "OpenMES kit material balance does not match binding");
+    const lotPage = await read("/api/v1/material-lots", { material_id: itemId, per_page: 100, page: 1 });
+    guard(Array.isArray(lotPage?.data) && lotPage.meta?.total === lotPage.data.length
+      && lotPage.meta?.last_page === 1 && lotPage.meta?.current_page === 1 && lotPage.data.length <= 100,
+    "Incomplete OpenMES kit lot balances");
+    const seen = new Set();
+    let qualityFrozen = 0;
+    let released = 0;
+    let scoped = false;
+    for (const lot of lotPage.data) {
+      guard(id(lot?.id) && !seen.has(lot.id) && lot.material_id === itemId && lot.tenant_id === b.tenantId,
+        "OpenMES kit lot does not match binding");
+      seen.add(lot.id);
+      if (lot.warehouse_id !== b.warehouseId) continue;
+      scoped = true;
+      guard(lot.unit_of_measure === item.unit_of_measure && lot.quantity_available != null
+        && ["received", "quarantine", "released", "consumed", "expired", "rejected"].includes(lot.status),
+      "OpenMES kit lot unit or quality state does not match binding");
+      const quantity = positiveQuantity(lot.quantity_available);
+      if (lot.status === "quarantine") qualityFrozen = whole(qualityFrozen + quantity);
+      if (lot.status === "released") released = whole(released + quantity);
+    }
+    inventory.set(itemId, { unit: item.unit_of_measure, stock: { booked: whole(item.stock_quantity),
+      reserved: positiveQuantity(item.reserved_quantity), reservation_scope: "tenant", lot_scope: "bound_warehouse",
+      quality_frozen: scoped ? qualityFrozen : null, released_lot_balance: scoped ? released : null } });
+  }
+  return { lines, inventory };
+}
+
+async function readCarbonKit(b, items, headers, read, projectKey) {
+  guard([b.companyId, b.locationId, b.orderId].every(key)
+    && typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon kit scope");
+  headers.apikey = projectKey;
+  const job = await readCarbonRow(read, "/rest/v1/job",
+    { id: b.orderId, companyId: b.companyId, locationId: b.locationId }, ["jobId"]);
+  guard(job.jobId === b.workOrder, "Carbon job number does not match kit binding");
+  const rows = await read("/rest/v1/jobMaterial", {
+    select: "id,companyId,jobId,itemId,unitOfMeasureCode,estimatedQuantity",
+    companyId: `eq.${b.companyId}`, jobId: `eq.${b.orderId}`, limit: "101",
+  }, undefined, true);
+  guard(rows.length <= 100, "Incomplete Carbon kit materials");
+  const seen = new Set();
+  for (const row of rows) {
+    guard(key(row?.id) && !seen.has(row.id) && row.jobId === b.orderId && row.companyId === b.companyId
+      && items.has(row.itemId), "Carbon kit material does not match binding");
+    seen.add(row.id);
+  }
+  for (const itemId of new Set(rows.map(row => row.itemId))) {
+    const item = await readCarbonRow(read, "/rest/v1/item", { id: itemId, companyId: b.companyId }, ["readableId"]);
+    guard(item.readableId === items.get(itemId), "Carbon kit item number does not match binding");
+  }
+  return { lines: rows.map(row => ({ itemId: row.itemId, unit: row.unitOfMeasureCode, required: row.estimatedQuantity })),
+    inventory: new Map() };
+}
+
 function nativeDue(workOrder, basis, status, done, cancelled, deadline, finish) {
   guard((key(workOrder) || displayOrderNumber(workOrder)) && typeof status === "string" && status, "Invalid production order response");
   guard(status !== done || (finish !== null && Date.parse(finish) <= Date.now()),
@@ -986,14 +1160,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const operations = process.argv[2] === "--operations";
     const items = process.argv[2] === "--items";
-    guard(process.argv.length === (operations || items ? 4 : 3),
-      "Usage: node analysis-live-snapshot.mjs [--operations|--items] BINDING.json");
+    const kit = process.argv[2] === "--kit";
+    guard(process.argv.length === (operations || items || kit ? 4 : 3),
+      "Usage: node analysis-live-snapshot.mjs [--operations|--items|--kit] BINDING.json");
     const binding = JSON.parse(await readFile(process.argv.at(-1), "utf8"));
     const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
     };
     const snapshot = operations ? await readOperationEvidence(binding, credentials)
-      : items ? await readItemEvidence(binding, credentials) : Array.isArray(binding)
+      : items ? await readItemEvidence(binding, credentials)
+      : kit ? await readKitEvidence(binding, credentials) : Array.isArray(binding)
       ? await readAnalysisBundle(binding, credentials)
       : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));
