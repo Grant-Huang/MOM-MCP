@@ -148,3 +148,17 @@ OpenMES 隔离库通过原生控制器及操作员会话读回 `MR-PUMP-7`（泵
 当前支持整数数量并拒绝截断、越界和单位不一致。账面减预留、放行余额、原计划量各自有独立含义。缺少本单已领用和已预留数量的对齐，以及同一批号集合的冻结与可发证据时，`available` 与 `shortage` 为空，整单 `readiness` 为 `unknown`。
 
 用 OpenMES 隔离库的内存副本和原生控制器读回工单 `WA-PUMP-MR-7` 的毛坯 7 件、密封圈 14 件。内存样本的毛坯租户账面为 12 件、预留 3 件，指定仓库中冻结批号余额 5 件、放行批号余额 4 件。换批次拒绝，密封圈无仓库批号证据时冻结及放行保持未知。Odoo 与 Carbon 通过接口样本测试，原生实例与部署入口复测待完成。
+
+## 三源仓库库位批号与库存流水
+
+受信启动方运行 `node docs/references/mcp/analysis-live-snapshot.mjs --stock-audit BINDING.json`。基础绑定为 `source, origin, site, reference, itemId, item, unit, warehouseId`。设置 `lotNumber` 可按编号核查当前仓库与物料范围内的单个批号。流水仍采用原绑定的物料及时窗范围。程序拒绝范围不明、重号、单位不符和截断结果。
+
+| 来源 | 授权范围与批号 | 流水与对账 |
+| --- | --- | --- |
+| Odoo | `database, companyId, locationId`；验证实际内部库位处于批准仓库下。列出当前库存或窗口中出现的批号，账面与预留为指定库位当前值。 | 指定 UTC 窗口 `from <= date < until`。按已完结移动行进入或离开指定库位得出有符号净变动。同库位内部记录净额为零。当前库存与历史窗口两个端点未作对账，批号质量状态未知。 |
+| OpenMES | `tenantId` 与仓库 ID 限定操作员的批号，保留冻结等原生状态。提供获准 `warehouseCode` 时，目录和单据使用 `MOM_ANALYSIS_OPENMES_ERP_TOKEN`，同一租户且同时具备 `erp:masterdata:read` 和 `erp:stock:read`。缺仓库编码时只读批号。仓内库位暂不可用。 | `from <= posted_at < until` 中已过账的 ERP 单据。结果分别保留批号仓库 ID 与单据仓库编码；两者的对应关系由受信绑定维护。单据净额可校验，完整库存台账与库位余额待接。 |
+| Carbon | `companyId, locationId, warehouseId`；列出同一地点仓库内的库位，批号来自该仓库内有记录的台账行。 | 按 `openEntry < entryNumber <= closeEntry` 验证地点级期初加变动等于期末。结果只输出批准仓库所属库位的流水及子集净额；当前批号和仓库余额未知。 |
+
+Odoo 单类最多 100 行，OpenMES 原生批号和 ERP 单据各限一页，Carbon 台账窗口最多 200 行。需要更长窗口时由启动方缩小单次读取范围。原生分页截断时拒绝生成结果。
+
+OpenMES 用隔离库内存副本、操作员会话与临时只读 ERP 凭证，原生读回 W-A 机加工原料仓、冻结批号余额 5 件及一张领料出库 10 件的已过账单据。跨仓编号拒绝。Odoo 样本验证 12 件进、5 件出与同库位零净额；Carbon 样本校验地点余额、隐藏其他仓库流水并拒绝差额。Odoo、Carbon 原生实例读回和部署入口复测待完成。员工侧库存工具待会签。
