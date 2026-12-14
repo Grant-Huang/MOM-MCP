@@ -10,6 +10,13 @@ workflow = ".github/workflows/acceptance.yml"
 # Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries and equipment discovery.
 tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
+[[adapter_case]]
+id = "ADAPTER-ODOO-WORLD-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["tests/world_protocol.rs", "tests/external_http.rs", "tests/external_observe.rs"]
+
 [[workbench_case]]
 id = "MOCK-PREHEAT-WEB-01"
 spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"

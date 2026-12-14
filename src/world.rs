@@ -19,8 +19,8 @@ pub const DESCRIBE: &str = "world.describe";
 pub const OBSERVE: &str = "world.observe";
 pub const SUBSCRIBE: &str = "world.subscribe";
 
-const PROTOCOL_VERSION: u64 = 1;
-const OBJECT_WORK_ORDER: &str = "work_order";
+pub(crate) const PROTOCOL_VERSION: u64 = 1;
+pub(crate) const OBJECT_WORK_ORDER: &str = "work_order";
 /// 单次 observe 默认返回的工单数与协议允许的上限。
 const DEFAULT_OBSERVE: usize = 50;
 const MAX_LIMIT: u64 = 1000;
@@ -37,7 +37,7 @@ pub struct World {
     query_access: world_analysis::Access,
 }
 
-fn fail(code: &str, message: &str) -> Value {
+pub(crate) fn fail(code: &str, message: &str) -> Value {
     json!({"ok": false, "code": code, "message": message})
 }
 
@@ -53,13 +53,82 @@ fn map_failure(source: &Value) -> Value {
     fail(code, "world source rejected the request")
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
         .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
+}
+
+pub(crate) fn describe_tool() -> Tool {
+    read_tool(
+        DESCRIBE,
+        "Describe what this world offers: access level, object types, event kinds.",
+        json!({"type":"object","additionalProperties":false}),
+    )
+}
+
+pub(crate) fn observe_tool(description: &'static str) -> Tool {
+    read_tool(
+        OBSERVE,
+        description,
+        json!({"type":"object","additionalProperties":false,"required":["selection"],"properties":{
+            "selection":{"type":"object","additionalProperties":false,"required":["type"],
+                "properties":{"type":{"type":"string","minLength":1,"maxLength":64},
+                              "id":{"type":"string","minLength":1,"maxLength":256}}},
+            "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
+    )
+}
+
+fn read_tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
+    let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
+    tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
+    tool
+}
+
+pub(crate) fn observe_selection(args: &Map<String, Value>) -> Result<(Option<&str>, usize), Value> {
+    if args.keys().any(|k| k != "selection" && k != "limit") {
+        return Err(fail("INVALID_ARGUMENT", "unknown field"));
+    }
+    let Some(selection) = args.get("selection").and_then(Value::as_object) else {
+        return Err(fail("INVALID_ARGUMENT", "selection is required"));
+    };
+    if selection.keys().any(|k| k != "type" && k != "id") {
+        return Err(fail("INVALID_ARGUMENT", "unknown selection field"));
+    }
+    let Some(kind) = selection
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(fail("INVALID_ARGUMENT", "selection.type is required"));
+    };
+    let id = match selection.get("id") {
+        None => None,
+        Some(v) => match v.as_str().filter(|s| !s.is_empty()) {
+            Some(s) => Some(s),
+            None => {
+                return Err(fail(
+                    "INVALID_ARGUMENT",
+                    "selection.id must be a non-empty string",
+                ));
+            }
+        },
+    };
+    let limit = match args.get("limit") {
+        None => DEFAULT_OBSERVE,
+        Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
+            Some(n) => n as usize,
+            None => return Err(fail("INVALID_ARGUMENT", "limit out of range")),
+        },
+    };
+    if kind != OBJECT_WORK_ORDER {
+        return Err(fail("UNSUPPORTED_CAPABILITY", "object type is not offered"));
+    }
+
+    Ok((id, limit))
 }
 
 impl World {
@@ -90,36 +159,18 @@ impl World {
 
     /// 协议公开的三个工具（均只读）。
     pub fn tools(&self) -> Vec<Tool> {
-        let schemas = [
-            (
-                DESCRIBE,
-                "Describe what this world offers: access level, object types, event kinds.",
-                json!({"type":"object","additionalProperties":false}),
-            ),
-            (
-                OBSERVE,
-                "Read the current state of objects in this world as a snapshot, with a cursor for later events.",
-                json!({"type":"object","additionalProperties":false,"required":["selection"],"properties":{
-                    "selection":{"type":"object","additionalProperties":false,"required":["type"],
-                        "properties":{"type":{"type":"string","minLength":1,"maxLength":64},
-                                      "id":{"type":"string","minLength":1,"maxLength":256}}},
-                    "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
-            ),
-            (
+        [
+            describe_tool(),
+            observe_tool("Read the current state of objects in this world as a snapshot, with a cursor for later events."),
+            read_tool(
                 SUBSCRIBE,
                 "Read events published after a cursor. Events carry stable ids; an empty page still returns a cursor.",
                 json!({"type":"object","additionalProperties":false,"required":["cursor"],"properties":{
                     "cursor":{"type":"string","minLength":1,"maxLength":64},
                     "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
             ),
-        ];
-        schemas
+        ]
             .into_iter()
-            .map(|(name, description, input)| {
-                let mut tool = Tool::new(name, description, input.as_object().unwrap().clone());
-                tool.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
-                tool
-            })
             .chain(
                 self.query_site
                     .as_ref()
@@ -172,44 +223,10 @@ impl World {
     }
 
     fn observe(&self, args: &Map<String, Value>) -> anyhow::Result<Value> {
-        if args.keys().any(|k| k != "selection" && k != "limit") {
-            return Ok(fail("INVALID_ARGUMENT", "unknown field"));
-        }
-        let Some(selection) = args.get("selection").and_then(Value::as_object) else {
-            return Ok(fail("INVALID_ARGUMENT", "selection is required"));
+        let (id, limit) = match observe_selection(args) {
+            Ok(selection) => selection,
+            Err(error) => return Ok(error),
         };
-        if selection.keys().any(|k| k != "type" && k != "id") {
-            return Ok(fail("INVALID_ARGUMENT", "unknown selection field"));
-        }
-        let Some(kind) = selection
-            .get("type")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(fail("INVALID_ARGUMENT", "selection.type is required"));
-        };
-        let id = match selection.get("id") {
-            None => None,
-            Some(v) => match v.as_str().filter(|s| !s.is_empty()) {
-                Some(s) => Some(s.to_owned()),
-                None => {
-                    return Ok(fail(
-                        "INVALID_ARGUMENT",
-                        "selection.id must be a non-empty string",
-                    ));
-                }
-            },
-        };
-        let limit = match args.get("limit") {
-            None => DEFAULT_OBSERVE,
-            Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
-                Some(n) => n as usize,
-                None => return Ok(fail("INVALID_ARGUMENT", "limit out of range")),
-            },
-        };
-        if kind != OBJECT_WORK_ORDER {
-            return Ok(fail("UNSUPPORTED_CAPABILITY", "object type is not offered"));
-        }
 
         // 先取事件游标，再读业务数据：期间若有新事件，客户端续读时会重复收到已体现在快照里的事件
         //（按事件 id 去重即可）；反过来则会漏事件。

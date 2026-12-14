@@ -8,6 +8,7 @@ mod inventory;
 mod items;
 mod lot_quality;
 mod mes;
+mod odoo_world;
 mod operation_reversals;
 mod operations;
 mod probe;
@@ -87,6 +88,18 @@ enum Mode {
         control_tools: bool,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
+    },
+    /// Serve a read-only Odoo World Protocol world on stdin and stdout.
+    OdooWorldStdio {
+        /// Odoo origin (HTTPS, or HTTP on a loopback address).
+        #[arg(long)]
+        url: String,
+        /// Odoo database selected by the deployment host.
+        #[arg(long)]
+        database: String,
+        /// Odoo company to which this process is bound.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=i64::MAX as u64))]
+        company_id: u64,
     },
     /// Serve the settings endpoint for a host-selected site.
     SettingsStdio {
@@ -195,6 +208,23 @@ async fn main() -> anyhow::Result<()> {
                 "production settings require a scenario endpoint"
             );
             probe::Probe::new(db, response_delay_ms, access, production, world_read_run)?
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
+        Mode::OdooWorldStdio {
+            url,
+            database,
+            company_id,
+        } => {
+            let token = std::env::var("MOM_ODOO_TOKEN")
+                .map_err(|_| anyhow::anyhow!("Odoo world requires MOM_ODOO_TOKEN"))?;
+            let reader = mom_external_adapter::external_http::OdooWorldReader::new(
+                &url, database, token, company_id,
+            )
+            .map_err(|error| anyhow::anyhow!("Cannot start the Odoo world: {error:?}"))?;
+            odoo_world::OdooWorld(reader)
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()

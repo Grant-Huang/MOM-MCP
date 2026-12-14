@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 
 mod carbon;
 mod odoo_relation;
+mod odoo_world;
 
 pub use odoo_relation::OdooSalesRelation;
+pub use odoo_world::{OdooWorldOrder, OdooWorldReader};
 
 use crate::external_order::{
     BoundOrder, OrderObservation, ProjectionError, Source, project_order, rfc3339_utc,
@@ -69,21 +71,7 @@ pub struct HttpOrderReader<'a> {
 impl<'a> HttpOrderReader<'a> {
     pub fn new(source: HttpSource<'a>) -> Result<Self, ReadError> {
         use ReadError::InvalidSourceField;
-        let origin = Url::parse(source.base_url).map_err(|_| InvalidSourceField("base_url"))?;
-        let loopback = origin
-            .host_str()
-            .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !(origin.scheme() == "https" || origin.scheme() == "http" && loopback)
-            || origin.host_str().is_none()
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
-            || origin.path() != "/"
-        {
-            return Err(InvalidSourceField("base_url"));
-        }
+        let origin = source_origin(source.base_url)?;
         for (name, value) in [
             ("tenant", source.tenant),
             ("site", source.site),
@@ -114,11 +102,7 @@ impl<'a> HttpOrderReader<'a> {
                 return Err(InvalidSourceField("project_key"));
             }
         }
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| ReadError::SourceUnavailable)?;
+        let client = source_client()?;
         Ok(Self {
             client,
             origin,
@@ -236,19 +220,13 @@ impl<'a> HttpOrderReader<'a> {
         id: i64,
         fields: &[&str],
     ) -> Result<reqwest::RequestBuilder, ReadError> {
-        let url = self
-            .origin
-            .join(path)
-            .map_err(|_| ReadError::InvalidBinding)?;
-        Ok(self
-            .client
-            .post(url)
-            .header("X-Odoo-Database", database)
-            .json(&json!({
+        Ok(
+            odoo_request(&self.client, &self.origin, database, path)?.json(&json!({
                 "domain": [["id", "=", id]],
                 "fields": fields,
                 "limit": 2,
-            })))
+            })),
+        )
     }
 
     async fn read_http(&self, source_id: &str) -> Result<(Source, Value), ReadError> {
@@ -293,6 +271,44 @@ impl<'a> HttpOrderReader<'a> {
         }
         Ok((source, read_json(response).await?))
     }
+}
+
+fn source_origin(base_url: &str) -> Result<Url, ReadError> {
+    use ReadError::InvalidSourceField;
+    let origin = Url::parse(base_url).map_err(|_| InvalidSourceField("base_url"))?;
+    let loopback = origin
+        .host_str()
+        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+        .is_some_and(|ip| ip.is_loopback());
+    if !(origin.scheme() == "https" || origin.scheme() == "http" && loopback)
+        || origin.host_str().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || origin.path() != "/"
+    {
+        return Err(InvalidSourceField("base_url"));
+    }
+    Ok(origin)
+}
+
+fn source_client() -> Result<Client, ReadError> {
+    Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| ReadError::SourceUnavailable)
+}
+
+fn odoo_request(
+    client: &Client,
+    origin: &Url,
+    database: &str,
+    path: &str,
+) -> Result<reqwest::RequestBuilder, ReadError> {
+    let endpoint = origin.join(path).map_err(|_| ReadError::InvalidBinding)?;
+    Ok(client.post(endpoint).header("X-Odoo-Database", database))
 }
 
 fn numeric_order_id(source_id: &str) -> Result<u64, ReadError> {
