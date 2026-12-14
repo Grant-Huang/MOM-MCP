@@ -1978,6 +1978,8 @@ features = ["F05", "F06", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_21_open_preheat_snapshot_creates_isolated_replayable_runs" }
 
+# P25-22 的 Odoo 来源对账由经授权的本机隔离库补充验收。
+# 执行入口和准出条件见 acceptance/MOCK_PREHEAT_WORKBENCH.md 的 Odoo 小节。
 [[case]]
 id = "P25-22"
 phase = "P25"

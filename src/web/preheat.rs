@@ -1,4 +1,4 @@
-//! Loopback workbench orchestration. Every worker gets its own Mock MES databases.
+//! Loopback workbench orchestration for isolated simulation targets.
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -28,6 +28,7 @@ struct Inner {
     root: PathBuf,
     worker: PathBuf,
     executable: PathBuf,
+    odoo_configured: bool,
     active: Mutex<Option<String>>,
 }
 
@@ -44,6 +45,8 @@ struct Plan {
 struct Progress {
     phase: String,
     minute: u32,
+    written_minute: Option<u32>,
+    audited_minute: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +55,8 @@ struct Job {
     created: String,
     phase: String,
     minute: u32,
+    written_minute: Option<u32>,
+    audited_minute: Option<u32>,
 }
 
 type Reply<T> = Result<Json<T>, StatusCode>;
@@ -75,6 +80,9 @@ impl Workbench {
             root,
             worker,
             executable: std::env::current_exe()?,
+            odoo_configured: ["MOM_ODOO_PREHEAT_CONTAINER", "MOM_ODOO_PREHEAT_DATABASE"]
+                .iter()
+                .all(|variable| std::env::var(variable).is_ok_and(|value| !value.is_empty())),
             active: Mutex::new(None),
         })))
     }
@@ -102,6 +110,7 @@ impl Workbench {
                 }),
             )
             .route("/api/preheat/jobs", get(jobs).post(submit))
+            .route("/api/preheat/targets", get(targets))
             .route("/api/preheat/jobs/{id}", get(job))
             .route("/api/preheat/snapshots/{id}", get(snapshot))
             .route_layer(middleware::from_fn(local_only))
@@ -139,6 +148,8 @@ impl Workbench {
             created,
             phase,
             minute: progress.minute,
+            written_minute: progress.written_minute,
+            audited_minute: progress.audited_minute,
         })
     }
 }
@@ -211,6 +222,10 @@ async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
     Ok(Json(jobs))
 }
 
+async fn targets(State(service): State<Workbench>) -> Json<Value> {
+    Json(json!({"odoo": service.0.odoo_configured}))
+}
+
 async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>) -> Reply<Job> {
     let folder = service.folder(&id)?;
     if !folder.join("plan.json").is_file() {
@@ -246,7 +261,12 @@ async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Res
 }
 
 async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<Value> {
-    if plan.target != "mock" || !(1..=10_080).contains(&plan.minutes) {
+    let limit = match plan.target.as_str() {
+        "mock" => 10_080,
+        "odoo" if service.0.odoo_configured => 1440,
+        _ => return Err(StatusCode::UNPROCESSABLE_ENTITY),
+    };
+    if !(1..=limit).contains(&plan.minutes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut active = service.0.active.lock().expect("preheat lock");
@@ -287,6 +307,9 @@ async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<V
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .kill_on_drop(true);
+        if plan.target == "odoo" {
+            command.args(["--target", "odoo"]);
+        }
         let outcome = tokio::time::timeout(Duration::from_secs(1800), async {
             let mut child = command.spawn()?;
             // Keep the pipe open until exit. The worker sees EOF even on a server crash.
@@ -301,7 +324,7 @@ async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<V
         {
             "accepted"
         } else {
-            eprintln!("Mock MES preheat {} failed: {outcome:?}", plan.id);
+            eprintln!("{} preheat {} failed: {outcome:?}", plan.target, plan.id);
             "failed"
         };
         // The worker writes evidence before exit. Only a successful exit makes that evidence visible.

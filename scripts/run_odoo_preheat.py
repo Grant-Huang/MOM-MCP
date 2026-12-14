@@ -1,0 +1,234 @@
+"""Run a single-machine W-A DES profile against a registered Odoo simulation database."""
+
+from contextlib import contextmanager, ExitStack
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import time
+
+from run_weekly_des import configure_shifts, mcp, read_events, require, scenario, successful
+
+START = datetime.fromisoformat("2030-01-01T14:00:00+00:00")
+SCENARIO = "wa-odoo-preheat"
+BUSINESS_EVENTS = {
+    "work_order_arrival", "cnc_equipment_stopped", "cnc_repair_completed",
+    "machining_operations_completed", "inspection_operations_completed",
+}
+
+
+class ReceiptUnavailable(RuntimeError):
+    """The source might have committed without delivering the response."""
+
+
+def definition():
+    value = scenario()
+    value.update(scenario_id=SCENARIO, title="W-A Odoo 单机预热")
+    value["event_rules"] = [{
+        "event": "work_order_arrival", "repeat": False,
+        "delay": {"distribution": "uniform", "min_minutes": 1.1, "max_minutes": 1.2},
+    }]
+    value["model_parameters"].update(
+        alarm_delay={"distribution": "uniform", "min_minutes": 39.1, "max_minutes": 39.2},
+        repair_delay={"distribution": "uniform", "min_minutes": 5.1, "max_minutes": 5.2},
+    )
+    flow = value["production_flow"]
+    flow["devices"] = [row for row in flow["devices"]
+                       if row["id"] in ("VMC-01", "ASM-FIXTURE-01", "QA-BENCH-01")]
+    flow["work_centers"] = [row for row in flow["work_centers"]
+                            if row["id"] in value["manufacturing"]["work_centers"]]
+    value["manufacturing"].update(initial_stock=10)
+    return value
+
+
+@contextmanager
+def bridge(folder):
+    container = os.environ["MOM_ODOO_PREHEAT_CONTAINER"]
+    database = os.environ["MOM_ODOO_PREHEAT_DATABASE"]
+    require(re.fullmatch(r"mom-sw06-[a-z0-9-]+-odoo-1", container)
+            and re.fullmatch(r"sw06_[a-z0-9_]+", database), "Expected a registered local Odoo simulation")
+    endpoint = subprocess.check_output(
+        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True)
+    require(endpoint.startswith("unix:///") and not os.environ.get("DOCKER_HOST"),
+            "Odoo preheat requires the local Docker context")
+    server = Path(__file__).with_name("odoo_preheat_server.py").read_text()
+    command = ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", container,
+               "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
+               '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
+    with (folder / "odoo-worker.log").open("a") as log, subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
+    ) as process:
+        def reply():
+            for line in process.stdout:
+                if line.startswith("MOM="):
+                    return json.loads(line[4:])
+            raise ReceiptUnavailable("Odoo preheat stopped. See the local worker log.")
+
+        require(reply().get("ready") is True, "Odoo rejected the simulation database")
+        try:
+            def exchange(message, on_written):
+                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.flush()
+                require(reply().get("written") == message["minute"], "Unexpected Odoo write receipt")
+                on_written()
+                return reply()
+            yield exchange
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def prepare(binary, folder, publish):
+    db = folder / "runs.sqlite"
+    settings = folder / "settings.sqlite"
+    value = definition()
+    path = folder / "scenario.json"
+    publish(path, value)
+    subprocess.run([str(binary), "register-scenario", "--db", str(db), "--file", str(path)], check=True)
+    configure_shifts(binary, settings, value)
+    return db, ["--production-site", "SITE-A", "--production-settings-db", str(settings),
+                "--production-start", START.isoformat()]
+
+
+def stock(db, run, default):
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+        row = connection.execute("SELECT state FROM mes_runs WHERE run=?", (run,)).fetchone()
+        return json.loads(row[0])["stock"] if row else default
+
+
+def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
+    job = folder.name
+    require(re.fullmatch(r"[a-f0-9]{32}", job), "Expected workbench job identifier")
+    opening = 10
+    raw = opening
+    produced = 0
+    cursor = 0
+    faults = []
+    arrival = None
+    flow = []
+    retries = 0
+    started = time.monotonic()
+
+    def progress(minute, audited, phase, *, written=None):
+        publish(folder / "progress.json", {
+            "phase": phase, "minute": minute, "audited_minute": audited,
+            "written_minute": audited if written is None else written,
+        })
+
+    progress(0, 0, "preparing")
+    db, scope = prepare(binary, folder, publish)
+    init = {"job": job, "minute": 0, "events": [], "raw": opening,
+            "consumed": 0, "finished": 0}
+    with ExitStack() as stack, mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
+        connection = stack.enter_context(ExitStack())
+        exchange = connection.enter_context(bridge(folder))
+
+        def write(message, drop_receipt=False):
+            nonlocal exchange, retries
+            minute = message["minute"]
+
+            def publish_write():
+                if minute:
+                    progress(minute, minute - 1, "reading", written=minute)
+
+            def accept_write():
+                if drop_receipt:
+                    # Drop the committed acknowledgement before the caller records it.
+                    raise ReceiptUnavailable("Acceptance test dropped the committed response")
+                publish_write()
+
+            try:
+                return exchange(message, accept_write)
+            except (ReceiptUnavailable, BrokenPipeError):
+                connection.close()
+                exchange = connection.enter_context(bridge(folder))
+                retries += 1
+                receipt = exchange(message, publish_write)
+                require(not drop_receipt or receipt["replayed"], "The committed receipt did not replay")
+                return receipt
+
+        first = write(init)
+        require(first["observed"]["raw"] == opening and first["observed"]["orders"] == 0,
+                "Odoo opening stock or run isolation does not match the profile")
+        base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
+        run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
+                         idempotency_key="odoo-preheat")["run_id"]
+        receipt = first
+        for minute in range(1, minutes + 1):
+            result = successful(call, "advance_to", run_id=run, target_minute=minute)
+            require(result["committed_minute"] == minute, "Unexpected DES minute")
+            progress(minute, minute - 1, "writing")
+            all_events = read_events(call, run, cursor, result["event_cursor"])
+            events = [event for event in all_events if event["kind"] in BUSINESS_EVENTS]
+            cursor = result["event_cursor"]
+            current_raw = stock(db, run, opening)
+            require(current_raw in (opening, 0) and current_raw <= raw, "Unsupported source stock movement")
+            produced_before = produced
+            for event in events:
+                kind = event["kind"]
+                if kind == "work_order_arrival":
+                    require(arrival is None, "Unexpected extra order")
+                    arrival = minute
+                elif kind == "inspection_operations_completed":
+                    produced += sum(row["quantity"] for row in event["payload"]["completions"] if row["result"] == "pass")
+                elif kind == "cnc_equipment_stopped":
+                    faults.append({"ref": f"FAULT-{event['cursor']}", "asset": event["payload"]["asset"],
+                                   "minute": minute, "end": None})
+                elif kind == "cnc_repair_completed":
+                    faults[-1]["end"] = minute
+            if raw > current_raw:
+                require(arrival is not None, "Material consumption has no arriving order")
+                flow.append({"ref": "ARRIVAL-1", "arrival": arrival, "minute": minute,
+                             "minutes": minute - arrival})
+            message = {"job": job, "minute": minute, "events": events, "raw": current_raw,
+                       "consumed": raw - current_raw, "finished": produced}
+            receipt = write(message, drop_receipt=lose_receipt and produced_before < produced)
+            observed = receipt["observed"]
+            require(receipt["minute"] == minute and observed["raw"] == current_raw
+                    and observed["finished"] == produced and observed["orders"] == int(arrival is not None)
+                    and observed["staged"] == opening - current_raw - produced
+                    and observed["posted_moves"] == int(produced > 0) and observed["lots"] == int(produced > 0)
+                    and observed["stops"] == len(faults)
+                    and observed["repairs"] == sum(fault["end"] is not None for fault in faults)
+                    and observed["stop_open"] == bool(faults and faults[-1]["end"] is None),
+                    f"Odoo readback differs at minute {minute}")
+            raw = current_raw
+            progress(minute, minute, "advancing")
+            # Authorize only the repair of each stop in this fixed simulation profile.
+            for event in events:
+                if event["kind"] == "cnc_equipment_stopped":
+                    successful(call, "call_tool", run_id=run, name="request_maintenance",
+                               authorization_ref=f"odoo-repair-{event['cursor']}",
+                               arguments={"asset": "VMC-01", "expected_cursor": result["business_cursor"],
+                                          "idempotency_key": f"repair-{event['cursor']}"})
+        progress(minutes, minutes, "reconciling")
+        status = successful(call, "get_run", run_id=run)
+        snap = successful(call, "save_snapshot", run_id=run, idempotency_key="odoo-snapshot",
+                          expected_committed_minute=minutes, expected_event_cursor=status["event_cursor"],
+                          expected_business_cursor=status["cursor"])
+    if lose_receipt:
+        require(retries == 1 and receipt["observed"]["posted_moves"] == 1, "Replay test requires one completed order")
+    publish(folder / "odoo-evidence.json", {
+        "minutes": minutes, "seconds": round(time.monotonic() - started, 2), "lost_receipt_replays": retries,
+        "odoo": receipt["observed"], "faults": faults,
+    })
+    publish(folder / "evidence.json", {
+        "snapshot": snap["snapshot_id"], "source": "Odoo · 隔离模拟", "site": "W-A",
+        "from": START.isoformat(), "until": (START + timedelta(minutes=minutes)).isoformat(),
+        "minutes": minutes, "totals": {
+            "orders": int(arrival is not None), "good": produced, "failed": 0,
+            "firstPass": 100 if produced else None, "shortages": 0,
+            "stockOpening": opening, "stockReceived": 0, "stockConsumed": opening - raw, "stockClosing": raw,
+            "medianPrestart": flow[0]["minutes"] if flow else None,
+            "stopMinutes": sum((fault["end"] or minutes) - fault["minute"] for fault in faults),
+        }, "details": {"flow": flow, "equipment": faults, "stock": [], "quality": []},
+        "checks": ["DES 与 Odoo 已逐分钟读回对账", "制造单、领料、成品批次与入库移动一致",
+                   "停机与维修记录已读回"],
+    })
