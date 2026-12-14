@@ -54,3 +54,21 @@ python -B scripts/check_native_analysis.py target/native-analysis
 ```
 
 本轮十条只读验证中，Odoo 单库存行账面 20 件、预留 6 件、未预留 14 件，重叠工作中心计时合并为 5,400 秒。OpenMES 窗内故障覆盖 1,200 秒。Carbon 夹具的硬交期样例恰在次日零点完成，判为超期；不合格单影响 5 件；维修派工保留实际结束和行政关单两个不同时间。
+
+## 工单计划用料
+
+受信启动方为每一条需求配置 `operation: "material_requirements"`。可复用同源快照的现有 `read_material_readiness` 工具，员工仅提交获批记录引用。共用参数为 `workOrder`、`item`、`location` 和 `unit`。这里的数量是来源记录的计划需求，尚未扣除已领用量。仅接受现有分析契约支持的整数计量。三个来源均保留 `available: null`，缺料量与齐套结论保持未知。
+
+| 来源 | 额外绑定与数量来源 | 验收 |
+| --- | --- | --- |
+| Odoo | `database, companyId, orderId, moveId, productId, locationId, uomId`。核对制造单与原料移动，读取原料移动计划数量 `product_uom_qty`。库位是原料移动的取料库位。 | 隔离 Odoo JSON-2 实读 10 件，同一移动换库位被拒。完工记录仍可回查原计划量。 |
+| OpenMES | `orderId, lineId, batchId, materialCode`。核对工单、产线和子批次后查询分配预览，取唯一物料行的 `required_qty`。`location` 用受信产线名称标识该需求归属。 | 原生 HTTP 从同一批读到毛坯 7 件、密封圈 14 件，换产线拒绝。缺少物料、重复匹配和计量无法对齐时拒绝。 |
+| Carbon | `companyId, locationId, orderId, materialId, itemId`。用授权地点的 Job 和 Job 物料行核对关系，读取行上的总预计量 `estimatedQuantity`。`location` 对应该 Job 的地点。 | 固定上游字段与协议样本通过，覆盖跨 Job 和不支持的精度。目标实例的真实权限和数据读回待验。 |
+
+将 Odoo 和 OpenMES 实读记录作为快照启动分析进程，客户端均可发现并调用 `read_material_readiness`。两者返回原生计划量，未绑定的记录引用返回 `NOT_VISIBLE`，可发量和缺料量均为空。
+
+```sh
+node --test docs/references/mcp/analysis-native.test.mjs docs/references/mcp/analysis-live-snapshot.test.mjs
+node docs/references/mcp/analysis-live-snapshot.mjs material-binding.json > material-snapshot.json
+target/debug/examples/analysis_snapshot material-snapshot.json
+```

@@ -161,11 +161,15 @@ function carbonDeadline(day, utcOffset) {
 
 async function readNative(b, headers, read, snapshot, ref, projectKey) {
   const supported = {
-    odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation", "batch_impact"],
-    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay"],
-    carbon: ["production_due", "quality_observation", "maintenance_observation"],
+    odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation", "batch_impact", "material_requirements"],
+    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay", "material_requirements"],
+    carbon: ["production_due", "quality_observation", "maintenance_observation", "material_requirements"],
   };
   guard(Object.hasOwn(supported, b.source) && supported[b.source].includes(b.operation), "Unsupported source operation");
+  if (b.operation === "material_requirements") {
+    snapshot.material = { [ref]: await readMaterialRequirement(b, headers, read, projectKey) };
+    return;
+  }
   if (b.source === "odoo") {
     guard(key(b.database), "Invalid Odoo database");
     headers["X-Odoo-Database"] = b.database;
@@ -210,6 +214,69 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
       snapshot.quality_observations = { [ref]: await readCarbonQuality(b, read) };
     }
   }
+}
+
+async function readMaterialRequirement(b, headers, read, projectKey) {
+  guard(displayOrderNumber(b.workOrder) && key(b.item) && key(b.location)
+    && publicSourceText(b.unit), "Invalid material requirement binding");
+  const readers = { odoo: readOdooMaterialRequirement, openmes: readOpenMesMaterialRequirement,
+    carbon: readCarbonMaterialRequirement };
+  const required = positiveQuantity(await readers[b.source](b, read, headers, projectKey));
+  guard(required !== null, "Source did not provide a planned quantity");
+  // Native demand lines do not prove what is free to issue after holds and reservations.
+  return { work_order: b.workOrder, material: b.item, location: b.location, unit: b.unit,
+    required, available: null };
+}
+
+async function readOdooMaterialRequirement(b, read, headers) {
+  guard(key(b.database) && [b.companyId, b.orderId, b.moveId, b.productId, b.locationId, b.uomId].every(id),
+    "Invalid Odoo material requirement scope");
+  headers["X-Odoo-Database"] = b.database;
+  const context = { allowed_company_ids: [b.companyId] };
+  const order = record(await read("/json/2/mrp.production/search_read", {}, {
+    domain: [["id", "=", b.orderId], ["company_id", "=", b.companyId]],
+    fields: ["id", "name", "company_id"], context, limit: 2,
+  }));
+  guard(order.id === b.orderId && order.name === b.workOrder && order.company_id?.[0] === b.companyId,
+    "Odoo manufacturing order does not match binding");
+  const scope = { id: b.moveId, company_id: b.companyId, raw_material_production_id: b.orderId,
+    product_id: b.productId, location_id: b.locationId, product_uom: b.uomId };
+  const move = record(await read("/json/2/stock.move/search_read", {}, {
+    domain: Object.entries(scope).map(([name, value]) => [name, "=", value]),
+    fields: [...Object.keys(scope), "state", "product_uom_qty"], context, limit: 2,
+  }));
+  guard(Object.entries(scope).every(([name, value]) => (name === "id" ? move.id : move[name]?.[0]) === value)
+    && move.product_uom[1] === b.unit
+    && ["draft", "waiting", "confirmed", "partially_available", "assigned", "done"].includes(move.state),
+  "Odoo raw material move does not match binding");
+  return move.product_uom_qty;
+}
+
+async function readOpenMesMaterialRequirement(b, read) {
+  guard([b.orderId, b.lineId, b.batchId].every(id) && key(b.materialCode), "Invalid OpenMES material requirement scope");
+  await readOpenMesOrder(b, read, true);
+  const batch = (await read(`/api/v1/batches/${b.batchId}`))?.data;
+  guard(batch?.id === b.batchId && batch.work_order_id === b.orderId, "OpenMES batch does not match binding");
+  const preview = (await read(`/api/v1/batches/${b.batchId}/allocation-preview`))?.data;
+  guard(Array.isArray(preview) && preview.length <= 100, "Incomplete OpenMES material preview");
+  const material = record(preview.filter(row => row?.material_code === b.materialCode));
+  guard(material.material_exists === true && material.unit_of_measure === b.unit,
+    "OpenMES material does not match binding");
+  return material.required_qty;
+}
+
+async function readCarbonMaterialRequirement(b, read, headers, projectKey) {
+  guard([b.orderId, b.companyId, b.locationId, b.materialId, b.itemId].every(key)
+    && typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon material requirement scope");
+  headers.apikey = projectKey;
+  const job = await readCarbonRow(read, "/rest/v1/job",
+    { id: b.orderId, companyId: b.companyId, locationId: b.locationId }, ["jobId"]);
+  guard(job.jobId === b.workOrder, "Carbon job number does not match binding");
+  const line = await readCarbonRow(read, "/rest/v1/jobMaterial",
+    { id: b.materialId, companyId: b.companyId, jobId: b.orderId, itemId: b.itemId },
+    ["unitOfMeasureCode", "estimatedQuantity"]);
+  guard(line.unitOfMeasureCode === b.unit, "Carbon material unit does not match binding");
+  return line.estimatedQuantity;
 }
 
 function nativeDue(workOrder, basis, status, done, cancelled, deadline, finish) {
