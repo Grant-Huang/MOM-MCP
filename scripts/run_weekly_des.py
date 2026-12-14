@@ -107,14 +107,16 @@ def scenario():
     return definition
 
 
-def configure_shifts(binary, database, definition):
+def configure_shifts(binary, database, definition, shift_hours=None):
     centers = [{"work_center": item["id"], "active": True}
                for item in definition["production_flow"]["work_centers"]]
+    standard = [("A", "06:00", "14:00"), ("B", "14:00", "22:00")]
+    shift_hours = shift_hours or {}
     shifts = [
         {"shift_id": f"{item['work_center']}-{label}", "work_center": item["work_center"],
          "start_local": start, "end_local": end}
         for item in centers
-        for label, start, end in [("A", "06:00", "14:00"), ("B", "14:00", "22:00")]
+        for label, start, end in shift_hours.get(item["work_center"], standard)
     ]
     with mcp(binary, "settings-stdio", "--site", "SITE-A", "--draft-tools",
              "--activation-actor", "planner", "--db", str(database)) as (call, _):
@@ -214,15 +216,16 @@ def verify_readback(binary, database, scope, evidence, *, end=END):
     evidence["trend"] = points
 
 
-def prepare_run(binary, output):
+def prepare_run(binary, output, *, definition=None, shift_hours=None):
     database = output / "runs.sqlite"
     settings = output / "settings.sqlite"
-    definition = scenario()
+    if definition is None:
+        definition = scenario()
     path = output / "scenario.json"
     save_json(path, definition)
     subprocess.run([str(binary), "register-scenario", "--db", str(database), "--file", str(path)],
                    check=True)
-    configure_shifts(binary, settings, definition)
+    configure_shifts(binary, settings, definition, shift_hours)
     scope = ["--production-site", "SITE-A", "--production-settings-db", str(settings),
              "--production-start", START]
     return database, scope
