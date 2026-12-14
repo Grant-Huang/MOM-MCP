@@ -207,3 +207,70 @@ test("Odoo batch observations verify the bound lot and retain unknown issue and 
     unit:"Units", issuable_quantity:null, affected_work_orders:null});
   await assert.rejects(read(binding, () => response([{...quant, lot_id:[8,"Other lot"]}])), /does not match binding/);
 });
+
+test("Odoo planned raw demand checks the manufacturing order before trusting the scoped stock move", async () => {
+  const binding = {source:"odoo", database:"demo", operation:"material_requirements", workOrder:"WH/MO/00006",
+    companyId:1, orderId:6, moveId:9, productId:3, locationId:4, uomId:5,
+    item:"BLANK", location:"STAGING", unit:"Units"};
+  const order = {id:6, company_id:[1,"Company"], name:"WH/MO/00006"};
+  const move = {id:9, company_id:[1,"Company"], raw_material_production_id:[6,order.name],
+    product_id:[3,"Blank"], location_id:[4,"Staging"], product_uom:[5,"Units"], state:"done",
+    product_uom_qty:10, quantity:8};
+  const fetchSource = (url, options, raw = move) => {
+    assert.equal(options.headers["X-Odoo-Database"],"demo");
+    if (url.pathname === "/json/2/mrp.production/search_read") return response([order]);
+    assert.equal(url.pathname,"/json/2/stock.move/search_read");
+    assert.deepEqual(JSON.parse(options.body).context,{allowed_company_ids:[1]});
+    return response([raw]);
+  };
+  assert.deepEqual((await read(binding,fetchSource)).material.REF,{
+    work_order:order.name,material:"BLANK",location:"STAGING",unit:"Units",required:10,available:null,
+  });
+  await assert.rejects(read(binding,(url, options) => fetchSource(url, options, {...move,location_id:[7,"Other"]})), /does not match/);
+  await assert.rejects(read(binding,(url, options) => fetchSource(url, options, {...move,product_uom_qty:null})), /planned quantity/);
+});
+
+test("OpenMES material demand checks authorized order, child batch and a unique material line", async () => {
+  const binding = {source:"openmes", operation:"material_requirements", orderId:8, lineId:7, batchId:9,
+    workOrder:"WA-PUMP", materialCode:"WA-BLANK", item:"BLANK", location:"LINE-WA", unit:"pcs"};
+  const order = {id:8, line_id:7, status:"ACCEPTED", order_no:"WA-PUMP"};
+  const batch = {id:9, work_order_id:8};
+  const line = {material_code:"WA-BLANK", material_exists:true, unit_of_measure:"pcs",
+    required_qty:"7.0000", available_qty:50, sufficient:true};
+  function source(url, batchRow = batch, lines = [line]) {
+    if (url.pathname === "/api/v1/work-orders/8") return response({data:order});
+    if (url.pathname === "/api/v1/batches/9") return response({data:batchRow});
+    assert.equal(url.pathname,"/api/v1/batches/9/allocation-preview");
+    return response({data:lines});
+  }
+  const {material} = await read(binding, url => source(url));
+  assert.equal(material.REF.required,7);
+  assert.equal(material.REF.available,null);
+  await assert.rejects(read(binding,url => {
+    assert.notEqual(url.pathname,"/api/v1/batches/9/allocation-preview");
+    return source(url,{id:9,work_order_id:10});
+  }), /does not match binding/);
+  await assert.rejects(read(binding,url => source(url,batch,[line,line])), /one authorized source record/);
+});
+
+test("Carbon job material reads total estimated demand with company, job and site checks", async () => {
+  const binding = {source:"carbon", operation:"material_requirements", companyId:"C", locationId:"SITE",
+    orderId:"JOB", workOrder:"JOB-1", materialId:"LINE", itemId:"PART", item:"BLANK", location:"SITE", unit:"EA"};
+  function source(url, req, change = {}) {
+    assert.equal(req.headers.apikey,"fixture-project");
+    assert.equal(url.searchParams.get("companyId"),"eq.C");
+    if (url.pathname === "/rest/v1/job") {
+      assert.equal(url.searchParams.get("locationId"),"eq.SITE");
+      return response([{id:"JOB", companyId:"C", locationId:"SITE", jobId:"JOB-1"}]);
+    }
+    assert.equal(url.pathname,"/rest/v1/jobMaterial");
+    assert.equal(url.searchParams.get("jobId"),"eq.JOB");
+    return response([{id:"LINE", companyId:"C", jobId:"JOB", itemId:"PART",
+      unitOfMeasureCode:"EA", estimatedQuantity:"12.0000", ...change}]);
+  }
+  const {material} = await read(binding,(url, req) => source(url, req));
+  assert.equal(material.REF.required,12);
+  assert.equal(material.REF.available,null);
+  await assert.rejects(read(binding,(url,req) => source(url,req,{jobId:"OTHER"})), /does not match binding/);
+  await assert.rejects(read(binding,(url,req) => source(url,req,{estimatedQuantity:"12.5"})), /precision/);
+});
