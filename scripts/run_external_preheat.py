@@ -1,4 +1,4 @@
-"""Run a single-machine W-A DES profile against a registered Odoo simulation database."""
+"""Run a single-machine W-A DES profile against a registered external simulation source."""
 
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta
@@ -26,7 +26,7 @@ class ReceiptUnavailable(RuntimeError):
 
 def definition():
     value = scenario()
-    value.update(scenario_id=SCENARIO, title="W-A Odoo 单机预热")
+    value.update(scenario_id=SCENARIO, title="W-A 单机预热")
     value["event_rules"] = [{
         "event": "work_order_arrival", "repeat": False,
         "delay": {"distribution": "uniform", "min_minutes": 1.1, "max_minutes": 1.2},
@@ -44,8 +44,7 @@ def definition():
     return value
 
 
-@contextmanager
-def bridge(folder):
+def odoo_command():
     container = os.environ["MOM_ODOO_PREHEAT_CONTAINER"]
     database = os.environ["MOM_ODOO_PREHEAT_DATABASE"]
     require(re.fullmatch(r"mom-sw06-[a-z0-9-]+-odoo-1", container)
@@ -55,24 +54,35 @@ def bridge(folder):
     require(endpoint.startswith("unix:///") and not os.environ.get("DOCKER_HOST"),
             "Odoo preheat requires the local Docker context")
     server = Path(__file__).with_name("odoo_preheat_server.py").read_text()
-    command = ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", container,
-               "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
-               '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
-    with (folder / "odoo-worker.log").open("a") as log, subprocess.Popen(
+    return ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", container,
+            "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
+            '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
+
+
+@contextmanager
+def bridge(folder, source="odoo"):
+    if source == "openmes":
+        command = [os.environ.get("MOM_OPENMES_PREHEAT_PHP", "php"),
+                   str(Path(__file__).with_name("openmes_preheat_server.php"))]
+    else:
+        command = odoo_command()
+    with (folder / f"{source}-worker.log").open("a") as log, subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
     ) as process:
         def reply():
             for line in process.stdout:
                 if line.startswith("MOM="):
                     return json.loads(line[4:])
-            raise ReceiptUnavailable("Odoo preheat stopped. See the local worker log.")
+                log.write(line)
+                log.flush()
+            raise ReceiptUnavailable(f"{source} preheat stopped. See the local worker log.")
 
-        require(reply().get("ready") is True, "Odoo rejected the simulation database")
+        require(reply().get("ready") is True, f"{source} rejected the simulation database")
         try:
             def exchange(message, on_written):
                 process.stdin.write(json.dumps(message) + "\n")
                 process.stdin.flush()
-                require(reply().get("written") == message["minute"], "Unexpected Odoo write receipt")
+                require(reply().get("written") == message["minute"], f"Unexpected {source} write receipt")
                 on_written()
                 return reply()
             yield exchange
@@ -97,13 +107,18 @@ def prepare(binary, folder, publish):
                 "--production-start", START.isoformat()]
 
 
-def stock(db, run, default):
+def production_state(db, run, opening, *, need_start):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
         row = connection.execute("SELECT state FROM mes_runs WHERE run=?", (run,)).fetchone()
-        return json.loads(row[0])["stock"] if row else default
+    if row is None:
+        return opening, None
+    state = json.loads(row[0])
+    # The DES starts machining before consumption is posted at operation completion.
+    start = next((entry for entry in state["ledger"] if entry["kind"] == "operation_start"), None) if need_start else None
+    return state["stock"], start
 
 
-def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
+def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, source="odoo"):
     job = folder.name
     require(re.fullmatch(r"[a-f0-9]{32}", job), "Expected workbench job identifier")
     opening = 10
@@ -115,6 +130,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
     flow = []
     retries = 0
     started = time.monotonic()
+    source_label = {"openmes": "OpenMES", "odoo": "Odoo"}[source]
 
     def progress(minute, audited, phase, *, written=None):
         publish(folder / "progress.json", {
@@ -128,7 +144,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
             "consumed": 0, "finished": 0}
     with ExitStack() as stack, mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
         connection = stack.enter_context(ExitStack())
-        exchange = connection.enter_context(bridge(folder))
+        exchange = connection.enter_context(bridge(folder, source))
 
         def write(message, drop_receipt=False):
             nonlocal exchange, retries
@@ -148,7 +164,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
                 return exchange(message, accept_write)
             except (ReceiptUnavailable, BrokenPipeError):
                 connection.close()
-                exchange = connection.enter_context(bridge(folder))
+                exchange = connection.enter_context(bridge(folder, source))
                 retries += 1
                 receipt = exchange(message, publish_write)
                 require(not drop_receipt or receipt["replayed"], "The committed receipt did not replay")
@@ -156,7 +172,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
 
         first = write(init)
         require(first["observed"]["raw"] == opening and first["observed"]["orders"] == 0,
-                "Odoo opening stock or run isolation does not match the profile")
+                f"{source_label} opening stock or run isolation does not match the profile")
         base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
         run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
                          idempotency_key="odoo-preheat")["run_id"]
@@ -168,7 +184,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
             all_events = read_events(call, run, cursor, result["event_cursor"])
             events = [event for event in all_events if event["kind"] in BUSINESS_EVENTS]
             cursor = result["event_cursor"]
-            current_raw = stock(db, run, opening)
+            current_raw, start = production_state(db, run, opening, need_start=not flow)
             require(current_raw in (opening, 0) and current_raw <= raw, "Unsupported source stock movement")
             produced_before = produced
             for event in events:
@@ -183,22 +199,27 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
                                    "minute": minute, "end": None})
                 elif kind == "cnc_repair_completed":
                     faults[-1]["end"] = minute
-            if raw > current_raw:
-                require(arrival is not None, "Material consumption has no arriving order")
-                flow.append({"ref": "ARRIVAL-1", "arrival": arrival, "minute": minute,
+            if start:
+                require(arrival is not None and start["minute"] == minute, "Machining start is outside its order minute")
+                flow.append({"ref": start["work_order"], "arrival": arrival, "minute": minute,
                              "minutes": minute - arrival})
             message = {"job": job, "minute": minute, "events": events, "raw": current_raw,
-                       "consumed": raw - current_raw, "finished": produced}
+                       "consumed": raw - current_raw, "finished": produced, "start": start is not None}
             receipt = write(message, drop_receipt=lose_receipt and produced_before < produced)
             observed = receipt["observed"]
+            if source == "odoo":
+                require(observed["staged"] == opening - current_raw - produced
+                        and observed["posted_moves"] == int(produced > 0)
+                        and observed["lots"] == int(produced > 0), f"Odoo movement differs at minute {minute}")
+            else:
+                require(observed["completed_batches"] == int(produced > 0),
+                        f"OpenMES completed batches differ at minute {minute}")
             require(receipt["minute"] == minute and observed["raw"] == current_raw
                     and observed["finished"] == produced and observed["orders"] == int(arrival is not None)
-                    and observed["staged"] == opening - current_raw - produced
-                    and observed["posted_moves"] == int(produced > 0) and observed["lots"] == int(produced > 0)
                     and observed["stops"] == len(faults)
                     and observed["repairs"] == sum(fault["end"] is not None for fault in faults)
                     and observed["stop_open"] == bool(faults and faults[-1]["end"] is None),
-                    f"Odoo readback differs at minute {minute}")
+                    f"{source_label} readback differs at minute {minute}")
             raw = current_raw
             progress(minute, minute, "advancing")
             # Authorize only the repair of each stop in this fixed simulation profile.
@@ -214,13 +235,13 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
                           expected_committed_minute=minutes, expected_event_cursor=status["event_cursor"],
                           expected_business_cursor=status["cursor"])
     if lose_receipt:
-        require(retries == 1 and receipt["observed"]["posted_moves"] == 1, "Replay test requires one completed order")
-    publish(folder / "odoo-evidence.json", {
+        require(retries == 1 and produced == 10, "Replay test requires one completed order")
+    publish(folder / f"{source}-evidence.json", {
         "minutes": minutes, "seconds": round(time.monotonic() - started, 2), "lost_receipt_replays": retries,
-        "odoo": receipt["observed"], "faults": faults,
+        source: receipt["observed"], "faults": faults,
     })
     publish(folder / "evidence.json", {
-        "snapshot": snap["snapshot_id"], "source": "Odoo · 隔离模拟", "site": "W-A",
+        "snapshot": snap["snapshot_id"], "source": f"{source_label} · 隔离模拟", "site": "W-A",
         "from": START.isoformat(), "until": (START + timedelta(minutes=minutes)).isoformat(),
         "minutes": minutes, "totals": {
             "orders": int(arrival is not None), "good": produced, "failed": 0,
@@ -229,6 +250,8 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False):
             "medianPrestart": flow[0]["minutes"] if flow else None,
             "stopMinutes": sum((fault["end"] or minutes) - fault["minute"] for fault in faults),
         }, "details": {"flow": flow, "equipment": faults, "stock": [], "quality": []},
-        "checks": ["DES 与 Odoo 已逐分钟读回对账", "制造单、领料、成品批次与入库移动一致",
+        "checks": [f"DES 与 {source_label} 已逐分钟读回对账",
+                   "制造单、领料、成品批次与入库移动一致" if source == "odoo"
+                   else "工单、原料批次领用与完工批量一致",
                    "停机与维修记录已读回"],
     })

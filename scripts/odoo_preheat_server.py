@@ -29,10 +29,12 @@ def prepare(session, job):
             "location_id": warehouse.view_location_id.id,
         }).id
     raw = session["product.product"].create({
-        "name": tag + " 原料", "is_storable": True, "company_id": company.id,
+        "name": "CNC 泵壳毛坯", "default_code": tag + "-BLANK",
+        "is_storable": True, "company_id": company.id,
     })
     finished = session["product.product"].create({
-        "name": tag + " 成品", "is_storable": True, "tracking": "lot", "company_id": company.id,
+        "name": "CNC 泵壳成品", "default_code": tag + "-PUMP",
+        "is_storable": True, "tracking": "lot", "company_id": company.id,
     })
     center = session["mrp.workcenter"].create({"name": tag + " VMC-01", "company_id": company.id})
     bom = session["mrp.bom"].create({
@@ -123,7 +125,7 @@ def minute_actions(session, message, state, records):
             raise RuntimeError("Unexpected material consumption")
         transfer(session, records, message["consumed"], order.name)
         order.action_assign()
-    if order and order.workorder_ids.state in ("ready", "pending") and message["raw"] == 0:
+    if order and order.workorder_ids.state in ("ready", "pending"):
         if state["loss"] and not state["blocked_start"]:
             try:
                 with session.cr.savepoint():
@@ -132,8 +134,10 @@ def minute_actions(session, message, state, records):
                 state["blocked_start"] = True
             else:
                 raise RuntimeError("Odoo allowed a start while equipment was blocked")
-        if not state["loss"]:
-            order.workorder_ids.button_start(raise_on_invalid_state=True)
+    if message["start"]:
+        if state["loss"] or not order:
+            raise RuntimeError("Cannot start an Odoo operation without available equipment and an order")
+        order.workorder_ids.button_start(raise_on_invalid_state=True)
 
 
 def observe(session, state):
