@@ -849,3 +849,164 @@ async fn world_equipment_list_is_independently_enabled_and_versioned() {
         );
     }
 }
+
+#[tokio::test]
+async fn odoo_world_discovery_and_bound_work_order_reads() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+
+    async fn orders(headers: HeaderMap, Json(query): Json<Value>) -> (StatusCode, Json<Value>) {
+        assert_eq!(headers["x-odoo-database"], "isolated-test");
+        assert_eq!(headers["authorization"], "Bearer fixture-read-token");
+        assert_eq!(query["domain"][0], json!(["company_id", "=", 7]));
+        assert_eq!(
+            query["fields"],
+            json!(["name", "state", "product_id", "company_id"])
+        );
+        assert_eq!(query["order"], "name asc, id asc");
+
+        let order = |name: &str, company: u64| {
+            json!({
+                "id": 17, "name": name, "company_id": [company, "Internal company"],
+                "product_id": [24, "Sample Bracket"], "state": "confirmed",
+                "private_field": "never public"
+            })
+        };
+        let rows = match query["domain"][1][2].as_str() {
+            Some("WH/MO/00001") => vec![order("WH/MO/00001", 7)],
+            Some("WRONG-COMPANY") => vec![order("WRONG-COMPANY", 9)],
+            Some("AMBIGUOUS") => vec![order("AMBIGUOUS", 7), order("AMBIGUOUS", 7)],
+            Some("MISMATCHED") => vec![order("WH/MO/00001", 7)],
+            Some("DENIED") => return (StatusCode::FORBIDDEN, Json(json!({"message":"private"}))),
+            Some("OFFLINE") => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"message":"private"})),
+                );
+            }
+            Some(_) => Vec::new(),
+            None => {
+                assert_eq!(query["limit"], 1);
+                vec![order("WH/MO/00001", 7)]
+            }
+        };
+        (StatusCode::OK, Json(json!(rows)))
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route("/json/2/mrp.production/search_read", post(orders)),
+        )
+        .await
+        .unwrap();
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .args([
+            "odoo-world-stdio",
+            "--url",
+            &base_url,
+            "--database",
+            "isolated-test",
+            "--company-id",
+            "7",
+        ])
+        .env("MOM_ODOO_TOKEN", "fixture-read-token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+    );
+    let client = timeout(WAIT, ().serve(transport)).await.unwrap().unwrap();
+    let tools = client.peer().list_all_tools().await.unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["world.describe", "world.observe"]
+    );
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+    );
+
+    let card = call(&client, "world.describe", json!({})).await;
+    assert_eq!(card["capabilities"]["access_mode"], "read_only");
+    assert_eq!(card["capabilities"]["object_types"], json!(["work_order"]));
+    let list = call(
+        &client,
+        "world.observe",
+        json!({"selection":{"type":"work_order"},"limit":1}),
+    )
+    .await;
+    assert_eq!(list["ok"], true, "{list}");
+    assert_eq!(list["protocol_version"], 1);
+    assert!(list.get("cursor").unwrap().is_null());
+    assert_eq!(list["consistency"], "per_source");
+    assert_eq!(list["objects"].as_array().unwrap().len(), 1);
+    let order = &list["objects"][0];
+    assert_eq!(
+        order["ref"],
+        json!({"type":"work_order","id":"WH/MO/00001"})
+    );
+    assert_eq!(
+        order["state"],
+        json!({"work_order":"WH/MO/00001","status":"confirmed","product_name":"Sample Bracket"})
+    );
+    for (id, code) in [
+        ("WRONG-COMPANY", "INVALID_SOURCE_RESPONSE"),
+        ("AMBIGUOUS", "INVALID_SOURCE_RESPONSE"),
+        ("MISMATCHED", "INVALID_SOURCE_RESPONSE"),
+        ("DENIED", "ACCESS_DENIED"),
+        ("OFFLINE", "WORLD_UNAVAILABLE"),
+    ] {
+        let result = call(
+            &client,
+            "world.observe",
+            json!({"selection":{"type":"work_order","id":id}}),
+        )
+        .await;
+        assert_eq!(result["code"], code, "{result}");
+        assert!(!result.to_string().contains("private"));
+    }
+    let detail = call(
+        &client,
+        "world.observe",
+        json!({"selection":{"type":"work_order","id":"WH/MO/00001"}}),
+    )
+    .await;
+    assert_eq!(detail["objects"][0]["state"], order["state"]);
+    let missing = call(
+        &client,
+        "world.observe",
+        json!({"selection":{"type":"work_order","id":"MISSING"}}),
+    )
+    .await;
+    assert_eq!(missing["ok"], true);
+    assert_eq!(missing["objects"], json!([]));
+
+    for (selection, code) in [
+        (
+            json!({"type":"work_order","company_id":9}),
+            "INVALID_ARGUMENT",
+        ),
+        (json!({"type":"equipment"}), "UNSUPPORTED_CAPABILITY"),
+    ] {
+        let result = call(&client, "world.observe", json!({"selection":selection})).await;
+        assert_eq!(result["code"], code);
+    }
+    let subscribe = call(&client, "world.subscribe", json!({"cursor":"x"})).await;
+    assert_eq!(subscribe["code"], "UNSUPPORTED_CAPABILITY");
+    upstream.abort();
+}

@@ -6,8 +6,33 @@
 | --- | --- | --- |
 | 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
 | 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询或设备清单。 |
+| 只读观察 Odoo 工单 | AgentPod 用标准输入输出启动 `mom-mcp odoo-world-stdio`，由部署方绑定 URL、数据库和公司。 | 协议版本 1，`read_only`、`work_order`，只列出描述和观测。 |
 
 `--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
+
+## Odoo 工单只读入口
+
+部署方使用 Odoo 19 JSON-2 的只读凭据，将进程绑定到一个数据库和公司。URL 使用 HTTPS，本机隔离验收可使用回环地址上的 HTTP。凭据从进程环境的 `MOM_ODOO_TOKEN` 读取。Odoo 账号仍须配置业务记录访问权限。
+
+AgentPod 的 `.agentpod_worlds.json` 配置示例：
+
+```json
+{
+  "worlds": [{
+    "id": "odoo-manufacturing",
+    "label": "Odoo 制造工单",
+    "type": "mcp-world",
+    "command": "/absolute/path/to/mom-mcp",
+    "args": ["odoo-world-stdio", "--url", "http://127.0.0.1:8070",
+             "--database", "isolated_odoo", "--company-id", "1"],
+    "envFromHost": ["MOM_ODOO_TOKEN"]
+  }]
+}
+```
+
+连接使用 World Protocol v1 的 `read_only` 档位。公开工具为 `world.describe` 和 `world.observe`，对象类型为 `work_order`。仅按业务工单号定位单件，列表遵循请求上限。快照包含工单号、来源状态及 Odoo 返回的产品名称。查不到的工单返回空列表，拒绝或来源故障返回相应错误。连接没有事件游标，直接调用订阅返回 `UNSUPPORTED_CAPABILITY`。部署参数不能通过工具调用覆盖。
+
+用 `cargo test --locked --test world_protocol odoo_world_discovery_and_bound_work_order_reads -- --exact` 核对发现、定向读取、公司边界及来源故障。部署侧使用获授权的隔离库，通过 AgentPod 设置页运行连接测试，再验证桌面读取。 [部署清单](acceptance/DEPLOYMENT_TEST_CHECKLIST.md)
 
 ## 模拟运行入口
 
