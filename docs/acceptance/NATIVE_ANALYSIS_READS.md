@@ -30,7 +30,9 @@
 | `quality_observation` | OpenMES `batchId, checkId, batch`；Carbon `caseId, companyId, locationId, itemId, item`。 |
 | `maintenance_observation` | Odoo `requestId, companyId, equipmentId, equipment`；Carbon `dispatchId, companyId, workCenterId, workCenter`。 |
 | `stock_position` | Odoo `quantId, companyId, productId, locationId, uomId, item, location`。 |
-| `batch_impact` | OpenMES `lotId, materialId, warehouseId, item, unit`。 |
+| `batch_impact` | Odoo `quantId, companyId, productId, locationId, uomId, lotId, item, location`；OpenMES `lotId, materialId, warehouseId, item, unit`。 |
+
+Odoo 从已绑定的原生库存行核对成品批和库位。回包提供账面数量，质量可用性和下游关系缺少来源证据时保留空值。部署验收可用 24 小时泵壳预热生成的成品批，对照 10 件库存行，再带同一库存行编号和错误批次验证拒绝。
 
 OpenMES 可在 `batch_impact` 通过 `genealogyLineId` 另绑定受授权的领用产线。读取原料批的直接领用工单时，对每张工单再次校验原生编号和产线。已确认没有领用时返回空数组，无产线绑定则保留空值。范围不符、关系缺项或来源返回超过 32 条时拒绝生成快照。首次验收用预热生成的泵壳毛坯批和同产线完工单，从 OpenMES 原生 HTTP 读回，经现有 `read_batch_impact` 返回关联工单。
 

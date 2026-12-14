@@ -192,3 +192,18 @@ test("OpenMES batch descendants are exposed only after each work order verifies 
   await assert.rejects(read(binding, url => source(url, 9, [edge])), /does not match binding/);
   await assert.rejects(read(binding, url => source(url, 7, [{...edge, material_lot_id:6}])), /genealogy edge/);
 });
+
+test("Odoo batch observations verify the bound lot and retain unknown issue and genealogy status", async () => {
+  const binding = {source:"odoo", operation:"batch_impact", database:"test",
+    quantId:2, companyId:3, productId:4, locationId:5, uomId:6, lotId:7, item:"PUMP", location:"FG"};
+  const quant = {id:2, company_id:[3,"Company"], product_id:[4,"Pump"], location_id:[5,"FG"],
+    product_uom_id:[6,"Units"], lot_id:[7,"Lot"], quantity:10, reserved_quantity:0};
+  const result = await read(binding, (url, request) => {
+    assert.equal(url.pathname, "/json/2/stock.quant/search_read");
+    assert.ok(JSON.parse(request.body).domain.some(([key,, value]) => key === "lot_id" && value === 7));
+    return response([quant]);
+  });
+  assert.deepEqual(result.lots.REF, {material:"PUMP", status:"in_stock", booked_quantity:10,
+    unit:"Units", issuable_quantity:null, affected_work_orders:null});
+  await assert.rejects(read(binding, () => response([{...quant, lot_id:[8,"Other lot"]}])), /does not match binding/);
+});

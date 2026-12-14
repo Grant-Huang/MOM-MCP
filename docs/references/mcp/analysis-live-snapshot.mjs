@@ -161,7 +161,7 @@ function carbonDeadline(day, utcOffset) {
 
 async function readNative(b, headers, read, snapshot, ref, projectKey) {
   const supported = {
-    odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation"],
+    odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation", "batch_impact"],
     openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay"],
     carbon: ["production_due", "quality_observation", "maintenance_observation"],
   };
@@ -171,6 +171,13 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
     headers["X-Odoo-Database"] = b.database;
     if (b.operation === "stock_position") {
       snapshot.stock_positions = { [ref]: await readOdooPosition(b, read) };
+    } else if (b.operation === "batch_impact") {
+      guard(id(b.lotId), "Invalid Odoo lot binding");
+      const stock = await readOdooPosition(b, read, b.lotId);
+      const quantity = positiveQuantity(stock.on_hand);
+      // A quantity in one bound stock location establishes neither quality release nor genealogy.
+      snapshot.lots = { [ref]: { material: stock.item, status: quantity > 0 ? "in_stock" : "empty",
+        booked_quantity: quantity, unit: stock.unit, issuable_quantity: null, affected_work_orders: null } };
     } else if (b.operation === "equipment_efficiency") {
       snapshot.equipment = { [ref]: await readOdooRuntime(b, read) };
     } else if (b.operation === "maintenance_observation") {
@@ -227,11 +234,12 @@ async function readOdooDue(b, read) {
     odooTime(row.date_deadline), row.state === "done" ? odooTime(row.date_finished) : null);
 }
 
-async function readOdooPosition(b, read) {
+async function readOdooPosition(b, read, lotId) {
   guard(key(b.item) && key(b.location)
     && [b.quantId, b.companyId, b.productId, b.locationId, b.uomId].every(id), "Invalid Odoo stock binding");
   const scope = { id: b.quantId, company_id: b.companyId, product_id: b.productId,
     location_id: b.locationId, product_uom_id: b.uomId };
+  if (lotId !== undefined) scope.lot_id = lotId;
   const row = record(await read("/json/2/stock.quant/search_read", {}, {
     domain: Object.entries(scope).map(([name, value]) => [name, "=", value]),
     fields: [...Object.keys(scope), "quantity", "reserved_quantity"],
