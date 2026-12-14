@@ -1,6 +1,7 @@
 // Trusted launcher helper. One explicit source binding per run; stdout is the
 // same scoped snapshot accepted by the offline analysis MCP example.
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 class ReadError extends Error {}
@@ -170,7 +171,7 @@ function carbonDeadline(day, utcOffset) {
 async function readNative(b, headers, read, snapshot, ref, projectKey) {
   const supported = {
     odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation", "batch_impact", "material_requirements"],
-    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay", "material_requirements"],
+    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay", "work_order_roster", "material_requirements"],
     carbon: ["production_due", "quality_observation", "maintenance_observation", "material_requirements"],
   };
   guard(Object.hasOwn(supported, b.source) && supported[b.source].includes(b.operation), "Unsupported source operation");
@@ -204,6 +205,8 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
       snapshot.quality_observations = { [ref]: await readOpenMesQuality(b, read) };
     } else if (b.operation === "batch_impact") {
       snapshot.lots = { [ref]: await readOpenMesBatch(b, read) };
+    } else if (b.operation === "work_order_roster") {
+      Object.assign(snapshot, await readOpenMesRoster(b, read, ref));
     } else if (b.operation === "work_order_delay") {
       const { due, detail } = await readOpenMesDelay(b, read);
       snapshot.production_due = { [ref]: due };
@@ -401,6 +404,37 @@ async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
   const row = await readOpenMesOrder(b, read, verifyDisplayedNumber);
   return nativeDue(b.workOrder, "work_order_due_timestamp", row.status, "DONE", ["CANCELLED", "REJECTED"],
     nullableTime(row.due_date), row.status === "DONE" ? nullableTime(row.completed_at) : null);
+}
+
+async function readOpenMesRoster(b, read, reference) {
+  guard(id(b.lineId) && key(b.line) && Array.isArray(b.orderIds)
+    && b.orderIds.length >= 1 && b.orderIds.length <= 20
+    && b.orderIds.every(id) && new Set(b.orderIds).size === b.orderIds.length,
+  "Invalid OpenMES roster scope");
+  const page = await read("/api/v1/work-orders", {
+    line_id: String(b.lineId), page: "1", per_page: "20", fields: "summary", "include[]": "line",
+  });
+  guard(Array.isArray(page?.data) && page.data.length <= 20 && page.meta?.current_page === 1
+    && page.meta?.per_page === 20 && page.meta?.last_page === 1 && page.meta?.total === page.data.length,
+  "Incomplete OpenMES work-order roster");
+  const orderIds = new Set();
+  for (const row of page.data) {
+    guard(id(row?.id) && !orderIds.has(row.id) && row.line_id === b.lineId && displayOrderNumber(row.order_no),
+      "OpenMES roster order does not match authorized line");
+    orderIds.add(row.id);
+  }
+  const production_due = {};
+  const work_order_delays = {};
+  const approved = new Set(b.orderIds);
+  for (const row of page.data.filter(row => approved.has(row.id))) {
+    // Reuse the single-order approval boundary, including a fresh identity check before reading stops.
+    const { due, detail } = await readOpenMesDelay({ ...b, orderId: row.id, workOrder: row.order_no }, read);
+    const scopedKey = JSON.stringify([b.origin, b.site, b.lineId, reference, row.id]);
+    const orderRef = `WO-${createHash("sha256").update(scopedKey).digest("hex").slice(0, 48)}`;
+    production_due[orderRef] = due;
+    work_order_delays[orderRef] = detail;
+  }
+  return { production_due, work_order_delays };
 }
 
 async function readOpenMesDelay(b, read) {
