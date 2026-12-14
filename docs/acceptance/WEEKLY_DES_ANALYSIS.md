@@ -27,6 +27,21 @@ node scripts/check-weekly-workbench.mjs target/weekly-des/acceptance/weekly-evid
 
 完成时脚本打印可复制的 `mom-mcp stdio --world-protocol` 命令。`run-evidence.json` 的顶层 `run_id` 就是对账后恢复的可绑定运行，与旧字段 `restored_run` 相同。运行库还保留基线和恢复源记录供审计。绑定时使用证据中的运行 ID，运行库为同目录的 `runs.sqlite`，站点为 `SITE-A`，设置库为 `settings.sqlite`。 [部署绑定验收](DEPLOYMENT_TEST_CHECKLIST.md#三条连接命令)
 
+## 离线预热颗粒度
+
+用两个独立运行核对累计合格产出与完整事件。累计值取已提交整点的值，衔接点属于小时点，并作为下一分钟的累计基线。事件按 `[0, 衔接分钟)` 和 `[衔接分钟, 末分钟 + 1)` 分段，保留游标、虚拟分钟、类型及载荷。边界发生的事件归入后一段。
+
+```sh
+cargo build --locked --bin mom-mcp
+python -B scripts/run_weekly_des.py target/preheat-granularity/first --days 1
+python -B scripts/run_weekly_des.py target/preheat-granularity/second --days 1
+python -B scripts/check_preheat_granularity.py target/preheat-granularity/first target/preheat-granularity/second --split-minute 660
+```
+
+两次运行各提交 1,440 分钟及 157 条事件，累计产出和事件逐项相同。第 660 分钟累计产出 40 件，该分钟的一条装配完成事件只归入后一段。保留 11 个整点和 780 个后续分钟点，累计产出点的紧凑 JSON 从 13,395 字节减到 8,280 字节。两次推进、保存并恢复快照分别耗时 30.98 秒和 31.35 秒。字节数只计产出点，耗时测量也包含验收脚本的逐分钟调用。
+
+[#261](https://github.com/Grant-Huang/MOM-MCP/issues/261) 的剩余验收包括 90 天粗档及存储实测、83 天与 7 天衔接的在制量、库存、设备损伤和队列对账，以及绑定只读端的返回颗粒度。此处验证的是离线证据，默认采集仍为 7 天。
+
 ## 五类分析的签收口径
 
 - 精益生产使用有开工记录的进单到开工历时。单工单的加工样本通过分析 MCP（模型上下文协议）读取，其余未分类时段单列。

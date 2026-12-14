@@ -2052,3 +2052,4 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_29_cnc_normal_fault_and_repair_delays_are_replayable" }
 
 # 同种子不同到单批量的只读计划、报工及对账补充验收由 scripts/check-des-arrival-lots.py 执行。
+# 小时与分钟产出及事件衔接的离线补充验收由 scripts/check_preheat_granularity.py 执行，见 acceptance/WEEKLY_DES_ANALYSIS.md。
