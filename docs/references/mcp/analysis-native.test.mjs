@@ -1,11 +1,83 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAnalysisBundle, readAnalysisSnapshot } from "./analysis-live-snapshot.mjs";
+import { readAnalysisBundle, readAnalysisSnapshot, readOperationEvidence } from "./analysis-live-snapshot.mjs";
 
 const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
 const credentials = { token: "fixture", projectKey: "fixture-project" };
 const response = body => new Response(JSON.stringify(body), { status: 200 });
 const read = (binding, handle) => readAnalysisSnapshot({ ...common, ...binding }, credentials, handle);
+const operations = (binding, handle) => readOperationEvidence({ ...common, ...binding }, credentials, handle);
+
+test("Odoo operations verify the parent and exact roster before projection and detail lookup", async () => {
+  const b = { source: "odoo", database: "lab", companyId: 2, locationId: 3, orderId: 4, workOrder: "WA/MO/4" };
+  const order = { id: 4, name: b.workOrder, company_id: [2, "Company"], location_src_id: [3, "Stock"],
+    workorder_ids: [7, 8] };
+  const base = { production_id: [4, b.workOrder], company_id: [2, "Company"], workcenter_id: [13, "Mill"],
+    state: "ready" };
+  const rows = [{ ...base, id: 7, sequence: 10, name: "Deburr" }, { ...base, id: 8, sequence: 5, name: "Machine" }];
+  const reader = (result = rows, parent = order) => (url, options) => {
+    assert.equal(options.headers["X-Odoo-Database"], "lab");
+    if (url.pathname.includes("mrp.production")) return response([parent]);
+    assert.deepEqual(JSON.parse(options.body).domain, [["production_id", "=", 4], ["company_id", "=", 2],
+      ["id", "in", [7, 8]]]);
+    return response(result);
+  };
+  const { operations: list } = await operations(b, reader());
+  assert.deepEqual(list.map(row => [row.name, row.sequence, row.workstation]),
+    [["Machine", 5, "Mill"], ["Deburr", 10, "Mill"]]);
+  assert.deepEqual((await operations({ ...b, operationReference: list[0].reference }, reader())).operation, list[0]);
+  await assert.rejects(operations({ ...b, operationReference: list[0].reference, reference: "OTHER" }, reader()),
+    /not visible/);
+  await assert.rejects(operations(b, reader(rows.slice(0, 1))), /Incomplete/);
+  await assert.rejects(operations(b, reader([rows[0], { ...rows[1], production_id: [9, "Foreign"] }])), /binding/);
+  await assert.rejects(operations(b, reader(rows, { ...order, location_src_id: [9, "Foreign"] })), /parent/);
+});
+
+test("OpenMES operations verify batch and workstation scope, and do not expose staff fields", async () => {
+  const b = { source: "openmes", lineId: 2, orderId: 4, workOrder: "WO-4", batchId: 6 };
+  const parent = { id: 4, order_no: "WO-4", line_id: 2, status: "IN_PROGRESS" };
+  const row = { id: 8, batch_id: 6, step_number: 1, name: "Assemble", status: "DONE", workstation_id: 5,
+    started_by: { name: "private staff" } };
+  const reader = (batchOrder = 4, stationLine = 2, step = row) => url => {
+    if (url.pathname.endsWith("/work-orders/4")) return response({ data: parent });
+    if (url.pathname.endsWith("/batches/6")) return response({ data: { id: 6, work_order_id: batchOrder, steps: [step] } });
+    assert.equal(url.pathname, "/api/v1/workstations/5");
+    return response({ data: { id: 5, line_id: stationLine, name: "Assembly 1", workers: ["private worker"] } });
+  };
+  const result = await operations(b, reader());
+  assert.equal(result.operations[0].workstation, "Assembly 1");
+  assert.ok(!JSON.stringify(result).includes("private"));
+  assert.equal((await operations(b, reader(4, 2, { ...row, workstation_id: null }))).operations[0].workstation, null);
+  await assert.rejects(operations(b, reader(9)), /batch/);
+  await assert.rejects(operations(b, reader(4, 3)), /outside/);
+  await assert.rejects(operations(b, reader(4, 2, { ...row, batch_id: 7 })), /binding/);
+});
+
+test("Carbon operations stay inside the authorized job route and require complete coverage", async () => {
+  const b = { source: "carbon", companyId: "C", locationId: "L", orderId: "J", workOrder: "JOB-1", routeId: "R" };
+  const row = { id: "O1", jobId: "J", companyId: "C", jobMakeMethodId: "R", order: 1.5,
+    processId: "P", workCenterId: "WC", status: "Ready", description: "private notes" };
+  const reader = (route = "R", location = "L", range = "0-0/1") => (url, options) => {
+    assert.equal(options.headers.apikey, credentials.projectKey);
+    switch (url.pathname) {
+      case "/rest/v1/job": return response([{ id: "J", companyId: "C", locationId: "L", jobId: "JOB-1" }]);
+      case "/rest/v1/jobMakeMethod": return response([{ id: "R", jobId: "J", companyId: "C" }]);
+      case "/rest/v1/jobOperation":
+        assert.equal(url.searchParams.get("jobMakeMethodId"), "eq.R");
+        return new Response(JSON.stringify([{ ...row, jobMakeMethodId: route }]), { headers: { "Content-Range": range } });
+      case "/rest/v1/process": return response([{ id: "P", companyId: "C", name: "Turn" }]);
+      case "/rest/v1/workCenter": return response([{ id: "WC", companyId: "C", locationId: location, name: "Lathe" }]);
+      default: assert.fail(url.pathname);
+    }
+  };
+  const result = await operations(b, reader());
+  const { name, sequence, workstation } = result.operations[0];
+  assert.deepEqual([name, sequence, workstation], ["Turn", 1.5, "Lathe"]);
+  assert.ok(!JSON.stringify(result).includes("private"));
+  await assert.rejects(operations(b, reader("OTHER")), /binding/);
+  await assert.rejects(operations(b, reader("R", "OTHER")), /binding/);
+  await assert.rejects(operations(b, reader("R", "L", "0-0/2")), /Incomplete/);
+});
 
 test("native production deadlines preserve source meaning and only use actual terminal completion", async () => {
   const odoo = { source: "odoo", operation: "production_due", workOrder: "WO", companyId: 2,

@@ -106,3 +106,17 @@ target/debug/examples/analysis_snapshot --work-order-assistant --no-world-card-v
 | Carbon | `companyId, locationId, fixedBusinessOffset` 加获准 Job ID | 仅以原系统硬交期和受信业务时区计算截止；停工历史未知 |
 
 OpenMES 原生控制器使用隔离库的内存副本和操作员会话验证 21 条记录跨两页，第一和最后一条获准工单均进入快照，其他产线返回空集；协议样本验证跨页重复拒绝。Odoo 通过错库位和未批准制造单拒绝用例。Carbon 通过空集合、跨公司和精确行数截断用例。Odoo、Carbon 样本快照通过真实 MCP 进程的工具发现、查号、交期下钻和未知停工状态验证。三源新增路径的部署读回仍待联调。员工仍使用既有的工单号查询与迟交证据工具，面向员工的列表字段、分页和权限待会签。
+
+## 三源工序列表与详情
+
+使用原受信凭据运行 `node docs/references/mcp/analysis-live-snapshot.mjs --operations BINDING.json`。基础绑定为 `source, origin, site, reference, orderId, workOrder`，再补来源范围。默认列出已核实范围内的工序，结果中的 `reference` 可作为同一绑定的 `operationReference` 读取详情。工序结果是受信启动方的独立输出。员工 MCP 接口与字段待会签。
+
+| 来源 | 允许范围和数量校验 | 原生字段 |
+| --- | --- | --- |
+| Odoo | `database, companyId, locationId`，制造单取料库位和工单号。逐项匹配制造单返回的全部工序 ID。 | 制造工序的 `sequence`、`name`、`state`、`workcenter_id` 显示名 |
+| OpenMES | `lineId, batchId`。复查批次归属工单及每个工序的所属批次，已分配工位须属于同一产线。 | 批工序的 `step_number`、`name`、`status`，以及原生工位名称 |
+| Carbon | `companyId, locationId, routeId`。核对 Job、工艺路线和地点，读取只包含该路线的完整工序集合。工作中心须属于同一公司和地点。 | 工序的 `order`、工艺名称、`status` 和工作中心名称 |
+
+单次最多 100 道工序。原始状态沿用来源表达，Carbon 的小数顺序保留。同序号可用于显示排序。来源未分配工位时返回空值。跨工单、跨批次、跨路线、跨工位范围或结果缺行时拒绝。
+
+OpenMES 隔离库通过原生控制器及操作员会话读到 `WA-PUMP-6CF17EC6F02D` 的第 1 道工序“泵壳加工与检验”，状态 `DONE`，工位“数控加工中心 VMC-01”。同一引用详情读回一致；换批次或无效引用拒绝。Odoo 和 Carbon 已通过协议样本的完整性和越界测试。部署入口的令牌传输与 Odoo、Carbon 实例读回待复测。

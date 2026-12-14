@@ -55,7 +55,7 @@ function originUrl(value) {
   return url;
 }
 
-export async function readAnalysisSnapshot(binding, credentials, request = fetch) {
+function sourceReader(binding, credentials, request) {
   guard(binding && key(binding.site) && key(binding.reference), "Invalid site or record reference");
   const origin = originUrl(binding.origin);
   const { token, projectKey } = credentials;
@@ -80,7 +80,11 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
     }
     return data;
   }
+  return { headers, read, projectKey };
+}
 
+export async function readAnalysisSnapshot(binding, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(binding, credentials, request);
   const snapshot = { source: binding.source, site: binding.site, material: {}, lots: {}, equipment: {} };
   // Provenance comes from the authorized source binding, never from URLs or credentials.
   for (const [key, field] of [["sourceInstance", "source_instance"], ["sourceVersion", "source_version"]]) {
@@ -404,6 +408,123 @@ async function readOpenMesOrder(b, read, verifyDisplayedNumber) {
       "DONE", "REJECTED", "CANCELLED"].includes(row.status), "OpenMES production response does not match binding");
   guard(!verifyDisplayedNumber || row.order_no === b.workOrder, "OpenMES displayed order number does not match binding");
   return row;
+}
+
+// This is a trusted launcher projection. Keep the employee MCP contract unchanged until sign-off.
+export async function readOperationEvidence(b, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(b, credentials, request);
+  guard(displayOrderNumber(b.workOrder) && (b.operationReference === undefined
+    || /^OP-[a-f0-9]{48}$/.test(b.operationReference)), "Invalid work-order operation binding");
+  const readers = { odoo: readOdooOperations, openmes: readOpenMesOperations, carbon: readCarbonOperations };
+  guard(Object.hasOwn(readers, b.source), "Unsupported operation source");
+  const rows = await readers[b.source](b, headers, read, projectKey);
+  const operations = rows.map(({ id, sequence, name, status, station }) => {
+    const scope = [b.source, b.origin, b.site, b.reference, b.database, b.companyId,
+      b.locationId, b.lineId, b.orderId, b.batchId, b.routeId, id];
+    const digest = createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 48);
+    guard(Number.isFinite(sequence) && publicSourceText(name)
+      && (station === null || publicSourceText(station)), "Invalid operation sequence or display fields");
+    return { reference: `OP-${digest}`, sequence, name, status, workstation: station };
+  }).sort((a, z) => a.sequence - z.sequence || a.reference.localeCompare(z.reference));
+  const context = { source: b.source, site: b.site, work_order: b.workOrder };
+  if (b.operationReference === undefined) return { ...context, operations };
+  const operation = operations.find(row => row.reference === b.operationReference);
+  guard(operation, "Operation is not visible for this work order");
+  return { ...context, operation };
+}
+
+const operationLimit = 100;
+
+async function readOdooOperations(b, headers, read) {
+  guard([b.companyId, b.locationId, b.orderId].every(id) && key(b.database), "Invalid Odoo operation scope");
+  headers["X-Odoo-Database"] = b.database;
+  const context = { allowed_company_ids: [b.companyId] };
+  const parent = record(await read("/json/2/mrp.production/search_read", {}, {
+    domain: [["id", "=", b.orderId], ["company_id", "=", b.companyId], ["location_src_id", "=", b.locationId]],
+    fields: ["id", "company_id", "location_src_id", "name", "workorder_ids"], context, limit: 2,
+  }));
+  guard(parent.id === b.orderId && parent.company_id?.[0] === b.companyId
+    && parent.location_src_id?.[0] === b.locationId && parent.name === b.workOrder
+    && Array.isArray(parent.workorder_ids) && parent.workorder_ids.length <= operationLimit
+    && parent.workorder_ids.every(id), "Odoo operation parent does not match binding");
+  const expected = new Set(parent.workorder_ids);
+  guard(expected.size === parent.workorder_ids.length, "Duplicate Odoo work-order operation");
+  if (!expected.size) return [];
+  const rows = await read("/json/2/mrp.workorder/search_read", {}, {
+    domain: [["production_id", "=", b.orderId], ["company_id", "=", b.companyId], ["id", "in", [...expected]]],
+    fields: ["id", "production_id", "company_id", "sequence", "name", "state", "workcenter_id"],
+    context, limit: operationLimit + 1,
+  });
+  guard(Array.isArray(rows) && rows.length === expected.size, "Incomplete Odoo operation roster");
+  return rows.map(row => {
+    guard(expected.delete(row?.id) && row.production_id?.[0] === b.orderId && row.company_id?.[0] === b.companyId
+      && Number.isSafeInteger(row.sequence) && ["blocked", "ready", "progress", "done", "cancel"].includes(row.state)
+      && id(row.workcenter_id?.[0]), "Odoo operation does not match binding");
+    return { id: row.id, sequence: row.sequence, name: row.name, status: row.state, station: row.workcenter_id[1] };
+  });
+}
+
+async function readOpenMesOperations(b, _headers, read) {
+  guard(id(b.batchId), "Invalid OpenMES operation batch");
+  await readOpenMesOrder(b, read, true);
+  const batch = (await read(`/api/v1/batches/${b.batchId}`))?.data;
+  guard(batch?.id === b.batchId && batch.work_order_id === b.orderId
+    && Array.isArray(batch.steps) && batch.steps.length <= operationLimit, "OpenMES operation batch does not match binding");
+  const seen = new Set();
+  for (const row of batch.steps) {
+    guard(id(row?.id) && !seen.has(row.id) && row.batch_id === b.batchId && id(row.step_number)
+      && ["PENDING", "READY", "IN_PROGRESS", "DONE", "SKIPPED"].includes(row.status)
+      && (row.workstation_id === null || id(row.workstation_id)), "OpenMES operation does not match binding");
+    seen.add(row.id);
+  }
+  const stations = new Map();
+  for (const stationId of new Set(batch.steps.map(row => row.workstation_id))) {
+    if (stationId === null) continue;
+    const station = (await read(`/api/v1/workstations/${stationId}`))?.data;
+    guard(station?.id === stationId && station.line_id === b.lineId, "OpenMES workstation is outside the bound line");
+    stations.set(stationId, station.name);
+  }
+  return batch.steps.map(row => ({ id: row.id, sequence: row.step_number, name: row.name, status: row.status,
+    station: row.workstation_id === null ? null : stations.get(row.workstation_id) }));
+}
+
+async function readCarbonOperations(b, headers, read, projectKey) {
+  guard([b.companyId, b.locationId, b.orderId, b.routeId].every(key)
+    && typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon operation scope");
+  headers.apikey = projectKey;
+  const job = await readCarbonRow(read, "/rest/v1/job",
+    { id: b.orderId, companyId: b.companyId, locationId: b.locationId }, ["jobId"]);
+  guard(job.jobId === b.workOrder, "Carbon job number does not match operation binding");
+  await readCarbonRow(read, "/rest/v1/jobMakeMethod",
+    { id: b.routeId, jobId: b.orderId, companyId: b.companyId }, []);
+  const rows = await read("/rest/v1/jobOperation", {
+    select: "id,jobId,companyId,jobMakeMethodId,order,processId,workCenterId,status",
+    jobId: `eq.${b.orderId}`, companyId: `eq.${b.companyId}`, jobMakeMethodId: `eq.${b.routeId}`,
+    limit: String(operationLimit + 1),
+  }, undefined, true);
+  guard(rows.length <= operationLimit, "Incomplete Carbon operation roster");
+  const seen = new Set();
+  for (const row of rows) {
+    guard(key(row?.id) && !seen.has(row.id) && row.jobId === b.orderId && row.companyId === b.companyId
+      && row.jobMakeMethodId === b.routeId && key(row.processId)
+      && ["Canceled", "Done", "In Progress", "Paused", "Ready", "Todo", "Waiting"].includes(row.status)
+      && (row.workCenterId === null || key(row.workCenterId)), "Carbon operation does not match binding");
+    seen.add(row.id);
+  }
+  const names = new Map();
+  const stations = new Map();
+  for (const processId of new Set(rows.map(row => row.processId))) {
+    const process = await readCarbonRow(read, "/rest/v1/process", { id: processId, companyId: b.companyId }, ["name"]);
+    names.set(processId, process.name);
+  }
+  for (const stationId of new Set(rows.map(row => row.workCenterId))) {
+    if (stationId === null) continue;
+    const station = await readCarbonRow(read, "/rest/v1/workCenter",
+      { id: stationId, companyId: b.companyId, locationId: b.locationId }, ["name"]);
+    stations.set(stationId, station.name);
+  }
+  return rows.map(row => ({ id: row.id, sequence: row.order, name: names.get(row.processId), status: row.status,
+    station: row.workCenterId === null ? null : stations.get(row.workCenterId) }));
 }
 
 async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
@@ -786,12 +907,13 @@ async function readCarbonMovements(b, read, scope, opening, closing, openingOnHa
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    guard(process.argv.length === 3, "Usage: node analysis-live-snapshot.mjs BINDING.json");
-    const binding = JSON.parse(await readFile(process.argv[2], "utf8"));
+    const operations = process.argv[2] === "--operations";
+    guard(process.argv.length === (operations ? 4 : 3), "Usage: node analysis-live-snapshot.mjs [--operations] BINDING.json");
+    const binding = JSON.parse(await readFile(process.argv.at(-1), "utf8"));
     const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
     };
-    const snapshot = Array.isArray(binding)
+    const snapshot = operations ? await readOperationEvidence(binding, credentials) : Array.isArray(binding)
       ? await readAnalysisBundle(binding, credentials)
       : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));
