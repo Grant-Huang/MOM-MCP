@@ -54,7 +54,10 @@ test("validates Odoo smoke settings before contacting the source", async (t) => 
 
   await assert.rejects(smoke({ MOM_ODOO_WITNESS_TOKEN: "invalid\nheader" }), (error) => {
     assert.equal(error.code, 1);
-    assert.equal(error.stderr.trim(), "Invalid Odoo witness connection");
+    assert.deepEqual(error.stderr.trim().split(/\r?\n/), [
+      "Invalid source configuration field: token",
+      "Invalid Odoo witness connection",
+    ]);
     return true;
   });
   assert.deepEqual(requests, []);

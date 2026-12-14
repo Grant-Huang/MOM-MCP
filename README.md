@@ -97,6 +97,8 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单计划、标准节拍、设备计划日历和设备清单。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
 
+AgentPod 另有会议纪要引文、智谱套餐模型、双世界桌面以及失败重试的部署验收项。 [AgentPod 补充验收](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-会议纪要模型与桌面的补充验收)
+
 ## 文档导航
 
 | 了解什么 | 文档 |
