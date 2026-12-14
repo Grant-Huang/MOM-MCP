@@ -60,17 +60,25 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
   const { token, projectKey } = credentials;
   guard(typeof token === "string" && /^[!-~]+$/.test(token), "Missing or invalid source credential");
   const headers = { Accept: "application/json", Authorization: `Bearer ${token}` };
-  async function read(path, query, body) {
+  async function read(path, query, body, exactCount = false) {
     const url = new URL(path, origin);
     url.search = new URLSearchParams(query);
     const response = await request(url, {
       method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+      headers: { ...headers, ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(exactCount ? { Prefer: "count=exact" } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "error", signal: AbortSignal.timeout(10_000),
     });
-    guard(response.status === 200, `Source returned HTTP ${response.status}`);
-    return await response.json();
+    guard(response.status === 200 || (exactCount && response.status === 206),
+      `Source returned HTTP ${response.status}`);
+    const data = await response.json();
+    if (exactCount) {
+      guard(Array.isArray(data) && data.length > 0
+        && response.headers.get("content-range") === `0-${data.length - 1}/${data.length}`,
+      "Incomplete source ledger range");
+    }
+    return data;
   }
 
   const snapshot = { source: binding.source, site: binding.site, material: {}, lots: {}, equipment: {} };
@@ -602,6 +610,7 @@ async function readOpenMes(b, read, snapshot, ref) {
 
 async function readCarbon(b, read, snapshot, ref) {
   guard([b.companyId, b.itemId, b.locationId, b.item, b.location, b.unit].every(key)
+    && (b.includeMovements === undefined || typeof b.includeMovements === "boolean")
     && id(b.openEntry) && id(b.closeEntry) && b.closeEntry > b.openEntry && b.closeEntry <= 2147483647,
   "Invalid Carbon ledger binding");
   const scope = { companyId: b.companyId, locationId: b.locationId, itemId: b.itemId };
@@ -617,10 +626,56 @@ async function readCarbon(b, read, snapshot, ref) {
   const balance = async entry => whole(await read("/rest/v1/rpc/get_item_ledger_balance", {
     company_id: b.companyId, location_id: b.locationId, item_id: b.itemId, entry_number: entry,
   }));
+  const openingOnHand = await balance(b.openEntry);
+  const closingOnHand = await balance(b.closeEntry);
+  const movements = b.includeMovements
+    ? await readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand)
+    : null;
   snapshot.inventory = { [ref]: { item: b.item, location: b.location, unit: b.unit,
     from: opening.createdAt, until: closing.createdAt,
-    opening_on_hand: await balance(b.openEntry), closing_on_hand: await balance(b.closeEntry),
-    closing_issuable: null, movements: null, layers: null } };
+    opening_on_hand: openingOnHand, closing_on_hand: closingOnHand,
+    closing_issuable: null, movements, layers: null } };
+}
+
+async function readCarbonMovements(b, read, scope, opening, closing, openingOnHand, closingOnHand) {
+  const item = await readCarbonRow(read, "/rest/v1/item", { id: b.itemId, companyId: b.companyId }, ["unitOfMeasureCode"]);
+  guard(item.unitOfMeasureCode === b.unit, "Carbon inventory unit does not match binding");
+  const rows = await read("/rest/v1/itemLedger", {
+    select: "entryNumber,companyId,locationId,itemId,createdAt,itemLedgerType,documentType,quantity,trackedEntityStatus",
+    ...Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, `eq.${value}`])),
+    and: `(entryNumber.gt.${b.openEntry},entryNumber.lte.${b.closeEntry})`, order: "entryNumber.asc", limit: "201",
+  }, undefined, true);
+  guard(rows.length <= 200 && rows.at(-1)?.entryNumber === b.closeEntry
+    && rows.at(-1)?.createdAt === closing.createdAt, "Incomplete Carbon ledger interval");
+  const totals = { receipts: 0n, production_issues: 0n, transfers_in: 0n, transfers_out: 0n, other_net: 0n };
+  let previousEntry = b.openEntry;
+  for (const row of rows) {
+    guard(Object.entries(scope).every(([name, value]) => row?.[name] === value)
+      && id(row.entryNumber) && row.entryNumber > previousEntry && row.entryNumber <= b.closeEntry
+      && time(row.createdAt) && Date.parse(row.createdAt) >= Date.parse(opening.createdAt)
+      && Date.parse(row.createdAt) <= Date.parse(closing.createdAt)
+      && publicSourceText(row.itemLedgerType)
+      && (row.documentType === null || publicSourceText(row.documentType))
+      && (row.trackedEntityStatus === null || publicSourceText(row.trackedEntityStatus)),
+    "Carbon ledger movement does not match binding");
+    previousEntry = row.entryNumber;
+    // Match Carbon's balance function: rejected tracked stock contributes zero to on-hand.
+    const posted = BigInt(whole(row.quantity));
+    const quantity = row.trackedEntityStatus === "Rejected" ? 0n : posted;
+    if (row.itemLedgerType === "Purchase" && row.documentType === "Purchase Receipt" && quantity > 0n) {
+      totals.receipts += quantity;
+    } else if (["Consumption", "Assembly Consumption"].includes(row.itemLedgerType) && quantity < 0n) {
+      totals.production_issues -= quantity;
+    } else if (row.itemLedgerType === "Transfer") {
+      if (quantity > 0n) totals.transfers_in += quantity;
+      else totals.transfers_out -= quantity;
+    } else {
+      totals.other_net += quantity;
+    }
+  }
+  const change = totals.receipts - totals.production_issues + totals.transfers_in - totals.transfers_out + totals.other_net;
+  guard(BigInt(openingOnHand) + change === BigInt(closingOnHand), "Carbon ledger movements do not reconcile with balances");
+  return Object.fromEntries(Object.entries(totals).map(([name, quantity]) => [name, whole(quantity.toString())]));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

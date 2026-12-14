@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 车间模拟 | 离散事件模拟已能做批次隔离、零库存补料对照、设备故障及维修场景。 | 演练页面使用按工单、班次或库位给出的样本。注明范围，避免把多个窗口合成一个现场统计。 |
 | 只读分析原型 | 已有十个业务读取，涵盖物料缺口、批次影响、设备综合效率、工单流转、故障恢复、库存台账、供需、首检、保养积压和实物盘点。 | 数据按业务问题组织。支持查看原因、分母、观测窗口和缺口。 |
-| 真实来源 | Odoo 和 OpenMES 已完成隔离环境原生接口读回。Carbon 已通过真实 PostgREST 与原生台账 SQL 的夹具验证。 | 在「数据来源与接入」分别标注验证层级。已验收 Odoo 盘点和 OpenMES OEE 明确挂到相应指标。Carbon 只展示余额与净变动，保持台账创建时间口径。 |
+| 真实来源 | Odoo 和 OpenMES 已完成隔离环境原生接口读回。Carbon 台账余额已通过真实 PostgREST 与原生 SQL 的夹具验证，流水汇总通过协议测试。 | 在「数据来源与接入」分别标注验证层级。已验收 Odoo 盘点和 OpenMES OEE 明确挂到相应指标。Carbon 余额保留台账创建时间。授权配置打开流水对账后可读取按类汇总及对账差额。 |
 | 世界协议 | MOM-MCP 提供 `world.describe`、`world.observe` 和 `world.subscribe`，对象范围目前是工单。 | 连接页面显示已支持能力和边界。库存、设备和质量的分析读取仍属于独立 MCP 原型。 |
 
 [三源只读接线](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_LIVE_READS.md) · [分析能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_COVERAGE.md) · [世界协议服务](WORLD_PROTOCOL.md)
@@ -22,6 +22,8 @@ Web 默认用 `/` 显示「运营概览」，左栏进入「DES 设置与预热�
 三源能力按 Mock MES 的运行目录和业务口径盘点。OpenMES 原料批可从受授权的同产线工单核对直接领用关系。DES 可在受信 CNC 场景生成不同批量，发料、完工和库存跟随同一计划数量。 [能力与数据覆盖](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)
 
 工单用料先读单条计划数量。Odoo 使用授权制造单原料移动，OpenMES 使用授权批次的分配预览，Carbon 使用授权 Job 的估计用料。三者的字段均通过协议测试，前两家已验实际来源。仅凭计划和账面库存无法核对同一库位的可发量，界面和 MCP 保留未知。 [验收](acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
+
+Carbon 库存分析保持余额模式为默认。受信配置可为单物料、单库位打开流水对账，在库存明细中解释期初到期末变动由哪些业务动作组成。可发量、覆盖天数和库龄保持未知。 [验收](acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
 
 后台提交固定版本的 W-A 基础场景，操作者选择时长和种子。一期运行范围为 1 分钟至 7 天，Mock MES 为唯一可执行目标。Odoo、OpenMES、Carbon 灰显，读侧适配进度不改变写入资格。来源设置和历史快照分支的交互继续在离线原型讨论，实际页面的站点设置沿用既有服务，由站点配置启用。
 

@@ -72,3 +72,11 @@ node --test docs/references/mcp/analysis-native.test.mjs docs/references/mcp/ana
 node docs/references/mcp/analysis-live-snapshot.mjs material-binding.json > material-snapshot.json
 target/debug/examples/analysis_snapshot material-snapshot.json
 ```
+
+## Carbon 库存流水对账
+
+在原余额绑定中加入 `"includeMovements": true`。仍使用 `read_inventory_window` 与已授权记录引用。适配器核对物料基础单位，从同一公司、地点、物料读取开锚点之后至闭锚点（含闭锚点）的台账行。继续用原生余额函数计算两个落点的余额。
+
+- 采购入库、生产领用、移入和移出各自汇总，其他记账动作按正负净额列示。拒收的追踪库存按 Carbon 的余额规则记零。
+- 超过 200 行、响应截断、单位不符或明细合计与余额不一致时拒绝生成快照。快照只显示汇总结果。未开启时继续提供原余额模式。
+- 未核实可发库存与入库层时，覆盖天数和库龄保持未知。协议夹具通过完整区间、跨库位、单位、截断和对账不一致用例。完整 Carbon 部署的复测受当前磁盘空间限制。

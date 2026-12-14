@@ -138,3 +138,69 @@ test("unsupported precision and source refusal publish no usable snapshot", asyn
   }), { message: "Source returned HTTP 403" });
   assert.equal(attempts, 1);
 });
+
+const carbonMovements = { ...carbon, closeEntry: 9, includeMovements: true };
+const movementAnchor = { ...anchors[1], entryNumber: 9 };
+const ledgerRows = [
+  [2, "Purchase", "Purchase Receipt", "12.0", null],
+  [4, "Consumption", null, -7, null],
+  [5, "Transfer", "Transfer Receipt", 3, null],
+  [6, "Transfer", "Transfer Shipment", -2, null],
+  [7, "Negative Adjmt.", null, -1, null],
+  [8, "Purchase", "Purchase Receipt", 99, "Rejected"],
+  [9, "Assembly Output", null, 5, null],
+].map(([entryNumber, itemLedgerType, documentType, quantity, trackedEntityStatus]) => ({
+  ...movementAnchor, entryNumber, itemLedgerType, documentType, quantity, trackedEntityStatus,
+  private_worker: "not-a-public-field",
+}));
+
+function carbonMovementRequest({ rows = ledgerRows, unit = carbon.unit, close = 30, status = 200,
+  range = `0-${rows.length - 1}/${rows.length}` } = {}) {
+  return async (url, options) => {
+    const input = Object.fromEntries(url.searchParams);
+    if (url.pathname.endsWith("/get_item_ledger_balance")) {
+      return response(input.entry_number === "1" ? 20 : close);
+    }
+    if (url.pathname.endsWith("/item")) {
+      assert.equal(input.companyId, "eq.ca");
+      assert.equal(input.id, "eq.pi");
+      return response([{ id: "pi", companyId: "ca", unitOfMeasureCode: unit }]);
+    }
+    if (!input.and) return response([anchors[0], movementAnchor]);
+    assert.equal(url.pathname, "/rest/v1/itemLedger");
+    assert.equal(options.headers.Prefer, "count=exact");
+    assert.equal(input.and, "(entryNumber.gt.1,entryNumber.lte.9)");
+    assert.equal(input.order, "entryNumber.asc");
+    assert.equal(input.itemId, "eq.pi");
+    assert.equal(input.companyId, "eq.ca");
+    assert.equal(input.locationId, "eq.la");
+    return new Response(JSON.stringify(rows), { status, headers: { "Content-Range": range } });
+  };
+}
+
+test("Carbon reconciles a complete movement interval and retains unknown issuable stock", async () => {
+  const snapshot = await readAnalysisSnapshot(carbonMovements, credentials, carbonMovementRequest());
+  const inventory = snapshot.inventory["REF-1"];
+  assert.equal(inventory.closing_issuable, null);
+  assert.equal(inventory.layers, null);
+  assert.deepEqual(inventory.movements, {
+    receipts: 12, production_issues: 7, transfers_in: 3, transfers_out: 2, other_net: 4,
+  });
+  assert.equal(JSON.stringify(snapshot).includes("private_worker"), false);
+});
+
+test("Carbon movement window refuses truncation, out-of-scope rows, duplicates and mismatched balances", async () => {
+  for (const mismatch of [
+    { rows: ledgerRows.slice(1), range: "0-5/7", status: 206 },
+    { rows: [ledgerRows[0], ...ledgerRows] },
+    { rows: [{ ...ledgerRows[0], locationId: "other" }, ...ledgerRows.slice(1)] },
+    { rows: [{ ...ledgerRows[0], entryNumber: 1 }, ...ledgerRows.slice(1)] },
+    { rows: [{ ...ledgerRows[0], quantity: "12.5" }, ...ledgerRows.slice(1)] },
+    { rows: ledgerRows.slice(0, -1) },
+    { unit: "kg" },
+    { close: 31 },
+  ]) {
+    await assert.rejects(readAnalysisSnapshot(carbonMovements, credentials, carbonMovementRequest(mismatch)),
+      /ledger|precision|inventory unit/);
+  }
+});
