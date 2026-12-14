@@ -23,6 +23,7 @@ python3 scripts/start_mom_mcp.py \
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
 - Carbon 库存窗口可按受信配置汇总采购入库、生产领用和移库，并与期初、期末账面余额对账。 [库存流水验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
 - 受信启动方可归集三家来源的白名单工单，供现有工单号查询与迟交分析。OpenMES 支持有限分页；Odoo 和 Carbon 提供交期，停工证据保持未知。 [差距交付清单](docs/MOCK_MES_SOURCE_GAP.md#逐项交付清单)
+- 受信启动方可读取三家来源的授权工序清单，并用工序引用读回同一工单的明细。OpenMES 已通过隔离库读回。 [三源工序验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源工序列表与详情)
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
