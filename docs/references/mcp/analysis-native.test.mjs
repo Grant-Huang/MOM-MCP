@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readOperationEvidence } from "./analysis-live-snapshot.mjs";
+import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readKitEvidence, readOperationEvidence } from "./analysis-live-snapshot.mjs";
 
 const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
 const credentials = { token: "fixture", projectKey: "fixture-project" };
@@ -8,6 +8,77 @@ const response = body => new Response(JSON.stringify(body), { status: 200 });
 const read = (binding, handle) => readAnalysisSnapshot({ ...common, ...binding }, credentials, handle);
 const operations = (binding, handle) => readOperationEvidence({ ...common, ...binding }, credentials, handle);
 const catalog = (binding, handle) => readItemEvidence({ ...common, ...binding }, credentials, handle);
+const kit = (binding, handle) => readKitEvidence({ ...common, ...binding }, credentials, handle);
+
+test("Odoo whole-order plan aggregates duplicate moves but keeps scoped reservations separate from availability", async () => {
+  const b = { source: "odoo", database: "lab", companyId: 2, locationId: 3, orderId: 4, workOrder: "MO-4",
+    items: [{ id: 10, number: "BLANK" }] };
+  const moves = [5, 6].map(id => ({ id, raw_material_production_id: [4, "MO-4"], company_id: [2, "C"],
+    location_id: [3, "L"], product_id: [10, "Blank"], product_uom: [11, "pieces"], product_uom_qty: 3, state: "assigned" }));
+  const source = (rows = moves, quantCount = 1) => url => {
+    if (url.pathname.includes("mrp.production")) return response([{ id: 4, name: "MO-4", company_id: [2, "C"],
+      location_src_id: [3, "L"], move_raw_ids: [5, 6] }]);
+    if (url.pathname.includes("stock.move")) return response(rows);
+    if (url.pathname.includes("product.product")) return response([{ id: 10, company_id: [2, "C"], default_code: "BLANK",
+      uom_id: [11, "pieces"] }]);
+    if (url.pathname.endsWith("search_count")) return response(quantCount);
+    return response([{ id: 9, company_id: [2, "C"], location_id: [3, "L"], product_id: [10, "Blank"],
+      product_uom_id: [11, "pieces"], quantity: 18, reserved_quantity: 6 }]);
+  };
+  const result = await kit(b, source());
+  assert.equal(result.readiness, "unknown");
+  assert.deepEqual(result.materials, [{ material: "BLANK", unit: "pieces", required: 6, available: null, shortage: null,
+    stock: { booked: 18, reserved: 6, reservation_scope: "source_location", quality_frozen: null, released_lot_balance: null } }]);
+  await assert.rejects(kit(b, source(moves.slice(0, 1))), /Incomplete Odoo kit movements/);
+  await assert.rejects(kit(b, source(moves, 2)), /stock positions/);
+  await assert.rejects(kit(b, source([moves[0], { ...moves[1], location_id: [19, "Other"] }])), /binding/);
+});
+
+test("OpenMES requires a full-order batch and reports held and released balances only for the bound warehouse", async () => {
+  const b = { source: "openmes", tenantId: 9, warehouseId: 12, orderId: 7, workOrder: "WO-7", lineId: 2, batchId: 8,
+    items: [{ id: 20, number: "PART" }] };
+  const lots = [[1, 12, "released", 8], [2, 12, "quarantine", 5], [3, 13, "released", 80]]
+    .map(([id, warehouse_id, status, quantity_available]) => ({ id, warehouse_id, status, quantity_available,
+      tenant_id: 9, material_id: 20, unit_of_measure: "pcs" }));
+  const source = (target = 7, lotRows = lots) => url => {
+    if (url.pathname.endsWith("/work-orders/7")) return response({ data: { id: 7, order_no: "WO-7", line_id: 2,
+      tenant_id: 9, status: "ACCEPTED", planned_qty: "7.00", batches: [{ id: 8 }],
+      process_snapshot: { bom: [{ material_id: 20 }] } } });
+    if (url.pathname.endsWith("/batches/8")) return response({ data: { id: 8, work_order_id: 7, status: "PENDING", target_qty: target } });
+    if (url.pathname.endsWith("allocation-preview")) return response({ data: [
+      { material_code: "PART", unit_of_measure: "pcs", material_exists: true, required_qty: 14, available_qty: 999 },
+    ] });
+    if (url.pathname.endsWith("/materials/20")) return response({ data: { id: 20, code: "PART", tenant_id: 9,
+      unit_of_measure: "pcs", stock_quantity: 30, reserved_quantity: 4 } });
+    return response({ data: lotRows, meta: { total: 3, current_page: 1, last_page: 1 } });
+  };
+  const [line] = (await kit(b, source())).materials;
+  assert.equal(line.required, 14);
+  assert.equal(line.available, null);
+  assert.deepEqual(line.stock, { booked: 30, reserved: 4, reservation_scope: "tenant",
+    lot_scope: "bound_warehouse", quality_frozen: 5, released_lot_balance: 8 });
+  await assert.rejects(kit(b, source(6)), /full order/);
+  await assert.rejects(kit(b, source(7, lots.slice(1))), /Incomplete/);
+  await assert.rejects(kit(b, source(7, [{ ...lots[0], tenant_id: 44 }, ...lots.slice(1)])), /binding/);
+});
+
+test("Carbon aggregates the complete Job's planned material while refusing a foreign or truncated set", async () => {
+  const b = { source: "carbon", companyId: "C", locationId: "L", orderId: "J", workOrder: "JOB-1",
+    items: [{ id: "A", number: "BLANK" }, { id: "B", number: "SEAL" }] };
+  const rows = [["R1", "A", 7], ["R2", "B", 14]].map(([id, itemId, estimatedQuantity]) =>
+    ({ id, itemId, estimatedQuantity, unitOfMeasureCode: "pcs", companyId: "C", jobId: "J" }));
+  const source = (result = rows, range = "0-1/2") => url => {
+    if (url.pathname.endsWith("/job")) return response([{ id: "J", companyId: "C", locationId: "L", jobId: "JOB-1" }]);
+    if (url.pathname.endsWith("/jobMaterial")) return new Response(JSON.stringify(result), { headers: { "Content-Range": range } });
+    const id = url.searchParams.get("id").slice(3);
+    return response([{ id, companyId: "C", readableId: id === "A" ? "BLANK" : "SEAL" }]);
+  };
+  const { materials } = await kit(b, source());
+  assert.deepEqual(materials.map(row => [row.material, row.required, row.available, row.stock]),
+    [["BLANK", 7, null, null], ["SEAL", 14, null, null]]);
+  await assert.rejects(kit(b, source(rows.slice(0, 1), "0-0/2")), /Incomplete/);
+  await assert.rejects(kit(b, source([rows[0], { ...rows[1], jobId: "OTHER" }])), /binding/);
+});
 
 test("Odoo item catalog binds company, variant ID and business code", async () => {
   const b = { source: "odoo", database: "lab", companyId: 2, items: [{ id: 3, number: "PUMP-3" }] };
