@@ -231,19 +231,22 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path, help="New output directory for the isolated run")
     cli.add_argument("--binary", type=Path, default=ROOT / "target/debug/mom-mcp")
+    cli.add_argument("--days", type=int, choices=range(1, END // DAY + 1), default=END // DAY,
+                     help="Virtual days to capture (default: 7)")
     args = cli.parse_args()
     binary = args.binary.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     database, scope = prepare_run(binary, output)
-    evidence = run_week(binary, database, scope)
-    verify_readback(binary, database, scope, evidence)
+    end = args.days * DAY
+    evidence = run_week(binary, database, scope, end=end)
+    verify_readback(binary, database, scope, evidence, end=end)
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         row = connection.execute("SELECT payload FROM scenario_run_snapshots WHERE id=?",
                                  (evidence["snapshot"],)).fetchone()
         require(row is not None, "snapshot was not stored")
         snapshot = json.loads(row[0])
-    require(snapshot["watermarks"]["committed_minute"] == END, snapshot["watermarks"])
+    require(snapshot["watermarks"]["committed_minute"] == end, snapshot["watermarks"])
     save_json(output / "snapshot.json", snapshot)
     save_json(output / "run-evidence.json", evidence)
     # Reopen the restored run with its frozen start time.
