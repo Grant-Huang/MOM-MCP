@@ -19,6 +19,8 @@ Web 默认用 `/` 显示「运营概览」，左栏进入「DES 设置与预热�
 
 本机后台可选择已配置的 Odoo 或 OpenMES 隔离库，使用固定 W-A 单机单工单，最长 24 小时。任务详情分别显示 DES 提交、来源提交和读回确认的分钟。Odoo 对账用料移动和成品入库，OpenMES 对账原料批次领用及生产批完工。两者均从原生记录核对停机和恢复，每次运行使用单独的业务对象。只有对账完成的运行能出现在首页。 [Odoo 验收](acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 验收](acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 
+三源能力按 Mock MES 的运行目录和业务口径盘点。OpenMES 原料批可从受授权的同产线工单核对直接领用关系。DES 可在受信 CNC 场景生成不同批量，发料、完工和库存跟随同一计划数量。 [能力与数据覆盖](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)
+
 后台提交固定版本的 W-A 基础场景，操作者选择时长和种子。一期运行范围为 1 分钟至 7 天，Mock MES 为唯一可执行目标。Odoo、OpenMES、Carbon 灰显，读侧适配进度不改变写入资格。来源设置和历史快照分支的交互继续在离线原型讨论，实际页面的站点设置沿用既有服务，由站点配置启用。
 
 Web 进程启动受信 Python 执行脚本。脚本使用现有内部 MCP 控制工具推进 DES，逐分钟提交 Mock MES 业务记录。每个任务使用独立运行和设置数据库。进度中的模拟分钟来自已提交回执。完成后冻结快照，恢复到独立运行并通过绑定的只读通道复查。对账覆盖快照时间与游标、原料收发存、首检与入库台账、批次、序列号和只读业务记录。成功退出与证据文件齐备后，Web 记录验收通过。

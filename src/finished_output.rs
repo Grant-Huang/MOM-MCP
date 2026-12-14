@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     catalog::{Action, Spec, object, text},
     inventory::{LOCATIONS, QUANTITY_SCALE, id_schema},
-    mes::{QUANTITY, Report},
+    mes::Report,
 };
 
 pub(crate) fn spec() -> Spec {
@@ -84,6 +84,7 @@ pub(crate) fn receive(
     reports: &[Report],
     args: &Map<String, Value>,
     cursor: i64,
+    planned_quantity: usize,
 ) -> anyhow::Result<Value> {
     let order = args["work_order"].as_str().unwrap();
     let receipt = args["receipt_id"].as_str().unwrap();
@@ -110,7 +111,7 @@ pub(crate) fn receive(
             serials.extend(report.serial_numbers.iter());
         }
     }
-    if quantity != QUANTITY || serials.len() != quantity {
+    if quantity != planned_quantity || serials.len() != quantity {
         return fail("OUTPUT_QUANTITY_INCOMPLETE");
     }
     let Some(snapshot) = crate::snapshots::load(tx, run, order)? else {
@@ -158,10 +159,11 @@ pub(crate) fn post_automatic(
     setup: &crate::mes::AutomaticInspection,
     units: &[String],
     cursor: i64,
+    planned_quantity: usize,
 ) -> anyhow::Result<(String, String)> {
     let serials: BTreeSet<_> = units.iter().collect();
     anyhow::ensure!(
-        serials.len() == QUANTITY,
+        units.len() == planned_quantity && serials.len() == planned_quantity,
         "finished output has incomplete serials"
     );
     anyhow::ensure!(!active(tx, run, order)?, "finished output already received");

@@ -343,6 +343,17 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                 "automatic machining completion requires a positive duration, standard inspection flow and an unreserved event rule"
             );
         }
+        anyhow::ensure!(
+            setup.arrival_lot_sizes.is_empty()
+                || (setup.auto_start_arrivals
+                    && setup.machining_duration_minutes.is_some()
+                    && setup.arrival_lot_sizes.len() <= 32
+                    && setup
+                        .arrival_lot_sizes
+                        .iter()
+                        .all(|quantity| (1..=crate::mes::QUANTITY).contains(quantity))),
+            "manufacturing.arrival_lot_sizes requires automatic CNC and 1 to 10 pieces per order"
+        );
         if setup.auto_start_arrivals {
             anyhow::ensure!(
                 definition.order_arrival_template.is_some()
@@ -1330,7 +1341,7 @@ impl Scenarios {
                 }
                 let due = plan.and_then(|plan| plan.due_at(&id, minute));
                 Some(
-                    json!({"work_order":id,"planned_quantity":crate::mes::QUANTITY,
+                    json!({"work_order":id,"planned_quantity":setup.order_quantity(&id),
                     "quantity_unit":"件","priority":priority,"due_minute":due}),
                 )
             }
@@ -2427,6 +2438,9 @@ impl Scenarios {
             let quantity = if let (Some(setup), Some(order)) = (shared_smt, order.as_deref()) {
                 crate::smt::planned_units(setup, order)
                     + crate::smt::rework_units(&tx, run, setup, order)?
+            } else if let (Some(setup), Some(order)) = (&definition.manufacturing, order.as_deref())
+            {
+                setup.order_quantity(order) as i64
             } else if definition.manufacturing.is_some() {
                 crate::mes::QUANTITY as i64
             } else {
@@ -2521,8 +2535,8 @@ impl Scenarios {
             let quantity = if let Some(setup) = shared_smt {
                 crate::smt::planned_units(setup, order)
                     + crate::smt::rework_units(&tx, run, setup, order)?
-            } else if definition.manufacturing.is_some() {
-                crate::mes::QUANTITY as i64
+            } else if let Some(setup) = &definition.manufacturing {
+                setup.order_quantity(order) as i64
             } else {
                 1
             };

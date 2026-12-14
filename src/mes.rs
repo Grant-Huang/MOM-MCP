@@ -643,6 +643,8 @@ pub struct Setup {
     #[serde(skip)]
     pub(crate) equipment_asset: Option<String>,
     pub initial_stock: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrival_lot_sizes: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_start_arrivals: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,6 +678,17 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Arrival references retain the committed event cursor across snapshot and replay.
+    pub(crate) fn order_quantity(&self, id: &str) -> usize {
+        if self.arrival_lot_sizes.is_empty() {
+            return QUANTITY;
+        }
+        arrival_sequence(id).map_or(QUANTITY, |cursor| {
+            self.arrival_lot_sizes
+                [(cursor.saturating_sub(1) % self.arrival_lot_sizes.len() as u64) as usize]
+        })
+    }
+
     pub(crate) fn equipment_asset(&self) -> &str {
         self.equipment_asset
             .as_deref()
@@ -867,7 +880,11 @@ fn available_stock(state: &State, setup: &Setup, order: &str) -> usize {
         .filter(|(id, current)| {
             id.as_str() != order && current.step == 0 && current.batch.as_deref() == Some(LOT)
         })
-        .map(|(id, _)| QUANTITY.saturating_sub(reported_quantity(&state.reports, id, 0)))
+        .map(|(id, _)| {
+            setup
+                .order_quantity(id)
+                .saturating_sub(reported_quantity(&state.reports, id, 0))
+        })
         .sum();
     state.stock.saturating_sub(reserved)
 }
@@ -1055,7 +1072,7 @@ pub(crate) fn project_operation_starts(
         }
     }
     for (_, arrival, id) in candidates {
-        if available_stock(&state, setup, &id) < QUANTITY {
+        if available_stock(&state, setup, &id) < setup.order_quantity(&id) {
             break;
         }
         if crate::quality::blocking(tx, run, &id)?.is_some() {
@@ -1118,7 +1135,7 @@ pub(crate) fn project_operation_starts(
                 let mut entry = json!({"kind":kind,"work_order":id,"cursor":next});
                 if action == Action::IssueMaterial {
                     entry["batch"] = json!(LOT);
-                    entry["quantity"] = json!(QUANTITY);
+                    entry["quantity"] = json!(setup.order_quantity(&id));
                 }
                 state.ledger.push(entry);
             }
@@ -1234,7 +1251,7 @@ pub(crate) fn project_operation_completions(
         let quantity = if operation == TimedOperation::Inspection {
             reported_quantity(&state.reports, &id, 1)
         } else {
-            QUANTITY - reported_quantity(&state.reports, &id, step)
+            setup.order_quantity(&id) - reported_quantity(&state.reports, &id, step)
         };
         let mut completion = crate::simulation::OperationCompletion {
             work_order: id.clone(),
@@ -1315,7 +1332,7 @@ fn finish_automatic_inspection(
         .expect("configured automatic inspection");
     let id = &completion.work_order;
     anyhow::ensure!(
-        completion.quantity == QUANTITY,
+        completion.quantity == setup.order_quantity(id),
         "inspected output is incomplete"
     );
     state.automatic_inspections += 1;
@@ -1365,11 +1382,12 @@ fn finish_automatic_inspection(
             inspection,
             &state.orders[id].units,
             cursor,
+            setup.order_quantity(id),
         )?;
         state
             .ledger
             .push(json!({"kind":"finished_output_receipt","work_order":id,
-            "receipt_id":receipt,"lot_id":lot,"quantity":QUANTITY,"cursor":cursor}));
+            "receipt_id":receipt,"lot_id":lot,"quantity":completion.quantity,"cursor":cursor}));
         completion.lot_id = Some(lot);
     }
     Ok(cursor)
@@ -1642,6 +1660,7 @@ pub fn operations(
                     release_blocker(
                         &order.phase,
                         available_stock(&state, setup, id),
+                        setup.order_quantity(id),
                         quality_hold,
                     )
                     .unwrap_or("ORDER_NOT_RELEASED")
@@ -1664,7 +1683,7 @@ pub fn operations(
                 } else if !setup.issued_report_inputs
                     && index == 0
                     && available_stock(&state, setup, id)
-                        < QUANTITY - reported_quantity(&state.reports, id, 0)
+                        < setup.order_quantity(id) - reported_quantity(&state.reports, id, 0)
                 {
                     Some("MATERIAL_SHORTAGE")
                 } else {
@@ -1999,7 +2018,12 @@ pub fn invoke(
         let Some(order) = state.orders.get(id) else {
             return Ok((error("WORK_ORDER_NOT_FOUND"), false));
         };
-        let blocking = release_blocker(&order.phase, available_stock(&state, setup, id), held);
+        let blocking = release_blocker(
+            &order.phase,
+            available_stock(&state, setup, id),
+            setup.order_quantity(id),
+            held,
+        );
         return Ok((
             json!({"ok":true,"work_order":id,"ready":blocking.is_none(),
             "blocking":blocking,"route_version":state.route_version,"cursor":cursor}),
@@ -2017,7 +2041,7 @@ pub fn invoke(
             Some("WORK_ORDER_HELD")
         } else if held || order.inspection.as_deref() == Some("fail") {
             Some("QUALITY_HOLD")
-        } else if order.phase == Phase::Planned && stock < QUANTITY {
+        } else if order.phase == Phase::Planned && stock < setup.order_quantity(id) {
             Some("MATERIAL_SHORTAGE")
         } else if equipment_down
             && (order.phase == Phase::Dispatched
@@ -2033,7 +2057,9 @@ pub fn invoke(
             vec!["resume_work_order"]
         } else {
             match order.phase {
-                Phase::Planned if !held && stock >= QUANTITY => vec!["release_order"],
+                Phase::Planned if !held && stock >= setup.order_quantity(id) => {
+                    vec!["release_order"]
+                }
                 Phase::Ready => {
                     let mut actions = vec!["dispatch_operation"];
                     if order.step > 0 {
@@ -2044,7 +2070,10 @@ pub fn invoke(
                 Phase::Dispatched if order.step == 2 && !held => vec!["inspect_units"],
                 Phase::Dispatched if !held => {
                     let mut actions = Vec::new();
-                    if !setup.issued_report_inputs && order.step == 0 && stock >= QUANTITY {
+                    if !setup.issued_report_inputs
+                        && order.step == 0
+                        && stock >= setup.order_quantity(id)
+                    {
                         actions.push("issue_material");
                     }
                     let can_start = if setup.issued_report_inputs {
@@ -2086,7 +2115,9 @@ pub fn invoke(
                 }
                 Phase::Paused => vec!["resume_operation"],
                 Phase::Running
-                    if !held && reported_quantity(&state.reports, id, order.step) == QUANTITY =>
+                    if !held
+                        && reported_quantity(&state.reports, id, order.step)
+                            == setup.order_quantity(id) =>
                 {
                     vec!["complete_operation"]
                 }
@@ -2232,7 +2263,14 @@ pub fn invoke(
         if order.inspection.as_deref() != Some("pass") {
             return Ok((error("OUTPUT_NOT_RELEASED"), false));
         }
-        crate::finished_output::receive(tx, run, &state.reports, args, cursor + 1)?
+        crate::finished_output::receive(
+            tx,
+            run,
+            &state.reports,
+            args,
+            cursor + 1,
+            setup.order_quantity(order_id),
+        )?
     } else if action == Action::MoveWip {
         let order_id = args["work_order"].as_str().unwrap();
         let Some(order) = state.orders.get(order_id) else {
@@ -2494,10 +2532,15 @@ pub(crate) fn machining_inspection_kind(
     Ok(Some(if first { "first_article" } else { "in_process" }))
 }
 
-fn release_blocker(phase: &Phase, stock: usize, held: bool) -> Option<&'static str> {
+fn release_blocker(
+    phase: &Phase,
+    stock: usize,
+    required: usize,
+    held: bool,
+) -> Option<&'static str> {
     if *phase != Phase::Planned {
         Some("INVALID_STATE")
-    } else if stock < QUANTITY {
+    } else if stock < required {
         Some("MATERIAL_SHORTAGE")
     } else if held {
         Some("MATERIAL_HELD")
@@ -2599,7 +2642,7 @@ fn apply(
             }
             if !setup.issued_report_inputs
                 && order.step == 0
-                && stock < QUANTITY - reported_quantity(&state.reports, id, 0)
+                && stock < setup.order_quantity(id) - reported_quantity(&state.reports, id, 0)
             {
                 return error("MATERIAL_SHORTAGE");
             }
@@ -2642,9 +2685,10 @@ fn apply(
             return error("INVALID_STATE");
         }
         Action::ReleaseOrder | Action::ReleaseWorkOrder => {
-            if let Some(code) = release_blocker(&order.phase, stock, held) {
+            if let Some(code) = release_blocker(&order.phase, stock, setup.order_quantity(id), held)
+            {
                 return if code == "MATERIAL_SHORTAGE" {
-                    shortage(stock)
+                    shortage_for(setup.order_quantity(id), stock)
                 } else {
                     error(code)
                 };
@@ -2694,7 +2738,8 @@ fn apply(
                     }
                     if !setup.issued_report_inputs
                         && order.step == 0
-                        && stock < QUANTITY - reported_quantity(&state.reports, id, 0)
+                        && stock
+                            < setup.order_quantity(id) - reported_quantity(&state.reports, id, 0)
                     {
                         return error("MATERIAL_SHORTAGE");
                     }
@@ -2761,8 +2806,8 @@ fn apply(
             if held {
                 return error("MATERIAL_HELD");
             }
-            if stock < QUANTITY {
-                return shortage(stock);
+            if stock < setup.order_quantity(id) {
+                return shortage_for(setup.order_quantity(id), stock);
             }
             order.batch = Some(LOT.into());
         }
@@ -2816,7 +2861,7 @@ fn apply(
             }
             if !setup.issued_report_inputs
                 && order.step == 0
-                && stock < QUANTITY - reported_quantity(&state.reports, id, 0)
+                && stock < setup.order_quantity(id) - reported_quantity(&state.reports, id, 0)
             {
                 return error("MATERIAL_SHORTAGE");
             }
@@ -2852,7 +2897,7 @@ fn apply(
                 return error("MATERIAL_HELD");
             }
             let completed = reported_quantity(&state.reports, id, order.step);
-            let remaining = QUANTITY - completed;
+            let remaining = setup.order_quantity(id) - completed;
             let quantity = args
                 .get("quantity")
                 .and_then(Value::as_u64)
@@ -2930,7 +2975,8 @@ fn apply(
             if held {
                 return error("MATERIAL_HELD");
             }
-            let remaining = QUANTITY - reported_quantity(&state.reports, id, order.step);
+            let remaining =
+                setup.order_quantity(id) - reported_quantity(&state.reports, id, order.step);
             if remaining > 0 {
                 return json!({"ok":false,"code":"OPERATION_QUANTITY_INCOMPLETE","remaining":remaining});
             }
@@ -3042,10 +3088,6 @@ fn reported_quantity(reports: &[Report], order: &str, step: usize) -> usize {
         })
         .map(|report| report.quantity)
         .sum()
-}
-
-fn shortage(on_hand: usize) -> Value {
-    shortage_for(QUANTITY, on_hand)
 }
 
 fn shortage_for(required: usize, on_hand: usize) -> Value {

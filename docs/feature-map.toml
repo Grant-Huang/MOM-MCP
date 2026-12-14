@@ -2043,3 +2043,5 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_29_cnc_normal_fault_and_repair_delays_are_replayable" }
+
+# 同种子不同到单批量的只读计划、报工及对账补充验收由 scripts/check-des-arrival-lots.py 执行。

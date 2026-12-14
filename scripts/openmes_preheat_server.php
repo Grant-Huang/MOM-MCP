@@ -4,7 +4,7 @@
 declare(strict_types=1);
 
 use App\Models\{Batch, BatchStep, BatchStepLotConsumption, DowntimeReason, Line, Material, MaterialLot,
-    ProductionDowntime, ProductType, Tenant, User, WorkOrder, Workstation};
+    ProductionDowntime, ProductType, Tenant, User, Warehouse, WorkOrder, Workstation};
 use App\Services\Production\DowntimeService;
 use App\Services\WorkOrder\BatchService;
 use App\Support\TenantContext;
@@ -69,8 +69,12 @@ function prepareOpenMes(string $job): array
         'code' => 'WA-BLANK-'.$code, 'name' => 'CNC 泵壳毛坯',
         'description' => '用于 CNC 泵壳机加工的铝合金毛坯', 'unit_of_measure' => 'pcs',
     ]);
+    $warehouse = Warehouse::factory()->create($tenant + [
+        'code' => 'WA-RAW-'.$code, 'name' => 'W-A 机加工原料仓',
+    ]);
     $lot = MaterialLot::factory()->create($tenant + [
         'material_id' => $material->id, 'lot_number' => 'WA-BLANK-'.$code,
+        'warehouse_id' => $warehouse->id,
         'quantity_received' => 10, 'quantity_available' => 10,
     ]);
     $reason = DowntimeReason::factory()->unplanned()->create($tenant + [
