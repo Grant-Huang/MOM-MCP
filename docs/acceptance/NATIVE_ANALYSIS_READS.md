@@ -80,3 +80,17 @@ target/debug/examples/analysis_snapshot material-snapshot.json
 - 采购入库、生产领用、移入和移出各自汇总，其他记账动作按正负净额列示。拒收的追踪库存按 Carbon 的余额规则记零。
 - 超过 200 行、响应截断、单位不符或明细合计与余额不一致时拒绝生成快照。快照只显示汇总结果。未开启时继续提供原余额模式。
 - 未核实可发库存与入库层时，覆盖天数和库龄保持未知。协议夹具通过完整区间、跨库位、单位、截断和对账不一致用例。完整 Carbon 部署的复测受当前磁盘空间限制。
+
+## OpenMES 授权工单归集
+
+受信启动方使用 `operation: "work_order_roster"`，配置 `lineId`、`line` 和最多 20 个明确批准的 `orderIds`。原生工单端点按员工凭证与产线过滤，快照只保留白名单交集。启动方在读取每张工单的停工记录前再次核对工单号和产线。员工继续用现有工单号精确查询和迟交分析工具。
+
+本阶段只接原生单页。列表行超出范围、出现重复、分页截断或单工单身份已变时，拒绝生成快照。同产线但未获批准的工单不查询明细和停工记录。上游确认空列表时生成空快照。
+
+协议样本覆盖同产线两张获准工单和一张未获准工单。隔离 SQLite 库中，用 OpenMES 原生控制器和操作员身份读取 `WA-PUMP-MR-7` 及其停工记录，查询未授权产线返回空集。将读回快照交给真实 MCP 进程后，现有工具可发现，可按工单号查询并下钻，其他产线的工单不可见。此验证在进程内注入操作员会话，部署入口的令牌传输留待联调。
+
+```sh
+node --test docs/references/mcp/analysis-native.test.mjs docs/references/mcp/analysis-live-snapshot.test.mjs
+node docs/references/mcp/analysis-live-snapshot.mjs roster-binding.json > roster-snapshot.json
+target/debug/examples/analysis_snapshot --work-order-assistant --no-world-card-v1-2 roster-snapshot.json
+```

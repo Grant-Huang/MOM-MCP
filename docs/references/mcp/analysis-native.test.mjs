@@ -193,6 +193,61 @@ test("OpenMES batch descendants are exposed only after each work order verifies 
   await assert.rejects(read(binding, url => source(url, 7, [{...edge, material_lot_id:6}])), /genealogy edge/);
 });
 
+const rosterBinding = { source: "openmes", operation: "work_order_roster",
+  lineId: 7, line: "LINE-A", orderIds: [2, 4] };
+const rosterOrders = [2, 3, 4].map(id => ({ id, line_id: 7, order_no: `WO-${id}`, status: "ACCEPTED",
+  due_date: "2026-05-15T12:00:00Z", description: "private note" }));
+const rosterPage = (data, meta = {}) => ({ data, meta: {
+  current_page: 1, per_page: 20, last_page: 1, total: data.length, ...meta,
+} });
+
+test("OpenMES roster uses scoped list and publishes only separately approved, rechecked orders", async () => {
+  const paths = [];
+  const request = (url, options) => {
+    paths.push(url.pathname);
+    assert.equal(options.method, "GET");
+    if (url.pathname === "/api/v1/work-orders") {
+      assert.deepEqual(Object.fromEntries(url.searchParams), { line_id: "7", page: "1", per_page: "20",
+        fields: "summary", "include[]": "line" });
+      return response(rosterPage(rosterOrders));
+    }
+    if (url.pathname.endsWith("/stops")) return response({ data: [] });
+    return response({ data: rosterOrders.find(row => url.pathname.endsWith(`/${row.id}`)) });
+  };
+  const result = await read(rosterBinding, request);
+  assert.deepEqual(paths, ["/api/v1/work-orders", "/api/v1/work-orders/2", "/api/v1/work-orders/2/stops",
+    "/api/v1/work-orders/4", "/api/v1/work-orders/4/stops"]);
+  const refs = Object.keys(result.production_due);
+  assert.deepEqual(refs, Object.keys(result.work_order_delays));
+  assert.ok(refs.every(ref => /^WO-[a-f0-9]{48}$/.test(ref)));
+  assert.deepEqual(Object.values(result.production_due).map(order => order.work_order), ["WO-2", "WO-4"]);
+  assert.ok(!JSON.stringify(result).includes("private note"));
+  assert.deepEqual(Object.keys((await read(rosterBinding, request)).production_due), refs);
+});
+
+test("OpenMES roster rejects pagination, duplicate rows and mismatched lists before reading any details", async () => {
+  const empty = await read(rosterBinding, () => response(rosterPage([])));
+  assert.deepEqual(empty.work_order_delays, {});
+  for (const invalid of [
+    rosterPage(rosterOrders, { total: 21, last_page: 2 }),
+    rosterPage(rosterOrders, { current_page: 2 }),
+    rosterPage([rosterOrders[0], rosterOrders[0]]),
+    rosterPage([{ ...rosterOrders[0], line_id: 8 }, rosterOrders[2]]),
+  ]) {
+    await assert.rejects(read(rosterBinding, url => {
+      assert.equal(url.pathname, "/api/v1/work-orders");
+      return response(invalid);
+    }), /roster/);
+  }
+  await assert.rejects(read({ ...rosterBinding, orderIds: [2, 2] }, () => assert.fail("Invalid roster fetched")),
+    /roster scope/);
+  await assert.rejects(read(rosterBinding, url => {
+    assert.ok(!url.pathname.endsWith("/stops"));
+    if (url.pathname === "/api/v1/work-orders") return response(rosterPage([rosterOrders[0]]));
+    return response({ data: { ...rosterOrders[0], order_no: "WO-MOVED" } });
+  }), /displayed order number/);
+});
+
 test("Odoo batch observations verify the bound lot and retain unknown issue and genealogy status", async () => {
   const binding = {source:"odoo", operation:"batch_impact", database:"test",
     quantId:2, companyId:3, productId:4, locationId:5, uomId:6, lotId:7, item:"PUMP", location:"FG"};
