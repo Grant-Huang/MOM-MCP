@@ -23,7 +23,7 @@ python3 scripts/start_mom_mcp.py \
 - 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 24 小时预热。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
 - Carbon 库存窗口可按受信配置汇总采购入库、生产领用和移库，并与期初、期末账面余额对账。 [库存流水验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
-- 受信启动方可归集三家来源的白名单工单，供现有工单号查询与迟交分析。OpenMES 支持有限分页；Odoo 和 Carbon 提供交期，停工证据保持未知。 [差距交付清单](docs/MOCK_MES_SOURCE_GAP.md#逐项交付清单)
+- 受信启动方可归集三家来源的白名单工单，供现有工单号查询与迟交分析。OpenMES 支持有限分页；Odoo 和 Carbon 提供交期，停工证据保持未知。 [差距交付清单](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md#逐项交付清单)
 - 受信启动方可读取三家来源的授权工序清单，并用工序引用读回同一工单的明细。OpenMES 已通过隔离库读回。 [三源工序验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源工序列表与详情)
 - 受信启动方可列出三家来源的获准产品和物料，按业务编号精确查询原生单位与启用状态。 [主数据验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源产品与物料主数据)
 - 受信启动方可核对三家来源的整单计划用料。Odoo 可读指定取料库位账面与预留，OpenMES 可分别读租户库存与指定仓库的冻结、放行批号余额。 [整单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源整单用料及库存证据)
