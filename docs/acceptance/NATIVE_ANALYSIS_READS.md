@@ -120,3 +120,17 @@ OpenMES 原生控制器使用隔离库的内存副本和操作员会话验证 21
 单次最多 100 道工序。原始状态沿用来源表达，Carbon 的小数顺序保留。同序号可用于显示排序。来源未分配工位时返回空值。跨工单、跨批次、跨路线、跨工位范围或结果缺行时拒绝。
 
 OpenMES 隔离库通过原生控制器及操作员会话读到 `WA-PUMP-6CF17EC6F02D` 的第 1 道工序“泵壳加工与检验”，状态 `DONE`，工位“数控加工中心 VMC-01”。同一引用详情读回一致；换批次或无效引用拒绝。Odoo 和 Carbon 已通过协议样本的完整性和越界测试。部署入口的令牌传输与 Odoo、Carbon 实例读回待复测。
+
+## 三源产品与物料主数据
+
+使用受信凭据运行 `node docs/references/mcp/analysis-live-snapshot.mjs --items BINDING.json`。基本绑定为 `source, origin, site, reference` 和最多 32 条获准 `items`。每条写明内部 `id` 与来源业务 `number`，OpenMES 须加 `kind`，取 `product_type` 或 `material`。增加 `itemNumber` 可按编号精确取单条。外部返回编号、名称、原生单位、来源类别和启用状态。来源允许未填单位时返回空值。
+
+| 来源 | 原生读取与校验 |
+| --- | --- |
+| Odoo | 按 `database, companyId` 读取批准的 `product.product` 变体，核对 `default_code`，单位取 `uom_id` 显示名。共享公司记录暂不纳入此绑定。 |
+| OpenMES | 按 `tenantId`、来源分类及批准 ID 读产品类型或物料，核对 `code`，单位取 `unit_of_measure`。 |
+| Carbon | 按 `companyId` 和批准 ID 读取 `item`，核对精确行数与 `readableId`，单位取 `unitOfMeasureCode`。 |
+
+单条查询只读该编号的获准记录，未批准编号在访问来源之前拒绝。清单缺行、编号变化、跨公司或跨租户时拒绝发布结果。未返回库存、单价、供应商和操作人员等扩展数据。
+
+OpenMES 隔离库通过原生控制器及操作员会话读回 `MR-PUMP-7`（泵壳成品）、`MR-BLANK-7`（毛坯）、`MR-SEAL-7`（密封圈），原生单位均为 `pcs`。密封圈详情与清单一致，跨租户和未批准编号拒绝。Odoo、Carbon 通过协议样本，真实实例读回和部署入口令牌传输待复测。员工侧工具和字段待会签。

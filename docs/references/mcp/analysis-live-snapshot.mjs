@@ -435,6 +435,83 @@ export async function readOperationEvidence(b, credentials, request = fetch) {
 
 const operationLimit = 100;
 
+// Catalog approval is by both source ID and business number. An ID reused with a different code needs a new binding.
+export async function readItemEvidence(b, credentials, request = fetch) {
+  const { headers, read, projectKey } = sourceReader(b, credentials, request);
+  const readers = { odoo: readOdooItems, openmes: readOpenMesItems, carbon: readCarbonItems };
+  guard(Object.hasOwn(readers, b.source) && Array.isArray(b.items) && b.items.length >= 1 && b.items.length <= 32
+    && b.items.every(entry => entry && publicSourceText(entry.number)
+      && (b.source === "carbon" ? key(entry.id) : id(entry.id))
+      && (b.source !== "openmes" || ["product_type", "material"].includes(entry.kind)))
+    && (b.itemNumber === undefined || publicSourceText(b.itemNumber)), "Invalid item catalog binding");
+  const approved = new Map(b.items.map(entry => [entry.number, entry]));
+  const identities = new Set(b.items.map(entry => JSON.stringify([b.source === "openmes" ? entry.kind : null, entry.id])));
+  guard(approved.size === b.items.length && identities.size === b.items.length, "Duplicate item catalog binding");
+  const selected = b.itemNumber === undefined ? b.items : [approved.get(b.itemNumber)];
+  guard(selected.every(Boolean), "Item is not visible in this catalog");
+  const rows = await readers[b.source](b, selected, headers, read, projectKey);
+  const context = { source: b.source, site: b.site };
+  for (const row of rows) {
+    guard(publicSourceText(row.name) && publicSourceText(row.source_type)
+      && (row.unit === null || publicSourceText(row.unit)) && typeof row.active === "boolean",
+    "Invalid item master data fields");
+  }
+  return b.itemNumber === undefined
+    ? { ...context, items: rows.sort((a, z) => a.number.localeCompare(z.number)) }
+    : { ...context, item: rows[0] };
+}
+
+async function readOdooItems(b, selected, headers, read) {
+  guard(id(b.companyId) && key(b.database), "Invalid Odoo catalog company");
+  headers["X-Odoo-Database"] = b.database;
+  const rows = await read("/json/2/product.product/search_read", {}, {
+    domain: [["company_id", "=", b.companyId], ["id", "in", selected.map(entry => entry.id)]],
+    fields: ["id", "company_id", "default_code", "name", "uom_id", "type", "active"],
+    context: { allowed_company_ids: [b.companyId], active_test: false }, limit: selected.length + 1,
+  });
+  const expected = new Map(selected.map(entry => [entry.id, entry.number]));
+  guard(Array.isArray(rows) && rows.length === expected.size, "Incomplete Odoo item catalog");
+  return rows.map(row => {
+    const number = expected.get(row?.id);
+    guard(number !== undefined && expected.delete(row.id) && row.default_code === number
+      && row.company_id?.[0] === b.companyId && id(row.uom_id?.[0]) && publicSourceText(row.uom_id[1]),
+    "Odoo item is outside the approved catalog");
+    return { number, name: row.name, unit: row.uom_id[1], source_type: row.type, active: row.active };
+  });
+}
+
+async function readOpenMesItems(b, selected, _headers, read) {
+  guard(id(b.tenantId), "Invalid OpenMES catalog tenant");
+  const rows = [];
+  for (const entry of selected) {
+    const collection = entry.kind === "product_type" ? "product-types" : "materials";
+    const row = (await read(`/api/v1/${collection}/${entry.id}`))?.data;
+    guard(row?.id === entry.id && row.tenant_id === b.tenantId && row.code === entry.number,
+      "OpenMES item is outside the approved catalog");
+    rows.push({ number: entry.number, name: row.name, unit: row.unit_of_measure,
+      source_type: entry.kind, active: row.is_active });
+  }
+  return rows;
+}
+
+async function readCarbonItems(b, selected, headers, read, projectKey) {
+  guard(key(b.companyId) && typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon catalog company");
+  headers.apikey = projectKey;
+  const rows = await read("/rest/v1/item", {
+    select: "id,companyId,readableId,name,unitOfMeasureCode,type,active",
+    companyId: `eq.${b.companyId}`, id: `in.(${selected.map(entry => `"${entry.id}"`).join(",")})`,
+    limit: String(selected.length + 1),
+  }, undefined, true);
+  const expected = new Map(selected.map(entry => [entry.id, entry.number]));
+  guard(rows.length === expected.size, "Incomplete Carbon item catalog");
+  return rows.map(row => {
+    const number = expected.get(row?.id);
+    guard(number !== undefined && expected.delete(row.id) && row.readableId === number
+      && row.companyId === b.companyId, "Carbon item is outside the approved catalog");
+    return { number, name: row.name, unit: row.unitOfMeasureCode, source_type: row.type, active: row.active };
+  });
+}
+
 async function readOdooOperations(b, headers, read) {
   guard([b.companyId, b.locationId, b.orderId].every(id) && key(b.database), "Invalid Odoo operation scope");
   headers["X-Odoo-Database"] = b.database;
@@ -908,12 +985,15 @@ async function readCarbonMovements(b, read, scope, opening, closing, openingOnHa
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const operations = process.argv[2] === "--operations";
-    guard(process.argv.length === (operations ? 4 : 3), "Usage: node analysis-live-snapshot.mjs [--operations] BINDING.json");
+    const items = process.argv[2] === "--items";
+    guard(process.argv.length === (operations || items ? 4 : 3),
+      "Usage: node analysis-live-snapshot.mjs [--operations|--items] BINDING.json");
     const binding = JSON.parse(await readFile(process.argv.at(-1), "utf8"));
     const credentials = {
       token: process.env.MOM_ANALYSIS_SOURCE_TOKEN, projectKey: process.env.MOM_ANALYSIS_CARBON_PROJECT_KEY,
     };
-    const snapshot = operations ? await readOperationEvidence(binding, credentials) : Array.isArray(binding)
+    const snapshot = operations ? await readOperationEvidence(binding, credentials)
+      : items ? await readItemEvidence(binding, credentials) : Array.isArray(binding)
       ? await readAnalysisBundle(binding, credentials)
       : await readAnalysisSnapshot(binding, credentials);
     console.log(JSON.stringify(snapshot));

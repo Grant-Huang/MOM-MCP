@@ -1,12 +1,75 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAnalysisBundle, readAnalysisSnapshot, readOperationEvidence } from "./analysis-live-snapshot.mjs";
+import { readAnalysisBundle, readAnalysisSnapshot, readItemEvidence, readOperationEvidence } from "./analysis-live-snapshot.mjs";
 
 const common = { origin: "http://127.0.0.1:18767", site: "WA", reference: "REF" };
 const credentials = { token: "fixture", projectKey: "fixture-project" };
 const response = body => new Response(JSON.stringify(body), { status: 200 });
 const read = (binding, handle) => readAnalysisSnapshot({ ...common, ...binding }, credentials, handle);
 const operations = (binding, handle) => readOperationEvidence({ ...common, ...binding }, credentials, handle);
+const catalog = (binding, handle) => readItemEvidence({ ...common, ...binding }, credentials, handle);
+
+test("Odoo item catalog binds company, variant ID and business code", async () => {
+  const b = { source: "odoo", database: "lab", companyId: 2, items: [{ id: 3, number: "PUMP-3" }] };
+  const row = { id: 3, company_id: [2, "Company"], default_code: "PUMP-3", name: "Pump",
+    uom_id: [4, "Units"], type: "consu", active: false, standard_price: 88 };
+  const reader = (result = row) => (url, options) => {
+    assert.equal(url.pathname, "/json/2/product.product/search_read");
+    assert.equal(options.headers["X-Odoo-Database"], "lab");
+    const input = JSON.parse(options.body);
+    assert.deepEqual(input.domain, [["company_id", "=", 2], ["id", "in", [3]]]);
+    assert.deepEqual(input.context, { allowed_company_ids: [2], active_test: false });
+    return response([result]);
+  };
+  const listed = await catalog(b, reader());
+  assert.deepEqual(listed.items, [{ number: "PUMP-3", name: "Pump", unit: "Units", source_type: "consu", active: false }]);
+  assert.deepEqual((await catalog({ ...b, itemNumber: "PUMP-3" }, reader())).item, listed.items[0]);
+  await assert.rejects(catalog({ ...b, itemNumber: "PUMP-4" }, () => assert.fail("Unapproved lookup fetched")), /not visible/);
+  await assert.rejects(catalog(b, reader({ ...row, default_code: "REUSED-ID" })), /outside/);
+  await assert.rejects(catalog(b, reader({ ...row, company_id: false })), /outside/);
+});
+
+test("OpenMES separates native product and material records even when internal IDs coincide", async () => {
+  const b = { source: "openmes", tenantId: 7, items: [{ id: 8, number: "PUMP", kind: "product_type" },
+    { id: 8, number: "BLANK", kind: "material" }] };
+  const called = [];
+  const reader = (tenantId = 7) => url => {
+    called.push(url.pathname);
+    const product = url.pathname === "/api/v1/product-types/8";
+    if (!product) assert.equal(url.pathname, "/api/v1/materials/8");
+    return response({ data: { id: 8, code: product ? "PUMP" : "BLANK", name: product ? "Pump" : "Blank",
+      is_active: true, tenant_id: tenantId, unit_of_measure: product ? "pcs" : "kg", supplier_name: "private" } });
+  };
+  const { items } = await catalog(b, reader());
+  assert.deepEqual(items.map(row => [row.number, row.unit, row.source_type]), [
+    ["BLANK", "kg", "material"], ["PUMP", "pcs", "product_type"],
+  ]);
+  assert.ok(!JSON.stringify(items).includes("private"));
+  called.length = 0;
+  assert.equal((await catalog({ ...b, itemNumber: "BLANK" }, reader())).item.number, "BLANK");
+  assert.deepEqual(called, ["/api/v1/materials/8"]);
+  await assert.rejects(catalog(b, reader(13)), /outside/);
+  await assert.rejects(catalog({ ...b, items: [...b.items, { ...b.items[0], number: "ANOTHER" }] },
+    () => assert.fail("Duplicate binding fetched")), /Duplicate/);
+});
+
+test("Carbon item catalog verifies exact coverage and preserves a missing native unit", async () => {
+  const b = { source: "carbon", companyId: "C", items: [{ id: "item.1", number: "PUMP-1" }] };
+  const row = { id: "item.1", companyId: "C", readableId: "PUMP-1", name: "Pump",
+    unitOfMeasureCode: null, type: "Part", active: true };
+  const reader = (item = row, range = "0-0/1") => (url, options) => {
+    assert.equal(url.pathname, "/rest/v1/item");
+    assert.equal(url.searchParams.get("companyId"), "eq.C");
+    assert.equal(url.searchParams.get("id"), 'in.("item.1")');
+    assert.equal(options.headers.apikey, credentials.projectKey);
+    assert.equal(options.headers.Prefer, "count=exact");
+    return new Response(JSON.stringify([item]), { headers: { "Content-Range": range } });
+  };
+  assert.equal((await catalog(b, reader())).items[0].unit, null);
+  await assert.rejects(catalog(b, reader({ ...row, companyId: "FOREIGN" })), /outside/);
+  await assert.rejects(catalog(b, reader(row, "0-0/2")), /Incomplete/);
+  await assert.rejects(catalog(b, () => new Response("[]", { headers: { "Content-Range": "*/0" } })), /Incomplete/);
+});
 
 test("Odoo operations verify the parent and exact roster before projection and detail lookup", async () => {
   const b = { source: "odoo", database: "lab", companyId: 2, locationId: 3, orderId: 4, workOrder: "WA/MO/4" };
