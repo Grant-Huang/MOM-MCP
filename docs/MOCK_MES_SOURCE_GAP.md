@@ -14,7 +14,7 @@
 
 “可接”表示源端有明确的模型、接口或已演示业务动作，且 MOM-MCP 尚缺同用途入口。计数是首批 22 个有直接证据的公共业务意图，按来源分别计数。“已有部分”有只读摘要或直接关系，排除在缺口计数之外。“待核”和“协议通过、待原生”也排除在计数之外。隔离预热驱动执行过的写操作仍需要独立的调用权限和审批会签，尚未作为员工的 MCP 写工具发布。133 个能力中包含专用工艺和本地运行控制衍生语义，三源总缺口不能通过相减得出。
 
-首批已识别的未接能力至少为 **Odoo 9 项、OpenMES 9 项、Carbon 10 项**。Odoo 和 Carbon 的工单归集、工序、主数据和本轮库存审计已通过协议测试，待原生环境复测；Carbon 用料也待原生复测。OpenMES 已有授权工单及工序、产品物料主数据、批号和 ERP 仓库单据读回。证据强度按原生环境、独立后端或协议样本分别记录。
+首批已识别的未接能力至少为 **Odoo 8 项、OpenMES 8 项、Carbon 7 项**。Odoo 和 Carbon 的工单归集、工序、主数据、库存审计及直接领用追溯已通过协议测试，待原生环境复测；Carbon 用料和关联不合格单也待原生复测。OpenMES 已有授权工单及工序、主数据、批号、ERP 仓库单据、生产检验和有记录的序列跨层追溯读回。证据强度按原生环境、独立后端或协议样本分别记录。
 
 | Mock 业务工具 | 对齐时要核对的业务语义 | Odoo | OpenMES | Carbon |
 | --- | --- | --- | --- | --- |
@@ -28,8 +28,8 @@
 | `get_lot` | 同一范围的批号详情；Carbon 未给当前批号余额 | 已有部分 | 已有部分 | 协议通过、待原生 |
 | `list_stock_locations` | Odoo 指定仓库及库位，Carbon 仓库下库位，OpenMES ERP 仓库目录与仓内库位待对齐 | 协议通过、待原生 | 已有部分 | 协议通过、待原生 |
 | `list_inventory_movements` | Odoo 已完结移动行、OpenMES 已过账 ERP 单据、Carbon 对账后展示仓库台账行 | 协议通过、待原生 | 已有部分 | 协议通过、待原生 |
-| `list_inspections` | 检验单、批次或原生质量记录列表 | 待核 | 可接 | 可接 |
-| `get_inspection` | 检验单或检验任务详情；OpenMES 已接单批检查摘要 | 待核 | 已有部分 | 可接 |
+| `list_inspections` | OpenMES 生产批检验列表；Carbon 已接同时关联 Job 和批号的不合格记录 | 待核 | 已有部分 | 协议通过、待原生 |
+| `get_inspection` | OpenMES 生产检验详情、Carbon 关联不合格单详情；完整质检任务、复验和量测仍待接 | 待核 | 已有部分 | 协议通过、待原生 |
 | `create_work_order` | 制造单创建、ERP 导入、Job 创建 | 可接 | 可接 | 可接 |
 | `release_work_order` | 确认、接受与放行的源端规则分别验证 | 可接 | 可接 | 可接 |
 | `cancel_work_order` | 目标状态及其预留回收 | 可接 | 可接 | 待核 |
@@ -38,7 +38,7 @@
 | `complete_work_order` | 生产单完工及该来源过账规则 | 可接 | 可接 | 待核 |
 | `issue_material_to_operation` | 绑定工单及工序的领料、消耗或拣料 | 可接 | 可接 | 可接 |
 | `request_maintenance` | 故障票、维修任务或派工请求 | 待核 | 可接 | 可接 |
-| `trace_lot_forward` | 上游批号去向；OpenMES 已接直接领用，跨层召回仍待验 | 可接 | 已有部分 | 可接 |
+| `trace_lot_forward` | Odoo 与 Carbon 已过账直接领用；OpenMES 已接有序列绑定证据的跨层召回 | 协议通过、待原生 | 已有部分 | 协议通过、待原生 |
 | `create_stock_transfer` | 仓库和库位之间的移转 | 可接 | 待核 | 可接 |
 
 来源依据为 [Odoo 原生模型及三源可用字段](EXTERNAL_ANALYSIS_COVERAGE.md)、[OpenMES 固定版本路由](references/mcp/openmes-routes.csv)、[Carbon 原生操作目录](references/mcp/carbon-operations.csv)、[三源增量读验收](acceptance/NATIVE_ANALYSIS_READS.md) 和 [来源侧生产、领料验证](acceptance/ADAPTER_LIFECYCLE.md)。
@@ -55,7 +55,7 @@
 | 04 | `list_items`、`get_item` | 受信侧已接三源。OpenMES 隔离库通过成品及两种原料读回、按编号查详情和跨租户拒绝。Odoo、Carbon 通过协议样本，待原生复测；员工工具待会签。 |
 | 05 | `get_material_requirements` 补整单及可发量 | 整单计划与分范围库存证据已接线。OpenMES 隔离库通过两种物料、预留、冻结和放行验证。Odoo、Carbon 通过接口样本，待原生复测；本单实发、剩余需求和可发量仍需同范围证据。 |
 | 06 | `list_stock_locations`、`list_lots`、`get_lot`、`list_inventory_movements` | 受信侧已接三源。OpenMES 原生仓库、冻结批号和过账单据读回通过；Odoo、Carbon 通过跨仓、缺行及流水协议样本。Carbon 原生对账、OpenMES 仓内库位和员工工具待验或会签。 |
-| 07 | `list_inspections`、`get_inspection`、`trace_lot_forward` | 检验单回到原工单和批次；能区分直接领用与跨层召回，覆盖越界、空链和断链。 |
+| 07 | `list_inspections`、`get_inspection`、`trace_lot_forward` | OpenMES 原生验证生产检验、直接领用与跨工单序列追溯，测试覆盖越界、空链、环和断链。Odoo、Carbon 直接领用及 Carbon 关联不合格单通过接口样本，原生复测待完成。 |
 | 08 | 设备维护与 DES（离散事件模拟）补样本 | 核对计划停机、故障和修复的时间区间。按下表逐项补多产品与库位、质量复检、人员和环境样本，固定种子复跑并对账。 |
 | 09 | 写操作逐项会签 | 依次核查创建、放行、取消工单，开工、报工、完工，工序领料、维修请求和移库。每项以权限、重试不重复过账、写后读回与对账为通过条件。 |
 

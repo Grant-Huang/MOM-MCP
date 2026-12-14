@@ -162,3 +162,17 @@ OpenMES 隔离库通过原生控制器及操作员会话读回 `MR-PUMP-7`（泵
 Odoo 单类最多 100 行，OpenMES 原生批号和 ERP 单据各限一页，Carbon 台账窗口最多 200 行。需要更长窗口时由启动方缩小单次读取范围。原生分页截断时拒绝生成结果。
 
 OpenMES 用隔离库内存副本、操作员会话与临时只读 ERP 凭证，原生读回 W-A 机加工原料仓、冻结批号余额 5 件及一张领料出库 10 件的已过账单据。跨仓编号拒绝。Odoo 样本验证 12 件进、5 件出与同库位零净额；Carbon 样本校验地点余额、隐藏其他仓库流水并拒绝差额。Odoo、Carbon 原生实例读回和部署入口复测待完成。员工侧库存工具待会签。
+
+## 质量检验与批次追溯
+
+受信启动方运行 `node docs/references/mcp/analysis-live-snapshot.mjs --quality-trace BINDING.json`。`mode` 取 `inspections` 或 `trace`。质检清单可用原绑定和单条 `inspectionReference` 读详情。员工 MCP 契约沿用现状。
+
+| 来源 | 检验与处置范围 | 批号追溯范围 |
+| --- | --- | --- |
+| OpenMES | 用操作员查 `tenantId, lineId, orderId, workOrder, batchId, lotNumber`。先验证原工单和批次，再读生产检查结果。生产数量保留为检查对应批量。 | `tenantId, lineId, warehouseId, materialId, lotId, lotNumber` 限定起点。直接领用单独列出。有明确活动批号绑定时，可追溯到包含该组件的上层序列号。 |
+| Odoo Community | 尚无已证实可接的通用质检接口。 | `database, companyId, locationId, productId, lotId, lotNumber, from, until`。从已完结原料移动核对领用量，并回查同取料库位的制造单。 |
+| Carbon | `companyId, locationId, orderId, workOrder, itemId, lotId, lotNumber`。不合格记录须同时关联 Job 的工序与批号，核对地点和物料。 | `companyId, locationId, itemId, lotId, lotNumber, from, until`。从有批号的正式 Job 领用过账核对直接消耗及原作业。 |
+
+OpenMES 序列路径最多 32 个单元、8 层。拒绝跨产线或租户、截断、断链、循环和无原生批号关联的模糊序列。只有批级证据时，上层序列保持未知；完整可见响应明确没有记录时标为“无已记录使用”。Odoo、Carbon 仅确认绑定时窗内的直接领用，上层去向保持未知。Carbon 原生台账类型列为 `entryType`，复用的库存汇总以查询别名兼容既有结果。
+
+OpenMES 隔离库内存副本使用原生控制器和操作员会话，读回 `LOT-SEMI-7` 的一条不合格生产检验；从原料批号读回直接领用工单，并验证半成品 `SERIAL-SEMI-101` 到另一工单成品 `SERIAL-FINAL-102` 的一层包含关系。错批号或仓库拒绝。协议样本覆盖序列环、断链、跨线、空链和截断，也覆盖 Odoo、Carbon 的跨地点拒绝及 Carbon 不合格单双重关联。Odoo、Carbon 尚待原生部署读回。
