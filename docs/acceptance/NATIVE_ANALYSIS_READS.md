@@ -32,6 +32,8 @@
 | `stock_position` | Odoo `quantId, companyId, productId, locationId, uomId, item, location`。 |
 | `batch_impact` | OpenMES `lotId, materialId, warehouseId, item, unit`。 |
 
+OpenMES 可在 `batch_impact` 通过 `genealogyLineId` 另绑定受授权的领用产线。读取原料批的直接领用工单时，对每张工单再次校验原生编号和产线。已确认没有领用时返回空数组，无产线绑定则保留空值。范围不符、关系缺项或来源返回超过 32 条时拒绝生成快照。首次验收用预热生成的泵壳毛坯批和同产线完工单，从 OpenMES 原生 HTTP 读回，经现有 `read_batch_impact` 返回关联工单。
+
 ```sh
 node --test docs/references/mcp/analysis-{live-snapshot,native}.test.mjs
 cargo test --locked --example analysis_snapshot

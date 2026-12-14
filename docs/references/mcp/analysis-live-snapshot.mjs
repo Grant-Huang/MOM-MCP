@@ -303,7 +303,7 @@ async function readOdooMaintenance(b, read) {
     archived: row.archive };
 }
 
-async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
+async function readOpenMesOrder(b, read, verifyDisplayedNumber) {
   guard([b.orderId, b.lineId].every(id) && (verifyDisplayedNumber ? displayOrderNumber(b.workOrder) : key(b.workOrder)),
     "Invalid OpenMES production binding");
   const row = (await read(`/api/v1/work-orders/${b.orderId}`))?.data;
@@ -311,6 +311,11 @@ async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
     && ["PENDING", "ACCEPTED", "IN_PROGRESS", "BLOCKED", "PAUSED", "CHANGE_HOLD",
       "DONE", "REJECTED", "CANCELLED"].includes(row.status), "OpenMES production response does not match binding");
   guard(!verifyDisplayedNumber || row.order_no === b.workOrder, "OpenMES displayed order number does not match binding");
+  return row;
+}
+
+async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
+  const row = await readOpenMesOrder(b, read, verifyDisplayedNumber);
   return nativeDue(b.workOrder, "work_order_due_timestamp", row.status, "DONE", ["CANCELLED", "REJECTED"],
     nullableTime(row.due_date), row.status === "DONE" ? nullableTime(row.completed_at) : null);
 }
@@ -390,9 +395,35 @@ async function readOpenMesBatch(b, read) {
     && ["received", "quarantine", "released", "consumed", "expired", "rejected"].includes(row.status),
     "OpenMES batch response does not match binding");
   const balance = positiveQuantity(row.quantity_available);
+  const affected = b.genealogyLineId === undefined ? null : await readOpenMesLotOrders(b, row.status, read);
   // Source release makes the lot eligible; there is no independently verified order allocation balance.
   return { material: b.item, status: row.status, unit: b.unit, booked_quantity: balance,
-    issuable_quantity: row.status === "released" ? null : 0, affected_work_orders: null };
+    issuable_quantity: row.status === "released" ? null : 0, affected_work_orders: affected };
+}
+
+async function readOpenMesLotOrders(b, lotStatus, read) {
+  guard(id(b.genealogyLineId), "Invalid OpenMES genealogy line binding");
+  const result = (await read(`/api/v1/material-lots/${b.lotId}/genealogy/forward`))?.data;
+  guard(result?.lot?.id === b.lotId && result.lot.material_id === b.materialId && result.lot.status === lotStatus
+    && Array.isArray(result.consumptions) && result.consumptions.length <= 32,
+  "Incomplete or mismatched OpenMES batch genealogy");
+  const claims = new Map();
+  for (const edge of result.consumptions) {
+    const batch = edge?.batch_step?.batch;
+    const order = batch?.work_order;
+    guard(edge?.material_lot_id === b.lotId && id(order?.id) && order.id === batch.work_order_id
+      && displayOrderNumber(order.order_no)
+      && (!claims.has(order.id) || claims.get(order.id) === order.order_no),
+    "Invalid OpenMES batch genealogy edge");
+    claims.set(order.id, order.order_no);
+  }
+  const orders = [];
+  for (const [orderId, workOrder] of claims) {
+    // The lot endpoint does not bind the linked work order to this employee's line.
+    await readOpenMesOrder({ orderId, lineId: b.genealogyLineId, workOrder }, read, true);
+    orders.push(workOrder);
+  }
+  return orders.sort();
 }
 
 async function readCarbonRow(read, path, scope, fields) {

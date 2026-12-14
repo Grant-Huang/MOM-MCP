@@ -171,3 +171,24 @@ test("delay evidence binds the displayed order and parent ID before reading stop
   const empty = await read(binding, responses(order, []));
   assert.deepEqual(empty.work_order_delays.REF.stops, []);
 });
+
+test("OpenMES batch descendants are exposed only after each work order verifies against the authorized line", async () => {
+  const binding = {source:"openmes", operation:"batch_impact", lotId:5, materialId:2, warehouseId:3,
+    item:"PUMP", unit:"pcs", genealogyLineId:7};
+  const lot = {id:5, material_id:2, warehouse_id:3, unit_of_measure:"pcs", status:"consumed", quantity_available:0};
+  const order = {id:8, order_no:"WA-PUMP", line_id:7, status:"DONE", due_date:null,
+    completed_at:"2026-05-15T08:00:00Z"};
+  function source(url, lineId, edges) {
+    if (url.pathname === "/api/v1/material-lots/5") return response({data:lot});
+    if (url.pathname.endsWith("/genealogy/forward")) return response({data:{lot, consumptions:edges}});
+    assert.equal(url.pathname,"/api/v1/work-orders/8");
+    return response({data:{...order,line_id:lineId}});
+  }
+  const edge = {material_lot_id:5, batch_step:{batch:{work_order_id:8, work_order:order}}};
+  const observed = await read(binding, url => source(url, 7, [edge, edge]));
+  assert.deepEqual(observed.lots.REF.affected_work_orders, ["WA-PUMP"]);
+  const empty = await read(binding, url => source(url, 7, []));
+  assert.deepEqual(empty.lots.REF.affected_work_orders, []);
+  await assert.rejects(read(binding, url => source(url, 9, [edge])), /does not match binding/);
+  await assert.rejects(read(binding, url => source(url, 7, [{...edge, material_lot_id:6}])), /genealogy edge/);
+});
