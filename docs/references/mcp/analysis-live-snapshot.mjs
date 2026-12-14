@@ -75,9 +75,8 @@ export async function readAnalysisSnapshot(binding, credentials, request = fetch
       `Source returned HTTP ${response.status}`);
     const data = await response.json();
     if (exactCount) {
-      guard(Array.isArray(data) && data.length > 0
-        && response.headers.get("content-range") === `0-${data.length - 1}/${data.length}`,
-      "Incomplete source ledger range");
+      const range = Array.isArray(data) && (data.length ? `0-${data.length - 1}/${data.length}` : "*/0");
+      guard(range && response.headers.get("content-range") === range, "Incomplete source record range");
     }
     return data;
   }
@@ -169,9 +168,13 @@ function carbonDeadline(day, utcOffset) {
 }
 
 async function readNative(b, headers, read, snapshot, ref, projectKey) {
+  if (b.operation === "work_order_roster") {
+    Object.assign(snapshot, await readWorkOrderRoster(b, headers, read, ref, projectKey));
+    return;
+  }
   const supported = {
     odoo: ["production_due", "stock_position", "equipment_efficiency", "maintenance_observation", "batch_impact", "material_requirements"],
-    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay", "work_order_roster", "material_requirements"],
+    openmes: ["production_due", "equipment_maintenance", "quality_observation", "batch_impact", "work_order_delay", "material_requirements"],
     carbon: ["production_due", "quality_observation", "maintenance_observation", "material_requirements"],
   };
   guard(Object.hasOwn(supported, b.source) && supported[b.source].includes(b.operation), "Unsupported source operation");
@@ -205,8 +208,6 @@ async function readNative(b, headers, read, snapshot, ref, projectKey) {
       snapshot.quality_observations = { [ref]: await readOpenMesQuality(b, read) };
     } else if (b.operation === "batch_impact") {
       snapshot.lots = { [ref]: await readOpenMesBatch(b, read) };
-    } else if (b.operation === "work_order_roster") {
-      Object.assign(snapshot, await readOpenMesRoster(b, read, ref));
     } else if (b.operation === "work_order_delay") {
       const { due, detail } = await readOpenMesDelay(b, read);
       snapshot.production_due = { [ref]: due };
@@ -305,10 +306,15 @@ async function readOdooDue(b, read) {
     fields: ["id", "company_id", "state", "date_deadline", "date_finished"],
     context: { allowed_company_ids: [b.companyId] }, limit: 2,
   }));
-  guard(row.id === b.orderId && row.company_id?.[0] === b.companyId
-    && ["draft", "confirmed", "progress", "to_close", "done", "cancel"].includes(row.state),
+  guard(row.id === b.orderId && row.company_id?.[0] === b.companyId,
   "Odoo production response does not match binding");
-  return nativeDue(b.workOrder, "manufacturing_deadline", row.state, "done", ["cancel"],
+  return odooDue(b.workOrder, row);
+}
+
+function odooDue(order, row) {
+  guard(["draft", "confirmed", "progress", "to_close", "done", "cancel"].includes(row.state),
+    "Invalid Odoo manufacturing order status");
+  return nativeDue(order, "manufacturing_deadline", row.state, "done", ["cancel"],
     odooTime(row.date_deadline), row.state === "done" ? odooTime(row.date_finished) : null);
 }
 
@@ -406,35 +412,94 @@ async function readOpenMesDue(b, read, verifyDisplayedNumber = false) {
     nullableTime(row.due_date), row.status === "DONE" ? nullableTime(row.completed_at) : null);
 }
 
-async function readOpenMesRoster(b, read, reference) {
-  guard(id(b.lineId) && key(b.line) && Array.isArray(b.orderIds)
-    && b.orderIds.length >= 1 && b.orderIds.length <= 20
-    && b.orderIds.every(id) && new Set(b.orderIds).size === b.orderIds.length,
-  "Invalid OpenMES roster scope");
-  const page = await read("/api/v1/work-orders", {
-    line_id: String(b.lineId), page: "1", per_page: "20", fields: "summary", "include[]": "line",
-  });
-  guard(Array.isArray(page?.data) && page.data.length <= 20 && page.meta?.current_page === 1
-    && page.meta?.per_page === 20 && page.meta?.last_page === 1 && page.meta?.total === page.data.length,
-  "Incomplete OpenMES work-order roster");
-  const orderIds = new Set();
-  for (const row of page.data) {
-    guard(id(row?.id) && !orderIds.has(row.id) && row.line_id === b.lineId && displayOrderNumber(row.order_no),
-      "OpenMES roster order does not match authorized line");
-    orderIds.add(row.id);
-  }
+async function readWorkOrderRoster(b, headers, read, reference, projectKey) {
+  guard(["odoo", "openmes", "carbon"].includes(b.source) && displayOrderNumber(b.line)
+    && Array.isArray(b.orderIds) && b.orderIds.length >= 1 && b.orderIds.length <= 20
+    && b.orderIds.every(b.source === "carbon" ? key : id) && new Set(b.orderIds).size === b.orderIds.length,
+  "Invalid work-order roster scope");
+  const approved = new Set(b.orderIds);
+  const rows = b.source === "openmes" ? await readOpenMesRoster(b, read)
+    : await readScopedRoster(b, headers, read, projectKey);
   const production_due = {};
   const work_order_delays = {};
-  const approved = new Set(b.orderIds);
-  for (const row of page.data.filter(row => approved.has(row.id))) {
-    // Reuse the single-order approval boundary, including a fresh identity check before reading stops.
-    const { due, detail } = await readOpenMesDelay({ ...b, orderId: row.id, workOrder: row.order_no }, read);
-    const scopedKey = JSON.stringify([b.origin, b.site, b.lineId, reference, row.id]);
+  for (const row of rows.filter(row => approved.has(row.id))) {
+    const { due, detail } = b.source === "openmes"
+      // Recheck identity after paging and before reading stop history.
+      ? await readOpenMesDelay({ ...b, orderId: row.id, workOrder: row.order_no }, read)
+      : { due: b.source === "odoo" ? odooDue(row.name, row) : carbonDue(row.jobId, row, b.fixedBusinessOffset),
+        detail: { line: b.line, stops: null } };
+    const scope = b.source === "openmes" ? b.lineId : [b.source, b.database, b.companyId, b.locationId];
+    const scopedKey = JSON.stringify([b.origin, b.site, scope, reference, row.id]);
     const orderRef = `WO-${createHash("sha256").update(scopedKey).digest("hex").slice(0, 48)}`;
     production_due[orderRef] = due;
     work_order_delays[orderRef] = detail;
   }
   return { production_due, work_order_delays };
+}
+
+async function readOpenMesRoster(b, read) {
+  guard(id(b.lineId), "Invalid OpenMES roster line");
+  const pageSize = 20;
+  const rows = [];
+  const seen = new Set();
+  let total;
+  let pages = 1;
+  for (let page = 1; page <= pages; page++) {
+    const response = await read("/api/v1/work-orders", {
+      line_id: String(b.lineId), page: String(page), per_page: String(pageSize), fields: "summary", "include[]": "line",
+    });
+    const meta = response?.meta;
+    if (page === 1) {
+      total = meta?.total;
+      guard(Number.isSafeInteger(total) && total >= 0 && total <= 200, "Incomplete OpenMES work-order roster");
+      pages = Math.max(1, Math.ceil(total / pageSize));
+    }
+    guard(Array.isArray(response?.data) && meta?.current_page === page && meta?.per_page === pageSize
+      && meta?.total === total && meta?.last_page === pages
+      && response.data.length === Math.min(pageSize, total - (page - 1) * pageSize),
+    "Incomplete OpenMES work-order roster");
+    for (const row of response.data) {
+      guard(id(row?.id) && !seen.has(row.id) && row.line_id === b.lineId && displayOrderNumber(row.order_no),
+        "OpenMES roster order does not match authorized line");
+      seen.add(row.id);
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+async function readScopedRoster(b, headers, read, projectKey) {
+  const odoo = b.source === "odoo";
+  let rows;
+  if (odoo) {
+    guard([b.companyId, b.locationId].every(id) && key(b.database), "Invalid Odoo roster scope");
+    headers["X-Odoo-Database"] = b.database;
+    rows = await read("/json/2/mrp.production/search_read", {}, {
+      domain: [["company_id", "=", b.companyId], ["location_src_id", "=", b.locationId], ["id", "in", b.orderIds]],
+      fields: ["id", "company_id", "location_src_id", "name", "state", "date_deadline", "date_finished"],
+      context: { allowed_company_ids: [b.companyId] }, limit: 21,
+    });
+  } else {
+    guard([b.companyId, b.locationId].every(key) && validCarbonOffset(b.fixedBusinessOffset)
+      && typeof projectKey === "string" && /^[!-~]+$/.test(projectKey), "Invalid Carbon roster scope");
+    headers.apikey = projectKey;
+    rows = await read("/rest/v1/job", {
+      select: "id,companyId,locationId,jobId,status,dueDate,deadlineType,completedDate",
+      companyId: `eq.${b.companyId}`, locationId: `eq.${b.locationId}`,
+      id: `in.(${b.orderIds.map(orderId => `"${orderId}"`).join(",")})`, limit: "21",
+    }, undefined, true);
+  }
+  const approved = new Set(b.orderIds);
+  const seen = new Set();
+  guard(Array.isArray(rows) && rows.length <= approved.size, "Incomplete source work-order roster");
+  for (const row of rows) {
+    guard(approved.has(row?.id) && !seen.has(row.id) && (odoo
+      ? row.company_id?.[0] === b.companyId && row.location_src_id?.[0] === b.locationId && displayOrderNumber(row.name)
+      : row.companyId === b.companyId && row.locationId === b.locationId && displayOrderNumber(row.jobId)),
+    "Work-order roster does not match authorized scope");
+    seen.add(row.id);
+  }
+  return rows;
 }
 
 async function readOpenMesDelay(b, read) {
@@ -554,16 +619,23 @@ async function readCarbonRow(read, path, scope, fields) {
 
 async function readCarbonDue(b, read) {
   guard([b.orderId, b.companyId, b.locationId, b.workOrder].every(key)
-    && typeof b.fixedBusinessOffset === "string"
-    && /^[+-](?:0\d|1[0-4]):[0-5]\d$/.test(b.fixedBusinessOffset), "Invalid Carbon production binding");
+    && validCarbonOffset(b.fixedBusinessOffset), "Invalid Carbon production binding");
   const row = await readCarbonRow(read, "/rest/v1/job",
     { id: b.orderId, companyId: b.companyId, locationId: b.locationId },
     ["status", "dueDate", "deadlineType", "completedDate"]);
+  return carbonDue(b.workOrder, row, b.fixedBusinessOffset);
+}
+
+function validCarbonOffset(value) {
+  return typeof value === "string" && /^[+-](?:0\d|1[0-4]):[0-5]\d$/.test(value);
+}
+
+function carbonDue(order, row, fixedBusinessOffset) {
   guard(["Draft", "Ready", "In Progress", "Paused", "Completed", "Cancelled"].includes(row.status)
     && ["No Deadline", "ASAP", "Soft Deadline", "Hard Deadline"].includes(row.deadlineType),
   "Invalid Carbon job status or deadline type");
-  return nativeDue(b.workOrder, "job_due_calendar_day", row.status, "Completed", ["Cancelled"],
-    row.deadlineType === "Hard Deadline" ? carbonDeadline(row.dueDate, b.fixedBusinessOffset) : null,
+  return nativeDue(order, "job_due_calendar_day", row.status, "Completed", ["Cancelled"],
+    row.deadlineType === "Hard Deadline" ? carbonDeadline(row.dueDate, fixedBusinessOffset) : null,
     row.status === "Completed" ? nullableTime(row.completedDate) : null);
 }
 
