@@ -85,7 +85,7 @@ target/debug/examples/analysis_snapshot material-snapshot.json
 
 受信启动方使用 `operation: "work_order_roster"`，配置 `lineId`、`line` 和最多 20 个明确批准的 `orderIds`。原生工单端点按员工凭证与产线过滤，快照只保留白名单交集。启动方在读取每张工单的停工记录前再次核对工单号和产线。员工继续用现有工单号精确查询和迟交分析工具。
 
-本阶段只接原生单页。列表行超出范围、出现重复、分页截断或单工单身份已变时，拒绝生成快照。同产线但未获批准的工单不查询明细和停工记录。上游确认空列表时生成空快照。
+第 01 项验收使用原生单页。列表行超出范围、出现重复、分页截断或单工单身份已变时，拒绝生成快照。同产线但未获批准的工单不查询明细和停工记录。上游确认空列表时生成空快照。当前多页边界见下一节。
 
 协议样本覆盖同产线两张获准工单和一张未获准工单。隔离 SQLite 库中，用 OpenMES 原生控制器和操作员身份读取 `WA-PUMP-MR-7` 及其停工记录，查询未授权产线返回空集。将读回快照交给真实 MCP 进程后，现有工具可发现，可按工单号查询并下钻，其他产线的工单不可见。此验证在进程内注入操作员会话，部署入口的令牌传输留待联调。
 
@@ -94,3 +94,15 @@ node --test docs/references/mcp/analysis-native.test.mjs docs/references/mcp/ana
 node docs/references/mcp/analysis-live-snapshot.mjs roster-binding.json > roster-snapshot.json
 target/debug/examples/analysis_snapshot --work-order-assistant --no-world-card-v1-2 roster-snapshot.json
 ```
+
+## 三源授权工单归集与分页
+
+沿用 `work_order_roster`、产线或地点显示名 `line` 和最多 20 个获准工单 ID。OpenMES 以每页 20 条读取一条产线，最多 200 条。各页须与第一页面的总数一致且无重复，所有页面齐全后才核验获准单的身份与停工记录。该读法可识别计数变化和跨页重复，来源没有提供跨页事务快照。
+
+| 来源 | 原生范围 | 交期和停工 |
+| --- | --- | --- |
+| OpenMES | `lineId` 加获准工单 ID | 现有时间戳与停工证据 |
+| Odoo | `database, companyId, locationId` 加获准制造单 ID，库位映射至 `location_src_id` | 现有制造单交期；停工历史未知 |
+| Carbon | `companyId, locationId, fixedBusinessOffset` 加获准 Job ID | 仅以原系统硬交期和受信业务时区计算截止；停工历史未知 |
+
+OpenMES 原生控制器使用隔离库的内存副本和操作员会话验证 21 条记录跨两页，第一和最后一条获准工单均进入快照，其他产线返回空集；协议样本验证跨页重复拒绝。Odoo 通过错库位和未批准制造单拒绝用例。Carbon 通过空集合、跨公司和精确行数截断用例。Odoo、Carbon 样本快照通过真实 MCP 进程的工具发现、查号、交期下钻和未知停工状态验证。三源新增路径的部署读回仍待联调。员工仍使用既有的工单号查询与迟交证据工具，面向员工的列表字段、分页和权限待会签。

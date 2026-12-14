@@ -201,6 +201,6 @@ test("Carbon movement window refuses truncation, out-of-scope rows, duplicates a
     { close: 31 },
   ]) {
     await assert.rejects(readAnalysisSnapshot(carbonMovements, credentials, carbonMovementRequest(mismatch)),
-      /ledger|precision|inventory unit/);
+      /ledger|precision|inventory unit|source record range/);
   }
 });

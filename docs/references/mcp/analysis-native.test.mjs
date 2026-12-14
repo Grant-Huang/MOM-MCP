@@ -248,6 +248,74 @@ test("OpenMES roster rejects pagination, duplicate rows and mismatched lists bef
   }), /displayed order number/);
 });
 
+test("OpenMES roster reads both complete pages before selecting approved rows", async () => {
+  const orders = Array.from({ length: 21 }, (_, i) => ({ ...rosterOrders[0], id: i + 1, order_no: `WO-${i + 1}` }));
+  const calls = [];
+  const source = (url, duplicate = false) => {
+    if (url.pathname === "/api/v1/work-orders") {
+      const page = Number(url.searchParams.get("page"));
+      calls.push(page);
+      const data = page === 1 ? orders.slice(0, 20) : [orders[duplicate ? 0 : 20]];
+      return response(rosterPage(data, { current_page: page, last_page: 2, total: 21 }));
+    }
+    calls.push(url.pathname);
+    if (url.pathname.endsWith("/stops")) return response({ data: [] });
+    return response({ data: orders.find(row => url.pathname.endsWith(`/${row.id}`)) });
+  };
+  const binding = { ...rosterBinding, orderIds: [1, 21] };
+  const snapshot = await read(binding, url => source(url));
+  assert.deepEqual(Object.values(snapshot.production_due).map(row => row.work_order), ["WO-1", "WO-21"]);
+  assert.deepEqual(calls, [1, 2, "/api/v1/work-orders/1", "/api/v1/work-orders/1/stops",
+    "/api/v1/work-orders/21", "/api/v1/work-orders/21/stops"]);
+  calls.length = 0;
+  await assert.rejects(read(binding, url => source(url, true)), /authorized line/);
+  assert.deepEqual(calls, [1, 2]);
+});
+
+test("Odoo roster reads scoped manufacturing orders with unknown stop history", async () => {
+  const binding = { source: "odoo", operation: "work_order_roster", database: "lab", line: "WA",
+    companyId: 2, locationId: 4, orderIds: [8, 9] };
+  const row = { id: 8, company_id: [2, "Company"], location_src_id: [4, "Stock"], name: "WA/MO/0008",
+    state: "done", date_deadline: "2026-05-15 12:00:00", date_finished: "2026-05-15 13:00:00" };
+  const result = await read(binding, (url, options) => {
+    assert.equal(url.pathname, "/json/2/mrp.production/search_read");
+    assert.equal(options.headers["X-Odoo-Database"], "lab");
+    assert.deepEqual(JSON.parse(options.body).domain, [
+      ["company_id", "=", 2], ["location_src_id", "=", 4], ["id", "in", [8, 9]],
+    ]);
+    return response([row]);
+  });
+  assert.equal(Object.values(result.production_due)[0].work_order, row.name);
+  assert.deepEqual(Object.values(result.work_order_delays), [{ line: "WA", stops: null }]);
+  await assert.rejects(read(binding, () => response([{ ...row, location_src_id: [5, "Other"] }])), /authorized scope/);
+  await assert.rejects(read(binding, () => response([{ ...row, id: 99 }])), /authorized scope/);
+});
+
+test("Carbon roster validates exact range, location and readable job number", async () => {
+  const binding = { source: "carbon", operation: "work_order_roster", line: "WA", companyId: "C",
+    locationId: "L", orderIds: ["job.1"], fixedBusinessOffset: "+08:00" };
+  const row = { id: "job.1", companyId: "C", locationId: "L", jobId: "JOB-001",
+    status: "Ready", dueDate: "2026-05-15", deadlineType: "Hard Deadline", completedDate: null };
+  const result = await read(binding, (url, options) => {
+    assert.equal(url.pathname, "/rest/v1/job");
+    assert.deepEqual([url.searchParams.get("companyId"), url.searchParams.get("locationId"), url.searchParams.get("id")],
+      ["eq.C", "eq.L", 'in.("job.1")']);
+    assert.equal(options.headers.apikey, credentials.projectKey);
+    assert.equal(options.headers.Prefer, "count=exact");
+    return new Response(JSON.stringify([row]), { headers: { "Content-Range": "0-0/1" } });
+  });
+  const [due] = Object.values(result.production_due);
+  assert.equal(due.work_order, "JOB-001");
+  assert.equal(due.deadline, "2026-05-16T00:00:00+08:00");
+  assert.deepEqual(Object.values(result.work_order_delays), [{ line: "WA", stops: null }]);
+  const empty = await read(binding, () => new Response("[]", { headers: { "Content-Range": "*/0" } }));
+  assert.deepEqual(empty.work_order_delays, {});
+  await assert.rejects(read(binding, () => new Response(JSON.stringify([row]),
+    { status: 206, headers: { "Content-Range": "0-0/2" } })), /Incomplete source record range/);
+  await assert.rejects(read(binding, () => new Response(JSON.stringify([{ ...row, companyId: "foreign" }]),
+    { headers: { "Content-Range": "0-0/1" } })), /authorized scope/);
+});
+
 test("Odoo batch observations verify the bound lot and retain unknown issue and genealogy status", async () => {
   const binding = {source:"odoo", operation:"batch_impact", database:"test",
     quantId:2, companyId:3, productId:4, locationId:5, uomId:6, lotId:7, item:"PUMP", location:"FG"};
