@@ -149,6 +149,8 @@ cargo build --locked
 
 W-A 设备清单通过独立的 `--world-equipment-list` 启用。使用 `wa-cnc@2` 读取明确配置的机型。 [设备清单验收](docs/acceptance/P25.md#w-a-设备清单269)
 
+设备维护验收支持固定种子连续复跑两个七天样本，核对计划停机、振动故障、维修恢复、加工计时及库存和产出。运行 `python -B scripts/check_weekly_maintenance.py target/weekly-des/maintenance`。 [设备维护复跑](docs/acceptance/WEEKLY_DES_ANALYSIS.md#计划停机故障和维修的固定种子复跑)
+
 下文的 `MOM_AGENTNEXUS` 命令用于旧宿主回归。依赖、替换条件和签收人见 [跨仓验收依赖清单](docs/acceptance/LEGACY_HOST_GATE.md)。
 
 ```sh
