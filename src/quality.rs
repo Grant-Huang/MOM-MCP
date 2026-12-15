@@ -416,6 +416,8 @@ pub(crate) fn invoke(
     arguments: &Map<String, Value>,
     cursor: i64,
     versioned_plans: bool,
+    wip_lots: bool,
+    publish_fact: Option<impl FnOnce(&Transaction<'_>, Value) -> anyhow::Result<()>>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     for field in [
         "inspection_id",
@@ -731,6 +733,51 @@ pub(crate) fn invoke(
                     "INSERT INTO quality_inspection_results (run,inspection,status) VALUES (?1,?2,?3)",
                     params![run, id, inspection.status],
                 )?;
+                    if let Some(publish) = publish_fact
+                        && let Some((report, kind)) = machining_target(&tx, run, id)?
+                        && let Some(mut payload) = crate::mes::machining_quality_context(
+                            &tx,
+                            run,
+                            &inspection.work_order,
+                            &report,
+                            wip_lots,
+                        )?
+                    {
+                        payload["inspection_id"] = json!(id);
+                        payload["inspection_type"] = json!(kind);
+                        // The committed creation receipt contains the explicitly approved parent.
+                        let parent: Option<String> = tx
+                            .query_row(
+                                "SELECT json_extract(request, '$.arguments.reinspection_of')
+                             FROM scenario_requests
+                             WHERE run=?1 AND CASE WHEN json_valid(request) THEN
+                                 json_extract(request, '$.action') = 'create_inspection'
+                                 AND json_extract(request, '$.arguments.inspection_id') = ?2
+                             ELSE false END",
+                                params![run, id],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                            .optional()?
+                            .flatten();
+                        payload["stage"] = json!(if parent.is_some() {
+                            "reinspection"
+                        } else {
+                            "first"
+                        });
+                        payload["reinspection_of"] = json!(parent);
+                        payload["result"] = json!(if inspection.status == "passed" {
+                            "pass"
+                        } else {
+                            "fail"
+                        });
+                        let failed: Vec<_> = recorded
+                            .iter()
+                            .filter(|item| !item.passed)
+                            .map(|item| &item.characteristic)
+                            .collect();
+                        payload["failed_characteristics"] = json!(failed);
+                        publish(&tx, payload)?;
+                    }
                     json!({"inspection":inspection})
                 }
                 _ => unreachable!("inspection write action"),
