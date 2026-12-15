@@ -92,6 +92,7 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 | 远程查询工单快照 | 配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。 | 部署方提供已授权的 JSON 快照，HTTP 工单连接默认提供 v1.2 卡片。 |
 | 在本机查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的 JSON 快照。用 `world.describe` 和 `world.query` 查工单及迟交证据。 |
 | 观察模拟运行、续读事件 | `command` 指向 `mom-mcp`，`args` 从 `stdio` 开始，按下方对应的运行类型填写。 | 包含该运行的 SQLite 数据库和实际运行 ID。用 `world.describe`、`world.observe`、`world.subscribe`。 |
+| 观察 Odoo 工单或读取 ERP 库存/用料 | `command` 指向 `mom-mcp`，`args` 从 `odoo-world-stdio` 开始，绑定 URL、数据库、`--company-id`；双身份时分别加 `--world-domain mes` / `erp`，并用 `--token-env` 指向各自只读令牌。 | 部署方提供的 Odoo JSON-2 只读账号。默认入口只观察工单；`erp` 入口另用 `world.query` 读库存行与计划用料。 [Odoo 入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口) |
 
 先在仓库根目录构建两个可执行文件：
 

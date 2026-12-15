@@ -15,6 +15,7 @@ id = "ADAPTER-ODOO-WORLD-01"
 spec = "WORLD_PROTOCOL.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
+# Covers default Odoo work-order observe, optional mes/erp domain cards, token-env, and ERP stock/material named reads.
 tests = ["tests/world_protocol.rs", "tests/external_http.rs", "tests/external_observe.rs"]
 
 [[workbench_case]]

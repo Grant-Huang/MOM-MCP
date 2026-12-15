@@ -944,6 +944,9 @@ async fn odoo_world_discovery_and_bound_work_order_reads() {
     let card = call(&client, "world.describe", json!({})).await;
     assert_eq!(card["capabilities"]["access_mode"], "read_only");
     assert_eq!(card["capabilities"]["object_types"], json!(["work_order"]));
+    assert!(card["capabilities"].get("card_version").is_none());
+    assert!(card["capabilities"].get("domain").is_none());
+    assert!(card["capabilities"].get("operations").is_none());
     let list = call(
         &client,
         "world.observe",
@@ -1008,5 +1011,318 @@ async fn odoo_world_discovery_and_bound_work_order_reads() {
     }
     let subscribe = call(&client, "world.subscribe", json!({"cursor":"x"})).await;
     assert_eq!(subscribe["code"], "UNSUPPORTED_CAPABILITY");
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn odoo_world_erp_domain_named_reads_and_visibility() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+
+    async fn production(headers: HeaderMap, Json(query): Json<Value>) -> (StatusCode, Json<Value>) {
+        assert_eq!(headers["x-odoo-database"], "isolated-erp");
+        assert_eq!(headers["authorization"], "Bearer erp-read-token");
+        assert_eq!(query["domain"][1], json!(["company_id", "=", 7]));
+        match query["domain"][0][2].as_str() {
+            Some("WH/MO/00001") => (
+                StatusCode::OK,
+                Json(json!([{
+                    "id": 41, "name": "WH/MO/00001",
+                    "company_id": [7, "Internal company"]
+                }])),
+            ),
+            Some("DENIED") => (StatusCode::FORBIDDEN, Json(json!({"message": "private"}))),
+            Some(_) => (StatusCode::OK, Json(json!([]))),
+            None => (StatusCode::OK, Json(json!([]))),
+        }
+    }
+
+    async fn quant(headers: HeaderMap, Json(query): Json<Value>) -> (StatusCode, Json<Value>) {
+        assert_eq!(headers["x-odoo-database"], "isolated-erp");
+        assert_eq!(headers["authorization"], "Bearer erp-read-token");
+        assert_eq!(query["context"]["allowed_company_ids"], json!([7]));
+        assert_eq!(query["domain"][1], json!(["company_id", "=", 7]));
+        match query["domain"][0][2].as_u64() {
+            Some(18) => (
+                StatusCode::OK,
+                Json(json!([{
+                    "id": 18,
+                    "company_id": [7, "Internal company"],
+                    "product_id": [24, "Bracket Blank"],
+                    "location_id": [9, "WH/Stock"],
+                    "product_uom_id": [1, "Units"],
+                    "quantity": 20,
+                    "reserved_quantity": 6,
+                    "private_field": "never public"
+                }])),
+            ),
+            Some(19) => (
+                StatusCode::OK,
+                Json(json!([{
+                    "id": 19,
+                    "company_id": [9, "Other company"],
+                    "product_id": [24, "Bracket Blank"],
+                    "location_id": [9, "WH/Stock"],
+                    "product_uom_id": [1, "Units"],
+                    "quantity": 4,
+                    "reserved_quantity": 0
+                }])),
+            ),
+            Some(20) => (StatusCode::FORBIDDEN, Json(json!({"message": "private"}))),
+            Some(21) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"message": "private"})),
+            ),
+            _ => (StatusCode::OK, Json(json!([]))),
+        }
+    }
+
+    async fn moves(headers: HeaderMap, Json(query): Json<Value>) -> (StatusCode, Json<Value>) {
+        assert_eq!(headers["x-odoo-database"], "isolated-erp");
+        assert_eq!(headers["authorization"], "Bearer erp-read-token");
+        assert_eq!(query["domain"][1], json!(["company_id", "=", 7]));
+        assert_eq!(
+            query["domain"][2],
+            json!(["raw_material_production_id", "=", 41])
+        );
+        match query["domain"][0][2].as_u64() {
+            Some(55) => (
+                StatusCode::OK,
+                Json(json!([{
+                    "id": 55,
+                    "company_id": [7, "Internal company"],
+                    "raw_material_production_id": [41, "WH/MO/00001"],
+                    "product_id": [30, "Steel Plate"],
+                    "location_id": [9, "WH/Stock"],
+                    "product_uom": [1, "Units"],
+                    "product_uom_qty": 10,
+                    "state": "confirmed",
+                    "private_field": "never public"
+                }])),
+            ),
+            Some(56) => (StatusCode::FORBIDDEN, Json(json!({"message": "private"}))),
+            _ => (StatusCode::OK, Json(json!([]))),
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/json/2/mrp.production/search_read", post(production))
+                .route("/json/2/stock.quant/search_read", post(quant))
+                .route("/json/2/stock.move/search_read", post(moves)),
+        )
+        .await
+        .unwrap();
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .args([
+            "odoo-world-stdio",
+            "--url",
+            &base_url,
+            "--database",
+            "isolated-erp",
+            "--company-id",
+            "7",
+            "--world-domain",
+            "erp",
+            "--token-env",
+            "MOM_ODOO_ERP_TOKEN",
+        ])
+        .env("MOM_ODOO_ERP_TOKEN", "erp-read-token")
+        .env_remove("MOM_ODOO_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+    );
+    let client = timeout(WAIT, ().serve(transport)).await.unwrap().unwrap();
+    let tools = client.peer().list_all_tools().await.unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["world.describe", "world.observe", "world.query"]
+    );
+
+    let card = call(&client, "world.describe", json!({})).await;
+    assert_eq!(card["ok"], true, "{card}");
+    assert_eq!(card["capabilities"]["card_version"], "1.2");
+    assert_eq!(card["capabilities"]["domain"]["id"], "erp");
+    assert_eq!(card["capabilities"]["domain"]["label"], "企业资源");
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    let ids: Vec<_> = operations
+        .iter()
+        .map(|operation| operation["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"read_stock_position"));
+    assert!(ids.contains(&"material_requirements"));
+    assert!(!ids.contains(&"fulfills_sales_order"));
+    assert!(operations.iter().all(|operation| {
+        operation["maturity"] == "prototype"
+            && operation["scope"]["limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|limit| limit["dimension"] == "company" && limit["value"] == "7")
+    }));
+
+    let stock = call(
+        &client,
+        "world.query",
+        json!({"operation":"read_stock_position","arguments":{"quant_id":18}}),
+    )
+    .await;
+    assert_eq!(stock["ok"], true, "{stock}");
+    assert_eq!(stock["operation"], "read_stock_position");
+    assert_eq!(
+        stock["data"],
+        json!({
+            "quant_id": 18,
+            "item": "Bracket Blank",
+            "location": "WH/Stock",
+            "unit": "Units",
+            "on_hand": 20,
+            "reserved": 6,
+            "unreserved_on_hand": "14"
+        })
+    );
+    assert!(!stock.to_string().contains("private"));
+
+    let material = call(
+        &client,
+        "world.query",
+        json!({
+            "operation":"material_requirements",
+            "arguments":{"work_order":"WH/MO/00001","move_id":55}
+        }),
+    )
+    .await;
+    assert_eq!(material["ok"], true, "{material}");
+    assert_eq!(
+        material["data"],
+        json!({
+            "work_order": "WH/MO/00001",
+            "move_id": 55,
+            "material": "Steel Plate",
+            "location": "WH/Stock",
+            "unit": "Units",
+            "required": 10,
+            "available": null
+        })
+    );
+    assert!(!material.to_string().contains("private"));
+
+    for (arguments, code) in [
+        (
+            json!({"operation":"read_stock_position","arguments":{"quant_id":19}}),
+            "INVALID_SOURCE_RESPONSE",
+        ),
+        (
+            json!({"operation":"read_stock_position","arguments":{"quant_id":20}}),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({"operation":"read_stock_position","arguments":{"quant_id":99}}),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({"operation":"read_stock_position","arguments":{"quant_id":21}}),
+            "WORLD_UNAVAILABLE",
+        ),
+        (
+            json!({
+                "operation":"material_requirements",
+                "arguments":{"work_order":"MISSING","move_id":55}
+            }),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({
+                "operation":"material_requirements",
+                "arguments":{"work_order":"DENIED","move_id":55}
+            }),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({
+                "operation":"material_requirements",
+                "arguments":{"work_order":"WH/MO/00001","move_id":56}
+            }),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({
+                "operation":"material_requirements",
+                "arguments":{"work_order":"WH/MO/00001","move_id":99}
+            }),
+            "NOT_VISIBLE",
+        ),
+        (
+            json!({"operation":"fulfills_sales_order","arguments":{"work_order":"WH/MO/00001"}}),
+            "INVALID_ARGUMENT",
+        ),
+    ] {
+        let result = call(&client, "world.query", arguments).await;
+        assert_eq!(result["code"], code, "{result}");
+        assert!(!result.to_string().contains("private"));
+    }
+
+    let mut mes = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
+        .args([
+            "odoo-world-stdio",
+            "--url",
+            &base_url,
+            "--database",
+            "isolated-erp",
+            "--company-id",
+            "7",
+            "--world-domain",
+            "mes",
+        ])
+        .env("MOM_ODOO_TOKEN", "erp-read-token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mes_transport = rmcp::transport::async_rw::AsyncRwTransport::new(
+        mes.stdout.take().unwrap(),
+        mes.stdin.take().unwrap(),
+    );
+    let mes_client = timeout(WAIT, ().serve(mes_transport))
+        .await
+        .unwrap()
+        .unwrap();
+    let mes_tools = mes_client.peer().list_all_tools().await.unwrap();
+    assert_eq!(
+        mes_tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["world.describe", "world.observe"]
+    );
+    let mes_card = call(&mes_client, "world.describe", json!({})).await;
+    assert_eq!(mes_card["capabilities"]["domain"]["id"], "mes");
+    assert!(
+        mes_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|operation| operation["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("mes.work_order.")))
+    );
     upstream.abort();
 }

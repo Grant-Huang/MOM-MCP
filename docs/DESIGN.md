@@ -95,7 +95,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 
 跨工具切换通过传入目标 `run_id` 完成。工具列表、描述和调用共用注册表，执行时再次验证 run 与场景能力。
 
-AgentPod 观察模拟运行时，用 `mom-mcp stdio --world-protocol --world-run` 绑定已创建的运行，并按该运行冻结的站点选择生产参数。查询授权工单快照时，用 `analysis_snapshot` 的 HTTP 接入或标准输入输出接入，两者读取部署方提供的 JSON 快照。标准输入输出的快照接入可加 `--world-card-v1-2` 启用命名查询。Odoo 实时工单观察使用由部署方绑定数据库和公司的只读 `odoo-world-stdio`。 [协议入口与站点绑定](WORLD_PROTOCOL.md#接入模式)
+AgentPod 观察模拟运行时，用 `mom-mcp stdio --world-protocol --world-run` 绑定已创建的运行，并按该运行冻结的站点选择生产参数。查询授权工单快照时，用 `analysis_snapshot` 的 HTTP 接入或标准输入输出接入，两者读取部署方提供的 JSON 快照。标准输入输出的快照接入可加 `--world-card-v1-2` 启用命名查询。Odoo 实时工单观察使用由部署方绑定数据库和公司的只读 `odoo-world-stdio`；可用 `--world-domain` 与 `--token-env` 区分 MES/ERP 身份，ERP 入口另发布库存与计划用料命名查询。 [协议入口与站点绑定](WORLD_PROTOCOL.md#接入模式)
 
 - 历史 AgentDeck 网关由其服务端启动。兼容读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
 - 服务端独占 `stdio --world-execute` 的进程和 stdio 通道，并持有相同 run 数据库。World Adapter 校验案例卡批准后，通过 `call_tool` 的顶层 `authorization_ref` 传入宿主签发的批准关联，业务参数内仍使用 `idempotency_key`。批准关联为 1–256 字节的非空文本，禁止首尾空白和控制字符。写入成功回执带原值。同一 run 和幂等键须沿用原批准关联，发生冲突时返回 `IDEMPOTENCY_CONFLICT`。回执查询与生产读取使用既有业务投影。
