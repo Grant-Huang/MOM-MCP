@@ -424,6 +424,8 @@ spec = "acceptance/P8B.md"
 features = ["F04", "F08", "F09", "F10"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p8b_04_create_and_update_draft" }
+# 外部 Odoo #330 补充验收运行 scripts/check_odoo_draft_order.py。
+# 隔离环境、源端权限和重试证据见 acceptance/ADAPTER_LIFECYCLE.md。
 
 [[case]]
 id = "P8B-05"
