@@ -44,6 +44,7 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 | F05、F08、F12 | 精益桌面 DES：工单阶段切换、换型起止与设备待料/堵塞态可重放；阶段事件默认仅控制侧可见 | [P25-47](acceptance/P25.md#精益工单阶段与换型堵塞事实) · [#348](https://github.com/Grant-Huang/MOM-MCP/issues/348) |
 | F02、F05、F08、F12 | 精益桌面 Mock：受信执行可读工单流动与精益总览；等待结构来自阶段证据，准交复用计划交付；同 run 拼装设备 OEE，缺仓库/质量域显式缺口；附 WIP 与瓶颈旁注 | [P25-48](acceptance/P25.md#精益流动准交与总览拼装) · [#349](https://github.com/Grant-Huang/MOM-MCP/issues/349) |
 | F02、F05、F08、F12 | 计划延误归因消费工单阶段：开放工单返回 `current_stage`，无阻塞码时用阶段证据粗归因 | [P25-49](acceptance/P25.md#精益流动准交与总览拼装) |
+| F01、F02 | 管理员可启用能力目录独立于 `describe`，列出启动开关、站点前提、互斥与固定原因码 `not_enabled`，且不改变默认描述面 | [P25-50](acceptance/P25.md#管理员可启用能力目录) · [#364](https://github.com/Grant-Huang/MOM-MCP/issues/364) |
 
 MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SETTINGS_DESIGN.md)
 

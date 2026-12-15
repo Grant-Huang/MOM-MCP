@@ -11,10 +11,15 @@ use sha2::{Digest, Sha256};
 use crate::{scenario::Scenarios, shift_capacity};
 
 pub(crate) const QUERY: &str = "world.query";
-const ORDER: &str = "mes.work_order.read_plan";
-const STANDARD: &str = "mes.production.read_cycle_standard";
-const CALENDAR: &str = "mes.equipment.read_calendar";
-const EQUIPMENT: &str = "mes.equipment.list";
+pub(crate) const ORDER: &str = "mes.work_order.read_plan";
+pub(crate) const ORDER_LABEL: &str = "读取工单计划与交期";
+pub(crate) const STANDARD: &str = "mes.production.read_cycle_standard";
+pub(crate) const STANDARD_LABEL: &str = "读取标准节拍";
+pub(crate) const CALENDAR: &str = "mes.equipment.read_calendar";
+pub(crate) const CALENDAR_LABEL: &str = "读取设备计划日历";
+pub(crate) const EQUIPMENT: &str = "mes.equipment.list";
+pub(crate) const EQUIPMENT_LABEL: &str = "列出设备";
+pub(crate) const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
@@ -411,7 +416,7 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
         let mut capacity = operation(
             site,
             shift_capacity::OPERATION,
-            "读取班次产能快照",
+            SHIFT_CAPACITY_LABEL,
             "shift_capacity",
             json!([
                 text_param("line"),
@@ -441,7 +446,7 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
             operation(
                 site,
                 ORDER,
-                "读取工单计划与交期",
+                ORDER_LABEL,
                 "work_order",
                 json!([
                     text_param("work_order"), {"name":"at_minute","type":"integer","required":false}
@@ -457,7 +462,7 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
             operation(
                 site,
                 STANDARD,
-                "读取标准节拍",
+                STANDARD_LABEL,
                 "production_standard",
                 json!([
                     text_param("equipment_class"),
@@ -484,7 +489,7 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
             operation(
                 site,
                 CALENDAR,
-                "读取设备计划日历",
+                CALENDAR_LABEL,
                 "equipment_calendar",
                 json!([text_param("equipment_id"), text_param("local_date")]),
                 json!([
@@ -510,7 +515,7 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
         operations.push(operation(
             site,
             EQUIPMENT,
-            "列出设备",
+            EQUIPMENT_LABEL,
             "equipment",
             json!([]),
             json!([

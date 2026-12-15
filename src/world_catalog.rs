@@ -1,0 +1,359 @@
+//! Admin-facing static catalog of enableable World Protocol capabilities.
+//!
+//! Independent of `world.describe`. Contains metadata only: no secrets, paths, or business data.
+//! Startup switch names are the single source of truth for this catalog and for clap long flags
+//! in `main` (verified by tests).
+
+use serde_json::{Value, json};
+
+use crate::{archive_world, planning_facts, shift_capacity, world_analysis};
+
+pub(crate) const CATALOG_VERSION: &str = "1";
+pub(crate) const REASON_NOT_ENABLED: &str = "not_enabled";
+pub(crate) const MATURITY_PROTOTYPE: &str = "prototype";
+
+/// Clap long names shared with `mom-mcp stdio` / `analysis_snapshot`.
+pub(crate) mod switches {
+    pub const ANALYSIS_READS: &str = "world-analysis-reads";
+    pub const EQUIPMENT_LIST: &str = "world-equipment-list";
+    pub const ARCHIVE_READS: &str = "world-archive-reads";
+    /// Accepted only by `analysis_snapshot`; rejected by `mom-mcp stdio`.
+    pub const WORLD_CARD_V1_2: &str = "world-card-v1-2";
+
+    pub const STDIO_ENABLE: &[&str] = &[ANALYSIS_READS, EQUIPMENT_LIST, ARCHIVE_READS];
+}
+
+pub(crate) mod requires {
+    pub const SITE_BINDING: &str = "production_site_binding";
+    pub const SHIFT_CAPACITY_PLAN: &str = "analysis_plan.shift_capacity";
+    pub const PLANNING_INTERVENTIONS: &str = "planning_interventions";
+    pub const APPROVED_ARCHIVE: &str = "approved_offline_archive";
+    pub const ANALYSIS_SNAPSHOT: &str = "analysis_snapshot_launcher";
+}
+
+pub(crate) mod launchers {
+    pub const STDIO: &str = "mom-mcp stdio";
+    pub const ANALYSIS_SNAPSHOT: &str = "analysis_snapshot";
+}
+
+fn flag(long: &str) -> String {
+    format!("--{long}")
+}
+
+#[derive(Clone, Copy)]
+struct Switch {
+    long: &'static str,
+    /// Other enable switches that cannot share one process.
+    conflicts: &'static [&'static str],
+    /// Archive (and similar) must use a dedicated connection.
+    separate_connection: bool,
+    accepted_by: &'static str,
+}
+
+/// Canonical enable-switch table. New opt-in world switches must be added here.
+const SWITCHES: &[Switch] = &[
+    Switch {
+        long: switches::ANALYSIS_READS,
+        conflicts: &[switches::ARCHIVE_READS],
+        separate_connection: false,
+        accepted_by: launchers::STDIO,
+    },
+    Switch {
+        long: switches::EQUIPMENT_LIST,
+        conflicts: &[switches::ARCHIVE_READS],
+        separate_connection: false,
+        accepted_by: launchers::STDIO,
+    },
+    Switch {
+        long: switches::ARCHIVE_READS,
+        conflicts: &[switches::ANALYSIS_READS, switches::EQUIPMENT_LIST],
+        separate_connection: true,
+        accepted_by: launchers::STDIO,
+    },
+    Switch {
+        long: switches::WORLD_CARD_V1_2,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::ANALYSIS_SNAPSHOT,
+    },
+];
+
+fn switch(long: &str) -> &'static Switch {
+    SWITCHES
+        .iter()
+        .find(|row| row.long == long)
+        .expect("catalog switch must be registered in SWITCHES")
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    id: &'static str,
+    label: &'static str,
+    kind: &'static str,
+    enable: &'static str,
+    requires: &'static [&'static str],
+}
+
+/// Work-order snapshot ops enabled by `analysis_snapshot --world-card-v1-2`.
+const SNAPSHOT_FIND: &str = "mes.work_order.find";
+const SNAPSHOT_FIND_LABEL: &str = "查找工单";
+const SNAPSHOT_DELAY: &str = "mes.work_order.read_delay";
+const SNAPSHOT_DELAY_LABEL: &str = "读取工单迟交证据";
+
+const PLANNING_EVENTS_LABEL: &str = "续读计划干预事件";
+
+/// Canonical enableable operations. New publishable ops must extend this list.
+const ENTRIES: &[Entry] = &[
+    Entry {
+        id: world_analysis::ORDER,
+        label: world_analysis::ORDER_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
+        id: world_analysis::STANDARD,
+        label: world_analysis::STANDARD_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
+        id: world_analysis::CALENDAR,
+        label: world_analysis::CALENDAR_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
+        id: shift_capacity::OPERATION,
+        label: world_analysis::SHIFT_CAPACITY_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
+    },
+    Entry {
+        id: "mes.events.subscribe_planning",
+        label: PLANNING_EVENTS_LABEL,
+        kind: "subscribe",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING, requires::PLANNING_INTERVENTIONS],
+    },
+    Entry {
+        id: world_analysis::EQUIPMENT,
+        label: world_analysis::EQUIPMENT_LABEL,
+        kind: "query",
+        enable: switches::EQUIPMENT_LIST,
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
+        id: archive_world::OBSERVE_ARCHIVE,
+        label: archive_world::OBSERVE_ARCHIVE_LABEL,
+        kind: "observe",
+        enable: switches::ARCHIVE_READS,
+        requires: &[requires::SITE_BINDING, requires::APPROVED_ARCHIVE],
+    },
+    Entry {
+        id: archive_world::QUERY,
+        label: archive_world::QUERY_LABEL,
+        kind: "query",
+        enable: switches::ARCHIVE_READS,
+        requires: &[requires::SITE_BINDING, requires::APPROVED_ARCHIVE],
+    },
+    Entry {
+        id: SNAPSHOT_FIND,
+        label: SNAPSHOT_FIND_LABEL,
+        kind: "query",
+        enable: switches::WORLD_CARD_V1_2,
+        requires: &[requires::ANALYSIS_SNAPSHOT],
+    },
+    Entry {
+        id: SNAPSHOT_DELAY,
+        label: SNAPSHOT_DELAY_LABEL,
+        kind: "query",
+        enable: switches::WORLD_CARD_V1_2,
+        requires: &[requires::ANALYSIS_SNAPSHOT],
+    },
+];
+
+fn entry_json(entry: &Entry) -> Value {
+    let sw = switch(entry.enable);
+    let mut row = json!({
+        "id": entry.id,
+        "label": entry.label,
+        "kind": entry.kind,
+        "maturity": MATURITY_PROTOTYPE,
+        "reason_code": REASON_NOT_ENABLED,
+        "enable_flags": [flag(entry.enable)],
+        "requires": entry.requires,
+        "conflicts_with_flags": sw.conflicts.iter().map(|name| flag(name)).collect::<Vec<_>>(),
+        "separate_connection": sw.separate_connection,
+        "accepted_by": sw.accepted_by,
+    });
+    if entry.id == "mes.events.subscribe_planning" {
+        row["event_kinds"] = json!(planning_facts::EVENTS);
+    }
+    if entry.id == shift_capacity::OPERATION {
+        row["produces"] = json!(shift_capacity::CONTRACT);
+    }
+    row
+}
+
+/// Static admin catalog. Metadata only.
+pub(crate) fn catalog() -> Value {
+    json!({
+        "ok": true,
+        "catalog_version": CATALOG_VERSION,
+        "reason_code": REASON_NOT_ENABLED,
+        "stdio_enable_flags": switches::STDIO_ENABLE.iter().map(|name| flag(name)).collect::<Vec<_>>(),
+        "entries": ENTRIES.iter().map(entry_json).collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn print_json() {
+    println!("{}", catalog());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn catalog_is_metadata_only() {
+        let text = catalog().to_string();
+        for leak in [
+            "sqlite", "token", "MOM_ODOO", "/srv/", "password", "secret", "fixture",
+        ] {
+            assert!(
+                !text
+                    .to_ascii_lowercase()
+                    .contains(&leak.to_ascii_lowercase()),
+                "catalog must not mention {leak}"
+            );
+        }
+        assert!(text.contains(REASON_NOT_ENABLED));
+    }
+
+    #[test]
+    fn site_binding_is_required_for_stdio_enable_ops() {
+        for entry in ENTRIES {
+            let sw = switch(entry.enable);
+            if sw.accepted_by == launchers::STDIO {
+                assert!(
+                    entry.requires.contains(&requires::SITE_BINDING),
+                    "{} must require site binding",
+                    entry.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn archive_mutex_against_analysis_and_equipment() {
+        let archive = switch(switches::ARCHIVE_READS);
+        assert_eq!(
+            archive.conflicts,
+            &[switches::ANALYSIS_READS, switches::EQUIPMENT_LIST]
+        );
+        assert!(archive.separate_connection);
+        let expected = [
+            flag(switches::ANALYSIS_READS),
+            flag(switches::EQUIPMENT_LIST),
+        ];
+        for entry in ENTRIES
+            .iter()
+            .filter(|e| e.enable == switches::ARCHIVE_READS)
+        {
+            let row = entry_json(entry);
+            assert_eq!(row["separate_connection"], true);
+            let conflicts: BTreeSet<_> = row["conflicts_with_flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(conflicts, expected.iter().cloned().collect::<BTreeSet<_>>());
+        }
+        for long in [switches::ANALYSIS_READS, switches::EQUIPMENT_LIST] {
+            assert!(switch(long).conflicts.contains(&switches::ARCHIVE_READS));
+        }
+    }
+
+    #[test]
+    fn shift_capacity_requires_registered_plan() {
+        let entry = ENTRIES
+            .iter()
+            .find(|e| e.id == shift_capacity::OPERATION)
+            .unwrap();
+        assert!(entry.requires.contains(&requires::SHIFT_CAPACITY_PLAN));
+    }
+
+    #[test]
+    fn world_card_v1_2_is_analysis_snapshot_only() {
+        let sw = switch(switches::WORLD_CARD_V1_2);
+        assert_eq!(sw.accepted_by, launchers::ANALYSIS_SNAPSHOT);
+        assert!(!switches::STDIO_ENABLE.contains(&switches::WORLD_CARD_V1_2));
+    }
+
+    #[test]
+    fn every_switch_has_at_least_one_entry() {
+        for sw in SWITCHES {
+            assert!(
+                ENTRIES.iter().any(|e| e.enable == sw.long),
+                "switch --{} has no catalog entry",
+                sw.long
+            );
+        }
+    }
+
+    #[test]
+    fn analysis_card_ops_are_covered_by_catalog() {
+        let mut capabilities = json!({});
+        world_analysis::extend_card(
+            &mut capabilities,
+            "SITE-A",
+            world_analysis::Access {
+                analysis: true,
+                equipment: true,
+                shift_capacity: true,
+                planning_events: true,
+            },
+        );
+        let published: BTreeSet<_> = capabilities["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| matches!(op["kind"].as_str(), Some("query")))
+            .map(|op| op["id"].as_str().unwrap())
+            .collect();
+        let cataloged: BTreeSet<_> = ENTRIES
+            .iter()
+            .filter(|e| e.kind == "query" && e.enable != switches::WORLD_CARD_V1_2)
+            .map(|e| e.id)
+            .collect();
+        assert!(
+            published.is_subset(&cataloged),
+            "card ops missing from catalog: {:?}",
+            published.difference(&cataloged).collect::<Vec<_>>()
+        );
+        for kind in planning_facts::EVENTS {
+            assert!(catalog()["entries"].as_array().unwrap().iter().any(|e| {
+                e["event_kinds"]
+                    .as_array()
+                    .is_some_and(|kinds| kinds.iter().any(|v| v == kind))
+            }));
+        }
+    }
+
+    #[test]
+    fn archive_card_ops_are_covered_by_catalog() {
+        for id in [archive_world::OBSERVE_ARCHIVE, archive_world::QUERY] {
+            assert!(
+                ENTRIES
+                    .iter()
+                    .any(|e| e.id == id && e.enable == switches::ARCHIVE_READS)
+            );
+        }
+    }
+}
