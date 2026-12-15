@@ -20721,3 +20721,112 @@ async fn p25_45_planning_distinguishes_missing_evidence_from_material_shortage()
         "material_shortage"
     );
 }
+
+#[tokio::test]
+async fn p25_46_bound_trend_exposes_wip_and_overdue_series() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("trend-wip.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-trend-wip");
+    definition["work_orders"] = json!(["WO-1", "WO-DUE", "WO-GAP"]);
+    definition["order_arrival_template"] = json!("WO-1");
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(30);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(30);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(30);
+    definition["event_rules"] = json!([{"event":"work_order_arrival","repeat":false,
+        "delay":{"distribution":"uniform","min_minutes":100.1,"max_minutes":100.2}}]);
+    definition["analysis_plan"] = json!({
+        "due":{"WO-DUE":[{"effective_minute":0,"due_minute":5}]}
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host_child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let run = open(&host, "wa-trend-wip").await;
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] =
+            call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        args["idempotency_key"] = json!(key);
+        let accepted = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":name,"arguments":args,"authorization_ref":key}),
+        )
+        .await;
+        assert_eq!(accepted["ok"], true, "{name}: {accepted}");
+    };
+    apply(
+        "release_work_order",
+        "release-due",
+        json!({"work_order":"WO-DUE"}),
+    )
+    .await;
+    apply(
+        "release_work_order",
+        "release-gap",
+        json!({"work_order":"WO-GAP"}),
+    )
+    .await;
+    for minute in 1..=20 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+            "--world-read-run",
+            run.as_str().unwrap(),
+        ],
+    )
+    .await;
+    let tool = "read_production_trend";
+    let args = json!({"run_id":run,"after_minute":18,"limit":2});
+    let result = call(&reader, tool, args.clone()).await;
+    assert_eq!(result, call(&host, tool, args).await, "{result}");
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["committed_minute"], 20);
+    assert_eq!(result["next_after_minute"], 20);
+    assert_eq!(result["has_more"], false);
+    let series = result["trend"]["series"].as_array().unwrap();
+    assert_eq!(series.len(), 4, "{result}");
+    assert_eq!(series[0]["key"], "good_output_cum");
+    assert_eq!(series[1]["key"], "wip_order_count");
+    assert_eq!(series[2]["key"], "overdue_open_order_count");
+    assert_eq!(series[3]["key"], "missing_due_order_count");
+    assert_eq!(series[1]["unit"], "单");
+    assert_eq!(series[1]["points"], json!([[19, 2], [20, 2]]), "{result}");
+    assert_eq!(series[2]["points"], json!([[19, 1], [20, 1]]), "{result}");
+    assert_eq!(series[3]["points"], json!([[19, 1], [20, 1]]), "{result}");
+    for forbidden in [json!("missing-run")] {
+        assert_eq!(
+            call(&reader, tool, json!({"run_id":forbidden,"after_minute":0})).await,
+            json!({"ok":false,"code":"RUN_NOT_FOUND","field":"run_id"})
+        );
+    }
+}
