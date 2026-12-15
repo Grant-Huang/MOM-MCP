@@ -9,6 +9,7 @@ mod finished_output;
 mod genealogy;
 mod inventory;
 mod items;
+mod lean_analysis;
 mod lot_quality;
 mod mes;
 mod odoo_world;

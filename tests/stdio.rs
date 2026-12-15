@@ -21215,3 +21215,167 @@ async fn p25_47_work_order_stage_changeover_and_blockage_facts() {
         "{bound}"
     );
 }
+
+#[tokio::test]
+async fn p25_48_lean_flow_and_overview_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lean-flow.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-lean-flow");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{},
+        "VMC-02":{},
+        "VMC-03":{"changeovers":[{"from_minute":3,"to_minute":5,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":1}]}});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let host_flags = [
+        "--world-execute",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    let base = open(&host, "wa-lean-flow").await;
+    let opened = call(
+        &host,
+        "open_from_base",
+        json!({"run_id":base,"seed":43,"idempotency_key":"lean-flow-seed"}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].clone();
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let (control, _control_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+
+    let tools = call(&host, "search_tools", json!({"run_id":run,"query":"lean"})).await;
+    let names: Vec<_> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"read_work_order_flow"), "{tools}");
+    assert!(names.contains(&"read_lean_overview"), "{tools}");
+
+    let overview = call(
+        &host,
+        "read_lean_overview",
+        json!({"run_id":run,"from_minute":0,"to_minute":8}),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    assert!(
+        overview["waiting"]["by_activity_minutes"]["waiting_material"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{overview}"
+    );
+    assert!(
+        overview["waiting"]["changeover_minutes"].as_u64().unwrap() >= 2,
+        "{overview}"
+    );
+    assert!(overview["oee"].is_null(), "{overview}");
+    assert_eq!(
+        overview["gaps"]["oee"], "equipment_overview_not_assembled",
+        "{overview}"
+    );
+    assert!(overview["gaps"]["delivery"].is_null(), "{overview}");
+    assert!(overview["delivery"]["due_orders"].is_number(), "{overview}");
+    assert!(
+        overview["delivery"]["missing_due"].as_u64().unwrap() >= 1,
+        "{overview}"
+    );
+
+    let order = overview["waiting"]["work_order_count"].as_u64().unwrap() > 0;
+    assert!(order, "{overview}");
+    let sample = call(&control, "inspect_run", json!({"run_id":run})).await;
+    let work_order = sample["replay"]["timeline"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "work_order_stage_changed")
+        .unwrap()["payload"]["work_order"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let flow = call(
+        &host,
+        "read_work_order_flow",
+        json!({"run_id":run,"work_order":work_order,"from_minute":0,"to_minute":8}),
+    )
+    .await;
+    assert_eq!(flow["ok"], true, "{flow}");
+    assert!(
+        flow["flow"]["by_activity_minutes"]["waiting_material"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{flow}"
+    );
+    assert!(
+        flow["flow"]["unclassified_minutes"].as_u64().is_some(),
+        "{flow}"
+    );
+
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+            "--world-read-run",
+            run.as_str().unwrap(),
+        ],
+    )
+    .await;
+    let denied = call(
+        &reader,
+        "read_lean_overview",
+        json!({"run_id":run,"from_minute":0}),
+    )
+    .await;
+    assert_eq!(denied["code"], "UNKNOWN_TOOL", "{denied}");
+}

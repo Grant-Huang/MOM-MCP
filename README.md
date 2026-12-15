@@ -49,6 +49,8 @@ python3 scripts/start_mom_mcp.py \
 
 启用 `work_order_stages` 的受信 CNC 场景可重放工单阶段切换，并与既有换型起止及设备待料/堵塞态一并核对；阶段事件目前仅控制侧可见。 [精益阶段验收 P25-47](docs/acceptance/P25.md#精益工单阶段与换型堵塞事实) · [精益桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md)
 
+同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径，缺域以缺口标明。 [精益流动验收 P25-48](docs/acceptance/P25.md#精益流动准交与总览拼装)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。

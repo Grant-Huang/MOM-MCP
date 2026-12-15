@@ -1822,6 +1822,7 @@ impl Scenarios {
                     || crate::quality_analysis::is_read(name)
                     || crate::planning::is_read(name)
                     || crate::warehouse::is_read(name)
+                    || crate::lean_analysis::is_read(name)
             })
         {
             let mut parameters = args["arguments"]
@@ -2066,6 +2067,7 @@ impl Scenarios {
                 || crate::quality_analysis::is_read(name)
                 || crate::planning::is_read(name)
                 || crate::warehouse::is_read(name)
+                || crate::lean_analysis::is_read(name)
             {
                 TransactionBehavior::Deferred
             } else {
@@ -2301,7 +2303,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2436,6 +2438,62 @@ impl Scenarios {
                     .map_or(&[], |state| state.timeline.events.as_slice()),
             }
             .read(&tx, name, args);
+        }
+        let lean_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.manufacturing.is_some()
+            && definition.work_order_stages;
+        if name == "describe_tool"
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|action| crate::lean_analysis::is_read(action))
+        {
+            return Ok(if access != ScenarioAccess::Execute {
+                Err(reject("UNKNOWN_TOOL", "name"))
+            } else if !lean_reads {
+                Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id"))
+            } else {
+                Ok(json!({"ok":true,"tool":crate::lean_analysis::spec(action)}))
+            });
+        }
+        if crate::lean_analysis::is_read(name) {
+            if !lean_reads {
+                return Ok(Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            let delivery = if planning_reads {
+                let settings = snapshot.as_ref().expect("lean reads require snapshot");
+                let setup = definition
+                    .manufacturing
+                    .as_ref()
+                    .expect("lean reads require manufacturing");
+                crate::lean_analysis::planning_delivery(
+                    &crate::planning::Run {
+                        id: run,
+                        site: settings.site(),
+                        cursor,
+                        clock,
+                        plan: definition.analysis_plan.as_ref(),
+                        interventions: definition.planning_interventions,
+                        setup,
+                        initial_orders: &definition.work_orders,
+                        events: stored
+                            .as_ref()
+                            .map_or(&[], |state| state.timeline.events.as_slice()),
+                    },
+                    &tx,
+                )?
+            } else {
+                None
+            };
+            return crate::lean_analysis::Run {
+                id: run,
+                clock,
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |state| state.timeline.events.as_slice()),
+                delivery,
+            }
+            .read(name, args);
         }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2799,7 +2857,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, planning_reads, warehouse_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, planning_reads, warehouse_reads, lean_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
