@@ -11,6 +11,7 @@ use crate::{
     operations::{Operation, dispatch_order},
     planning_facts::{self, DUE_CHANGED, PRIORITY_CHANGED, URGENT},
     scenario::{Rejection, reject},
+    work_order_stage_facts::{self, Stage},
     world_analysis::Plan,
 };
 
@@ -26,6 +27,30 @@ CREATE TABLE IF NOT EXISTS planning_facts(
     cursor INTEGER NOT NULL, minute INTEGER NOT NULL, detail TEXT,
     PRIMARY KEY(run,kind,work_order,cursor)
 );";
+
+fn current_stage(events: &[mom_des::Event], work_order: &str) -> Option<&'static str> {
+    let mut stage = None;
+    for event in events {
+        if !work_order_stage_facts::is_stage_event(&event.kind) {
+            continue;
+        }
+        if event.payload["work_order"].as_str() != Some(work_order) {
+            continue;
+        }
+        stage = event.payload["stage"].as_str().and_then(|value| {
+            [
+                Stage::WaitingMaterial.as_str(),
+                Stage::WaitingEquipment.as_str(),
+                Stage::Processing.as_str(),
+                Stage::WaitingQuality.as_str(),
+                Stage::Rework.as_str(),
+            ]
+            .into_iter()
+            .find(|known| *known == value)
+        });
+    }
+    stage
+}
 
 pub(crate) fn is_read(name: &str) -> bool {
     TOOLS.contains(&name)
@@ -165,6 +190,7 @@ struct Row {
     work_center: Option<String>,
     queue_since: Option<u64>,
     cause: Option<&'static str>,
+    current_stage: Option<&'static str>,
     blocking: Option<String>,
     material: Option<Value>,
     readiness_unknown: bool,
@@ -230,8 +256,8 @@ impl Row {
             "deviation_minutes":delay,"delay_minutes":delay.map(|n| n.max(0)),
             "operation":self.operation,"work_center":self.work_center,
             "queue_age_minutes":self.queue_since.and_then(|minute| clock.checked_sub(minute)),
-            "blocking":self.blocking,"cause":self.cause,"start_blocked":self.start_blocked,
-            "material_requirements":self.material})
+            "blocking":self.blocking,"cause":self.cause,"current_stage":self.current_stage,
+            "start_blocked":self.start_blocked,"material_requirements":self.material})
     }
 }
 
@@ -367,6 +393,7 @@ impl Run<'_> {
             {
                 blocking = Some("MATERIAL_SHORTAGE".into());
             }
+            let current_stage = open.then(|| current_stage(self.events, id)).flatten();
             let cause = match blocking.as_deref() {
                 Some("MATERIAL_SHORTAGE" | "MATERIAL_NOT_ISSUED") => Some("material_shortage"),
                 Some("RESOURCE_BUSY" | "EQUIPMENT_UNAVAILABLE" | "WORK_CENTER_NOT_AVAILABLE") => {
@@ -379,8 +406,15 @@ impl Run<'_> {
                     | "FIRST_ARTICLE_REQUIRED"
                     | "FIRST_ARTICLE_FAILED",
                 ) => Some("quality"),
-                None if open && order.phase == "running" => Some("processing"),
-                _ => None,
+                _ => match current_stage {
+                    Some("waiting_material") => Some("material_shortage"),
+                    Some("waiting_equipment") => Some("equipment_wait"),
+                    Some("waiting_quality") => Some("quality"),
+                    Some("rework") => Some("rework"),
+                    Some("processing") => Some("processing"),
+                    None if open && order.phase == "running" => Some("processing"),
+                    _ => None,
+                },
             };
             let start_blocked = can_start
                 .then(|| {
@@ -417,6 +451,7 @@ impl Run<'_> {
                 order,
                 lifecycle: times,
                 cause,
+                current_stage,
                 blocking,
                 material,
                 readiness_unknown: can_start && shortage.is_none(),

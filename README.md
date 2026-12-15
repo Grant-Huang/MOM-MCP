@@ -49,7 +49,9 @@ python3 scripts/start_mom_mcp.py \
 
 启用 `work_order_stages` 的受信 CNC 场景可重放工单阶段切换，并与既有换型起止及设备待料/堵塞态一并核对；阶段事件目前仅控制侧可见。 [精益阶段验收 P25-47](docs/acceptance/P25.md#精益工单阶段与换型堵塞事实) · [精益桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md)
 
-同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径，缺域以缺口标明。 [精益流动验收 P25-48](docs/acceptance/P25.md#精益流动准交与总览拼装)
+同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径；设备域就绪时拼装 OEE，缺仓库/质量域以缺口标明，并附 WIP/瓶颈旁注。计划列表可带当前阶段归因。 [精益流动验收 P25-48/49](docs/acceptance/P25.md#精益流动准交与总览拼装)
+
+外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。
 
 ## 外部系统接入
 

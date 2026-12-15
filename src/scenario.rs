@@ -2439,62 +2439,6 @@ impl Scenarios {
             }
             .read(&tx, name, args);
         }
-        let lean_reads = access == ScenarioAccess::Execute
-            && snapshot.is_some()
-            && definition.manufacturing.is_some()
-            && definition.work_order_stages;
-        if name == "describe_tool"
-            && let Some(action) = args["name"]
-                .as_str()
-                .filter(|action| crate::lean_analysis::is_read(action))
-        {
-            return Ok(if access != ScenarioAccess::Execute {
-                Err(reject("UNKNOWN_TOOL", "name"))
-            } else if !lean_reads {
-                Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id"))
-            } else {
-                Ok(json!({"ok":true,"tool":crate::lean_analysis::spec(action)}))
-            });
-        }
-        if crate::lean_analysis::is_read(name) {
-            if !lean_reads {
-                return Ok(Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id")));
-            }
-            let delivery = if planning_reads {
-                let settings = snapshot.as_ref().expect("lean reads require snapshot");
-                let setup = definition
-                    .manufacturing
-                    .as_ref()
-                    .expect("lean reads require manufacturing");
-                crate::lean_analysis::planning_delivery(
-                    &crate::planning::Run {
-                        id: run,
-                        site: settings.site(),
-                        cursor,
-                        clock,
-                        plan: definition.analysis_plan.as_ref(),
-                        interventions: definition.planning_interventions,
-                        setup,
-                        initial_orders: &definition.work_orders,
-                        events: stored
-                            .as_ref()
-                            .map_or(&[], |state| state.timeline.events.as_slice()),
-                    },
-                    &tx,
-                )?
-            } else {
-                None
-            };
-            return crate::lean_analysis::Run {
-                id: run,
-                clock,
-                events: stored
-                    .as_ref()
-                    .map_or(&[], |state| state.timeline.events.as_slice()),
-                delivery,
-            }
-            .read(name, args);
-        }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
             && definition.production_flow.is_some()
@@ -2547,6 +2491,175 @@ impl Scenarios {
                 fault_sources,
             };
             return dashboard.read(name, args);
+        }
+        let lean_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.manufacturing.is_some()
+            && definition.work_order_stages;
+        if name == "describe_tool"
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|action| crate::lean_analysis::is_read(action))
+        {
+            return Ok(if access != ScenarioAccess::Execute {
+                Err(reject("UNKNOWN_TOOL", "name"))
+            } else if !lean_reads {
+                Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id"))
+            } else {
+                Ok(json!({"ok":true,"tool":crate::lean_analysis::spec(action)}))
+            });
+        }
+        if crate::lean_analysis::is_read(name) {
+            if !lean_reads {
+                return Ok(Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            let settings = snapshot.as_ref().expect("lean reads require snapshot");
+            let setup = definition
+                .manufacturing
+                .as_ref()
+                .expect("lean reads require manufacturing");
+            let events: &[mom_des::Event] = stored
+                .as_ref()
+                .map_or(&[], |state| state.timeline.events.as_slice());
+            let from = args.get("from_minute").and_then(Value::as_u64).unwrap_or(0);
+            let to = args
+                .get("to_minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(clock)
+                .min(clock);
+            let mut assembly = crate::lean_analysis::Assembly::default();
+            let mut delivery = None;
+            if planning_reads {
+                let plan = crate::planning::Run {
+                    id: run,
+                    site: settings.site(),
+                    cursor,
+                    clock,
+                    plan: definition.analysis_plan.as_ref(),
+                    interventions: definition.planning_interventions,
+                    setup,
+                    initial_orders: &definition.work_orders,
+                    events,
+                };
+                if let Some(overview) = crate::lean_analysis::planning_overview(&plan, &tx)? {
+                    delivery = crate::lean_analysis::delivery_tile(&overview);
+                    assembly.wip = crate::lean_analysis::wip_tile(&overview);
+                }
+            }
+            if equipment_reads
+                && let (Some(topology), Some(setup)) =
+                    (&definition.production_flow, &definition.manufacturing)
+            {
+                let fault_sources = if let Some(config) = &definition.equipment_facts {
+                    config.fault_sources().collect()
+                } else if setup.equipment_events && definition.model == mom_model_cnc::ID {
+                    BTreeSet::from([definition
+                        .model_parameters
+                        .get("asset")
+                        .and_then(Value::as_str)
+                        .unwrap_or(setup.equipment_asset())])
+                } else {
+                    BTreeSet::new()
+                };
+                let mut window = Map::new();
+                window.insert("from_minute".into(), json!(from));
+                window.insert("to_minute".into(), json!(to));
+                let dashboard = crate::equipment_analysis::Run {
+                    id: run,
+                    topology,
+                    settings,
+                    plan: definition.analysis_plan.as_ref(),
+                    events,
+                    clock,
+                    minute_history: stored
+                        .as_ref()
+                        .is_some_and(Simulation::has_host_minute_history),
+                    evidence: crate::mes::equipment_evidence(&tx, run)?,
+                    fault_sources,
+                };
+                if let Ok(Ok(overview)) =
+                    dashboard.read(crate::equipment_analysis::OVERVIEW, &window)
+                {
+                    assembly.oee = crate::lean_analysis::oee_tile(&overview);
+                }
+            }
+            if warehouse_reads && let Some(config) = &definition.warehouse_plan {
+                let mut orders = definition.work_orders.clone();
+                if definition.order_arrival_template.is_some() {
+                    let mut query =
+                        tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
+                    for id in query.query_map([run], |row| row.get::<_, String>(0))? {
+                        orders.push(id?);
+                    }
+                }
+                let mut window = Map::new();
+                window.insert("from_minute".into(), json!(from));
+                window.insert("to_minute".into(), json!(to));
+                let warehouse = crate::warehouse::Run {
+                    id: run,
+                    site: settings.site(),
+                    clock,
+                    business_cursor: cursor,
+                    config,
+                    setup: Some(setup),
+                    shared_smt: definition
+                        .smt
+                        .as_ref()
+                        .filter(|setup| setup.shared_material),
+                    orders: &orders,
+                    plan: definition.analysis_plan.as_ref(),
+                    events,
+                };
+                if let Ok(Ok(overview)) = warehouse.read(&tx, "read_warehouse_overview", &window) {
+                    let (available, coverage) = crate::lean_analysis::warehouse_tiles(&overview);
+                    assembly.available = available;
+                    assembly.coverage_days = coverage;
+                }
+            }
+            if quality_reads {
+                let mut window = Map::new();
+                window.insert("from_minute".into(), json!(from));
+                window.insert(
+                    "to_minute".into(),
+                    json!(to.saturating_add(1).min(clock.saturating_add(1))),
+                );
+                let quality = crate::quality_analysis::Run {
+                    id: run,
+                    settings,
+                    events,
+                    clock,
+                    cursor,
+                    machining_inspections: setup.machining_inspections,
+                    automatic_rework: setup
+                        .automatic_inspection
+                        .as_ref()
+                        .is_some_and(|inspection| inspection.quality_facts.is_some()),
+                };
+                if let Ok(Ok(overview)) =
+                    quality.read(&tx, crate::quality_analysis::OVERVIEW, &window)
+                {
+                    assembly.fpy = crate::lean_analysis::fpy_tile(&overview);
+                    let queue = overview
+                        .get("outstanding_orders")
+                        .cloned()
+                        .unwrap_or(0.into());
+                    assembly.bottleneck = Some(match assembly.bottleneck.take() {
+                        Some(mut value) => {
+                            value["disposition_queue_orders"] = queue;
+                            value
+                        }
+                        None => json!({"disposition_queue_orders": queue}),
+                    });
+                }
+            }
+            return crate::lean_analysis::Run {
+                id: run,
+                clock,
+                events,
+                delivery,
+                assembly,
+            }
+            .read(name, args);
         }
         if name == PRODUCTION_TREND {
             if !definition

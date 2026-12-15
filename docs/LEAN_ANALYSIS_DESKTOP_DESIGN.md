@@ -129,12 +129,17 @@
 
 1. 阶段区间持久化/查询；`read_work_order_flow` 以阶段证据为主，空白进未归类。受信执行连接在 `work_order_stages` 开启时可调用；绑定只读发布另走 R3。
 2. **跨工单准交汇总**工具或等价入口（对照试验口径产品化）：到期分母含未完工。总览瓦片复用 `read_planning_overview.delivery`（需分析计划或计划干预）。
-3. 同一 run 总览聚合：`read_lean_overview` 返回等待结构 + 准交；OEE / 可发 / 覆盖 / FPY 本里程碑以显式 `gaps` 缺口标出（不拼假数）。
-4. WIP 与超期未完工可读（衔接 #257）。
+3. 同一 run 总览聚合：`read_lean_overview` 返回等待结构 + 准交；在对应域可读时拼装 OEE / 可发 / 覆盖 / FPY，否则以显式 `gaps` 缺口标出（不拼假数）。
+4. WIP 与超期未完工旁注（复用计划总览 / #257）；瓶颈旁注含阶段等待分钟、设备待料/堵塞分钟、开放工单阶段计数。
 5. 供需平衡与缺料等待可同窗下钻到工单/物料。
 6. 禁止用推断把未归类改成某一等待类。
+7. 计划订单列表在阶段事实开启时返回 `current_stage`，并在无业务阻塞码时用阶段证据粗归因（P25-49）。
 
-[阶段验收 P25-48](acceptance/P25.md#精益流动准交与总览拼装) · [#349](https://github.com/Grant-Huang/MOM-MCP/issues/349)
+[阶段验收 P25-48/49](acceptance/P25.md#精益流动准交与总览拼装) · [#349](https://github.com/Grant-Huang/MOM-MCP/issues/349)
+
+## 外部 MCP Client 对接
+
+外部分析桌面如何连接受信执行 / 绑定只读、按桌面发现工具与处理 `gaps`，见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。
 
 ## 验收门槛（桌面级）
 

@@ -34,7 +34,7 @@ pub(crate) fn spec(name: &str) -> Spec {
         ),
         _ => (
             OVERVIEW,
-            "Read lean overview tiles for waiting structure and on-time delivery",
+            "Read lean overview tiles for waiting, delivery, assembled domain KPIs and bottlenecks",
             json!({
                 "from_minute": {"type":"integer","minimum":0,"maximum":i64::MAX},
                 "to_minute": {"type":"integer","minimum":0,"maximum":i64::MAX},
@@ -61,11 +61,22 @@ pub(crate) fn spec(name: &str) -> Spec {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Assembly {
+    pub oee: Option<Value>,
+    pub available: Option<Value>,
+    pub coverage_days: Option<Value>,
+    pub fpy: Option<Value>,
+    pub wip: Option<Value>,
+    pub bottleneck: Option<Value>,
+}
+
 pub(crate) struct Run<'a> {
     pub id: &'a str,
     pub clock: u64,
     pub events: &'a [Event],
     pub delivery: Option<Value>,
+    pub assembly: Assembly,
 }
 
 #[derive(Default)]
@@ -112,32 +123,119 @@ impl Run<'_> {
                     "flow": flow,
                 }))
             }
-            OVERVIEW => Ok(json!({
-                "ok": true,
-                "run_id": self.id,
-                "committed_minute": self.clock,
-                "from_minute": from,
-                "to_minute": to,
-                "waiting": self.waiting_structure(from, to),
-                "delivery": self.delivery.clone().unwrap_or(Value::Null),
-                "oee": Value::Null,
-                "available": Value::Null,
-                "coverage_days": Value::Null,
-                "fpy": Value::Null,
-                "gaps": {
-                    "oee": "equipment_overview_not_assembled",
-                    "available": "warehouse_overview_not_assembled",
-                    "coverage_days": "warehouse_overview_not_assembled",
-                    "fpy": "quality_overview_not_assembled",
-                    "delivery": if self.delivery.is_none() {
-                        Value::String("planning_overview_unavailable".into())
-                    } else {
-                        Value::Null
+            OVERVIEW => {
+                let waiting = self.waiting_structure(from, to);
+                let mut bottleneck = self.bottleneck_from_waiting(&waiting, from, to);
+                if let Some(extra) = &self.assembly.bottleneck
+                    && let Some(object) = bottleneck.as_object_mut()
+                {
+                    for (key, value) in extra.as_object().into_iter().flatten() {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
+                Ok(json!({
+                    "ok": true,
+                    "run_id": self.id,
+                    "committed_minute": self.clock,
+                    "from_minute": from,
+                    "to_minute": to,
+                    "waiting": waiting,
+                    "delivery": self.delivery.clone().unwrap_or(Value::Null),
+                    "oee": self.assembly.oee.clone().unwrap_or(Value::Null),
+                    "available": self.assembly.available.clone().unwrap_or(Value::Null),
+                    "coverage_days": self.assembly.coverage_days.clone().unwrap_or(Value::Null),
+                    "fpy": self.assembly.fpy.clone().unwrap_or(Value::Null),
+                    "wip": self.assembly.wip.clone().unwrap_or(Value::Null),
+                    "bottleneck": bottleneck,
+                    "gaps": {
+                        "oee": gap(self.assembly.oee.is_none(), "equipment_overview_not_assembled"),
+                        "available": gap(
+                            self.assembly.available.is_none(),
+                            "warehouse_overview_not_assembled",
+                        ),
+                        "coverage_days": gap(
+                            self.assembly.coverage_days.is_none(),
+                            "warehouse_overview_not_assembled",
+                        ),
+                        "fpy": gap(self.assembly.fpy.is_none(), "quality_overview_not_assembled"),
+                        "wip": gap(self.assembly.wip.is_none(), "planning_overview_unavailable"),
+                        "delivery": if self.delivery.is_none() {
+                            Value::String("planning_overview_unavailable".into())
+                        } else {
+                            Value::Null
+                        },
                     },
-                },
-            })),
+                }))
+            }
             _ => Err(reject("UNKNOWN_TOOL", "name")),
         })
+    }
+
+    fn bottleneck_from_waiting(&self, waiting: &Value, from: u64, to: u64) -> Value {
+        let by = waiting["by_activity_minutes"].as_object();
+        let stage_orders = self.open_stage_counts();
+        json!({
+            "waiting_material_minutes": by.and_then(|m| m.get("waiting_material").and_then(Value::as_u64)).unwrap_or(0),
+            "waiting_equipment_minutes": by.and_then(|m| m.get("waiting_equipment").and_then(Value::as_u64)).unwrap_or(0),
+            "waiting_quality_minutes": by.and_then(|m| m.get("waiting_quality").and_then(Value::as_u64)).unwrap_or(0),
+            "rework_minutes": by.and_then(|m| m.get("rework").and_then(Value::as_u64)).unwrap_or(0),
+            "changeover_minutes": waiting["changeover_minutes"].as_u64().unwrap_or(0),
+            "open_orders_by_stage": stage_orders,
+            "equipment_waiting_material_minutes": self.equipment_state_minutes("waiting_material", from, to),
+            "equipment_blocked_minutes": self.equipment_state_minutes("blocked", from, to),
+        })
+    }
+
+    fn open_stage_counts(&self) -> Value {
+        let mut latest = BTreeMap::<&str, Option<&str>>::new();
+        for event in self.events {
+            if !work_order_stage_facts::is_stage_event(&event.kind) {
+                continue;
+            }
+            let Some(order) = event.payload["work_order"].as_str() else {
+                continue;
+            };
+            latest.insert(order, event.payload["stage"].as_str());
+        }
+        let mut counts = BTreeMap::<&str, u64>::new();
+        for stage in latest.into_values().flatten() {
+            *counts.entry(stage).or_default() += 1;
+        }
+        json!(counts)
+    }
+
+    fn equipment_state_minutes(&self, state: &str, from: u64, to: u64) -> u64 {
+        let mut open: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
+        let mut total = 0u64;
+        for event in self.events {
+            if event.kind != equipment_facts::STATE_CHANGES {
+                continue;
+            }
+            let Some(changes) = event.payload["changes"].as_array() else {
+                continue;
+            };
+            for change in changes {
+                let Some(asset) = change["asset"].as_str() else {
+                    continue;
+                };
+                if let Some((start, previous)) = open.remove(asset)
+                    && previous == state
+                {
+                    let start = start.max(from);
+                    let end = event.minute.min(to);
+                    total += end.saturating_sub(start);
+                }
+                if let Some(next) = change["state"].as_str() {
+                    open.insert(asset, (event.minute, next));
+                }
+            }
+        }
+        for (start, previous) in open.into_values() {
+            if previous == state {
+                total += to.saturating_sub(start.max(from));
+            }
+        }
+        total
     }
 
     fn flow_for(&self, work_order: &str, from: u64, to: u64) -> Value {
@@ -301,6 +399,14 @@ impl Run<'_> {
     }
 }
 
+fn gap(missing: bool, code: &str) -> Value {
+    if missing {
+        Value::String(code.into())
+    } else {
+        Value::Null
+    }
+}
+
 pub(crate) fn delivery_tile(overview: &Value) -> Option<Value> {
     overview
         .get("delivery")
@@ -308,13 +414,79 @@ pub(crate) fn delivery_tile(overview: &Value) -> Option<Value> {
         .filter(|value| !value.is_null())
 }
 
-pub(crate) fn planning_delivery(
+pub(crate) fn wip_tile(overview: &Value) -> Option<Value> {
+    let backlog = overview.get("backlog")?;
+    if backlog.is_null() {
+        return None;
+    }
+    Some(json!({
+        "work_in_process": backlog.get("work_in_process").cloned().unwrap_or(Value::Null),
+        "overdue_open_order_count": backlog.get("overdue_open").cloned().unwrap_or(Value::Null),
+        "start_blocked": backlog.get("start_blocked").cloned().unwrap_or(Value::Null),
+        "due_open": overview.pointer("/delivery/due_open").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+pub(crate) fn oee_tile(overview: &Value) -> Option<Value> {
+    overview["groups"].as_array()?.iter().find_map(|group| {
+        (group.get("line_id").is_none_or(Value::is_null)
+            && group.get("work_center_id").is_none_or(Value::is_null))
+        .then(|| group.get("efficiency").cloned())
+        .flatten()
+    })
+}
+
+pub(crate) fn warehouse_tiles(overview: &Value) -> (Option<Value>, Option<Value>) {
+    let available = overview
+        .get("summary_by_unit")
+        .cloned()
+        .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()));
+    let coverage = overview["items"].as_array().map(|items| {
+        items
+            .iter()
+            .filter_map(|item| {
+                let days = item.get("coverage_days")?;
+                (!days.is_null()).then(|| {
+                    json!({
+                        "item_id": item.get("item_id"),
+                        "location": item.get("location"),
+                        "coverage_days": days,
+                    })
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let coverage = coverage.filter(|rows| !rows.is_empty()).map(Value::from);
+    (available, coverage)
+}
+
+pub(crate) fn fpy_tile(overview: &Value) -> Option<Value> {
+    overview
+        .get("quality")
+        .and_then(|quality| quality.get("first_pass_yield"))
+        .cloned()
+        .or_else(|| overview.get("first_pass_yield").cloned())
+        .map(|fpy| {
+            json!({
+                "first_pass_yield": fpy,
+                "first_passed_quantity": overview.pointer("/quality/first_passed_quantity")
+                    .or_else(|| overview.get("first_passed_quantity"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "first_known_quantity": overview.pointer("/quality/first_known_quantity")
+                    .or_else(|| overview.get("first_known_quantity"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            })
+        })
+}
+
+pub(crate) fn planning_overview(
     run: &planning::Run<'_>,
     tx: &rusqlite::Transaction<'_>,
 ) -> anyhow::Result<Option<Value>> {
-    let result = run.read(tx, planning::OVERVIEW, &Map::new())?;
-    Ok(match result {
-        Ok(value) => delivery_tile(&value),
+    Ok(match run.read(tx, planning::OVERVIEW, &Map::new())? {
+        Ok(value) => Some(value),
         Err(_) => None,
     })
 }
