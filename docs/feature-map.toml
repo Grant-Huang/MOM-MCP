@@ -2144,3 +2144,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_40_warehouse_calendar_posts_and_issues_only_released_stock" }
+
+[[case]]
+id = "P25-41"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F06", "F08", "F09", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_41_planning_interventions_preserve_history_and_queue_ranks" }

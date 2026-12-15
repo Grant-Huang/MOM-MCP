@@ -19767,3 +19767,387 @@ async fn p25_40_warehouse_calendar_posts_and_issues_only_released_stock() {
         .unwrap();
     assert_eq!(unfinished, 0);
 }
+
+#[tokio::test]
+async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("planning.sqlite");
+    let settings = folder.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-planning-interventions");
+    definition["planning_interventions"] = json!(true);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(24);
+    definition["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|device| device["work_center"] != "WA-VMC" || device["id"] == "VMC-01");
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":5.1,"max_minutes":5.2});
+    definition["analysis_plan"] = json!({"due":{"WO-1":[
+        {"effective_minute":0,"due_minute":80},
+        {"effective_minute":20,"due_minute":100}
+    ]}});
+    let mut forged = definition.clone();
+    forged["event_rules"].as_array_mut().unwrap().push(json!({
+        "event":"urgent_work_order_inserted","delay":{"distribution":"uniform","min_minutes":1,"max_minutes":2}
+    }));
+    assert!(!register_definition(&db, forged).status.success());
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &site].concat(),
+    )
+    .await;
+    let tool = "apply_planning_intervention";
+    assert!(
+        control
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|spec| spec.name == tool)
+    );
+    assert!(
+        !host
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|spec| spec.name == tool)
+    );
+    let base = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-planning-interventions","version":1}),
+    )
+    .await;
+    let seeded = call(
+        &host,
+        "open_from_base",
+        json!({"run_id":base["run_id"],"seed":43,"idempotency_key":"plan-base"}),
+    )
+    .await;
+    assert_eq!(seeded["ok"], true, "{seeded}");
+    let run = &seeded["run_id"];
+    let advance = async |run: &Value, from, to| {
+        for minute in from..=to {
+            let receipt = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        }
+    };
+    advance(run, 1, 18).await;
+    let get_run = async || call(&host, "get_run", json!({"run_id":run})).await;
+    let before = get_run().await;
+    let initial = call(&control, "read_events", json!({"run_id":run})).await;
+    let arrivals: Vec<_> = initial["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "work_order_arrival")
+        .map(|event| format!("ARRIVAL-{}", event["cursor"]))
+        .collect();
+    assert_eq!(arrivals.len(), 3, "{initial}");
+    assert_eq!(
+        business(
+            &host,
+            run,
+            "get_work_order",
+            json!({"work_order":arrivals[0]})
+        )
+        .await["status"],
+        "running"
+    );
+    for order in &arrivals[1..] {
+        assert_eq!(
+            business(&host, run, "get_work_order", json!({"work_order":order})).await["status"],
+            "planned"
+        );
+    }
+
+    let write = json!({"run_id":run,"idempotency_key":"plan-urgent","expected_cursor":before["cursor"],
+        "intervention":{"action":"insert_urgent","priority":8,"due_minute":40}});
+    assert_eq!(
+        call(&host, tool, write.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let mut stale = write.clone();
+    stale["expected_cursor"] = json!(0);
+    assert_eq!(
+        call(&control, tool, stale).await["code"],
+        "VERSION_CONFLICT"
+    );
+    let (inserted, retry) = tokio::join!(
+        call(&control, tool, write.clone()),
+        call(&control, tool, write.clone())
+    );
+    assert_eq!(inserted["ok"], true, "{inserted}");
+    assert_eq!(retry, inserted);
+    let urgent = &inserted["work_order"];
+    let mut conflict = write;
+    conflict["intervention"]["due_minute"] = json!(41);
+    assert_eq!(
+        call(&control, tool, conflict).await["code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+
+    let mut cursor = inserted["cursor"].clone();
+    for (key, order, due) in [
+        ("plan-due", urgent.clone(), 56),
+        ("plan-baseline-due", json!("WO-1"), 90),
+        ("plan-unknown-due", json!(arrivals[1]), 140),
+    ] {
+        let changed = call(
+            &control,
+            tool,
+            json!({"run_id":run,"idempotency_key":key,"expected_cursor":cursor,
+            "intervention":{"action":"change_due","work_order":order,"due_minute":due}}),
+        )
+        .await;
+        assert_eq!(changed["effective_minute"], 18, "{changed}");
+        cursor = changed["cursor"].clone();
+    }
+    let changed_priority = json!({"run_id":run,"name":"set_dispatch_priority","authorization_ref":"planning-priority",
+        "arguments":{"work_order":arrivals[2],"priority":7,"expected_cursor":cursor,"idempotency_key":"plan-priority"}});
+    let raised = call(&host, "call_tool", changed_priority.clone()).await;
+    assert_eq!(raised["priority"], 7, "{raised}");
+    assert_eq!(call(&host, "call_tool", changed_priority).await, raised);
+
+    let inspect = async |target: &Value| {
+        let result = call(&control, "inspect_run", json!({"run_id":target})).await;
+        assert_eq!(result["replay_verified"], true, "{result}");
+        result["replay"].clone()
+    };
+    let evidence = inspect(run).await;
+    let events = evidence["timeline"]["events"].as_array().unwrap();
+    let planning: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event["kind"].as_str().unwrap(),
+                "urgent_work_order_inserted"
+                    | "work_order_due_changed"
+                    | "work_order_priority_changed"
+            )
+        })
+        .collect();
+    assert_eq!(planning.len(), 5, "{planning:?}");
+    assert_eq!(
+        planning[0]["payload"],
+        json!({
+            "work_order":urgent,"priority":8,"due_minute":40,"affected_work_orders":[
+                {"work_order":arrivals[1],"previous_rank":1,"new_rank":2},
+                {"work_order":arrivals[2],"previous_rank":2,"new_rank":3}
+            ]
+        })
+    );
+    assert_eq!(
+        planning[1]["payload"],
+        json!({
+            "work_order":urgent,"priority":8,"previous_due_minute":40,"due_minute":56,"effective_minute":18
+        })
+    );
+    assert_eq!(planning[2]["payload"]["previous_due_minute"], 80);
+    assert!(planning[3]["payload"]["previous_due_minute"].is_null());
+    assert_eq!(
+        planning[4]["payload"]["affected_work_orders"],
+        json!([
+            {"work_order":arrivals[2],"previous_rank":3,"new_rank":2},
+            {"work_order":arrivals[1],"previous_rank":2,"new_rank":3}
+        ])
+    );
+
+    let binding = [
+        &["--world-protocol", "--world-run", run.as_str().unwrap()][..],
+        &site,
+    ]
+    .concat();
+    let (legacy, _legacy) = connect_with_flags(&db, "0", &binding).await;
+    let (reader, _reader) = connect_with_flags(
+        &db,
+        "0",
+        &[&binding[..], &["--world-analysis-reads"]].concat(),
+    )
+    .await;
+    let denied = reader
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new(tool.to_owned()).with_arguments(serde_json::Map::new()),
+        )
+        .await;
+    assert!(denied.is_err());
+    for (site, target) in [("SITE-B", run.as_str().unwrap()), ("SITE-A", "absent-run")] {
+        let invalid = Command::new(acceptance_binary())
+            .args(["stdio", "--db"])
+            .arg(&db)
+            .args([
+                "--world-protocol",
+                "--world-analysis-reads",
+                "--world-run",
+                target,
+                "--production-site",
+                site,
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("Cannot bind the world"));
+    }
+    let start = before["event_cursor"].to_string();
+    let card = call(&reader, "world.describe", json!({})).await;
+    assert!(
+        card["capabilities"]["event_kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("urgent_work_order_inserted"))
+    );
+    assert!(
+        !reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|spec| spec.name == tool)
+    );
+    assert!(
+        call(&legacy, "world.subscribe", json!({"cursor":start})).await["events"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        call(
+            &host,
+            "read_events",
+            json!({"run_id":run,"after":before["event_cursor"]})
+        )
+        .await["events"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let page = call(
+        &reader,
+        "world.subscribe",
+        json!({"cursor":start,"limit":1}),
+    )
+    .await;
+    assert_eq!(page["events"][0]["payload"], planning[0]["payload"]);
+    let next = call(
+        &reader,
+        "world.subscribe",
+        json!({"cursor":page["next_cursor"]}),
+    )
+    .await;
+    for (public, fact) in next["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&planning[1..])
+    {
+        assert_eq!(public["payload"], fact["payload"]);
+    }
+    assert_eq!(next["events"].as_array().unwrap().len(), 4);
+    let query = async |arguments: Value| {
+        call(
+            &reader,
+            "world.query",
+            json!({"operation":"mes.work_order.read_plan","arguments":arguments}),
+        )
+        .await
+    };
+    let waterline = get_run().await;
+    assert_eq!(
+        query(json!({"work_order":urgent,"at_minute":17})).await["code"],
+        "NOT_VISIBLE"
+    );
+    assert_eq!(
+        query(json!({"work_order":urgent,"at_minute":18})).await["data"]["due_minute"],
+        56
+    );
+    assert_eq!(
+        query(json!({"work_order":"WO-1","at_minute":17})).await["data"]["due_minute"],
+        80
+    );
+    assert_eq!(
+        query(json!({"work_order":"WO-1","at_minute":18})).await["data"]["due_minute"],
+        90
+    );
+    assert_eq!(
+        query(json!({"work_order":urgent,"at_minute":19})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        query(json!({"work_order":urgent,"run_id":"another-run"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(get_run().await, waterline);
+
+    let checkpoint = call(&host, "save_snapshot", json!({"run_id":run,"expected_committed_minute":18,
+        "expected_event_cursor":waterline["event_cursor"],"expected_business_cursor":waterline["cursor"],
+        "idempotency_key":"planning-checkpoint"})).await;
+    assert_eq!(checkpoint["ok"], true, "{checkpoint}");
+    let resumed = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":checkpoint["snapshot_id"],
+        "idempotency_key":"planning-resume"}),
+    )
+    .await;
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    let fork = &resumed["run_id"];
+    for target in [run, fork] {
+        advance(target, 19, 32).await;
+        assert_eq!(
+            business(
+                &host,
+                target,
+                "get_work_order",
+                json!({"work_order":urgent})
+            )
+            .await["status"],
+            "running"
+        );
+    }
+    assert_eq!(inspect(run).await, inspect(fork).await);
+    assert_eq!(
+        query(json!({"work_order":"WO-1","at_minute":20})).await["data"]["due_minute"],
+        100
+    );
+
+    let disabled = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-cnc","version":1}),
+    )
+    .await;
+    let off = call(&control, tool, json!({"run_id":disabled["run_id"],"idempotency_key":"disabled",
+        "expected_cursor":0,"intervention":{"action":"insert_urgent","priority":8,"due_minute":40}})).await;
+    assert_eq!(off["code"], "PLANNING_INTERVENTION_UNAVAILABLE", "{off}");
+}

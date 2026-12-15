@@ -1339,7 +1339,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 28] = [
+pub const NAMES: [&str; 29] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1367,6 +1367,7 @@ pub const NAMES: [&str; 28] = [
     "open_from_base",
     "advance_run",
     "intervene_run",
+    "apply_planning_intervention",
     "inspect_run",
 ];
 
@@ -1540,6 +1541,33 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 json!({"run_id":text(),"action":text()}),
             ),
         ),
+        "apply_planning_intervention" => (
+            "apply_planning_intervention",
+            "Insert an urgent work order or revise a work order commitment",
+            false,
+            object(
+                &[
+                    "run_id",
+                    "idempotency_key",
+                    "expected_cursor",
+                    "intervention",
+                ],
+                json!({"run_id":text(),"idempotency_key":text(),
+                "expected_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                "intervention":{"type":"object","oneOf":[
+                    object(&["action","priority","due_minute"], json!({
+                        "action":{"type":"string","const":"insert_urgent"},
+                        "priority":{"type":"integer","minimum":1,"maximum":9},
+                        "due_minute":{"type":"integer","minimum":0,"maximum":i64::MAX}
+                    })),
+                    object(&["action","work_order","due_minute"], json!({
+                        "action":{"type":"string","const":"change_due"},
+                        "work_order":text(),
+                        "due_minute":{"type":"integer","minimum":0,"maximum":i64::MAX}
+                    }))
+                ]}}),
+            ),
+        ),
         "inspect_run" => (
             "inspect_run",
             "Inspect hidden evaluation state and replay controls",
@@ -1553,7 +1581,10 @@ pub fn gateway(name: &str) -> Option<Gateway> {
         description,
         read_only,
         input,
-        control: matches!(name, "advance_run" | "intervene_run" | "inspect_run"),
+        control: matches!(
+            name,
+            "advance_run" | "intervene_run" | "apply_planning_intervention" | "inspect_run"
+        ),
     })
 }
 

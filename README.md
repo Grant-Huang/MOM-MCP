@@ -33,6 +33,7 @@ python3 scripts/start_mom_mcp.py \
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
 - 受信 CNC 场景可按设备重放八态切换、班次和计划停机边界，以及部件故障与纠正维修。绑定站点和单次运行的只读通道可读会签的故障维修字段。 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [480 分钟验收](docs/acceptance/P25.md#八态切换与部件故障维修)
 - 受信质量分析可从已提交的模拟生产运行读取一次通过率、结案良率、待处置工单及批次隔离影响。通过 `stdio --world-execute --world-quality-analysis` 与站点配置启用。 [质量汇总验收](docs/acceptance/P25.md#质量管理者汇总与处置)
+- W-A 场景可启用受信急单插入、交期变更及排队顺位记录。计划读端按站点与运行绑定，相同提交可从控制端核对重放。 [计划验收](docs/acceptance/P25.md#急单与交期变更)
 - 受信场景可配置多物料到货日历、指定日取消或延期与库位间定时补货，按虚拟分钟核对供料事实和重放。 [到货与补货验收](docs/acceptance/P25.md#到货日历与定时补货)
 - 受信仓库总览按物料与库位核对在手、预留、隔离、可发、流水、库龄和覆盖天数。也可下钻缺料工单和盘点差。到货与定时补货按 DES 提交分钟过账。 [仓库收发存验收](docs/acceptance/P25.md#仓库管理者看板)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
