@@ -2192,3 +2192,11 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_47_work_order_stage_changeover_and_blockage_facts" }
+
+[[case]]
+id = "P25-48"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_48_lean_flow_and_overview_reads" }

@@ -198,6 +198,7 @@ impl Gateway {
             || crate::quality_analysis::is_read(self.name)
             || crate::planning::is_read(self.name)
             || crate::warehouse::is_read(self.name)
+            || crate::lean_analysis::is_read(self.name)
         {
             return access == ScenarioAccess::Execute;
         }
@@ -1308,6 +1309,7 @@ pub fn search(
     include_quality: bool,
     include_planning: bool,
     include_warehouse: bool,
+    include_lean: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1327,6 +1329,8 @@ pub fn search(
             .map(|name| (crate::planning::spec(name), &["计划", "准交", "交期", "延误", "planning"][..])))
         .chain(crate::warehouse::NAMES.into_iter().filter(|_| include_warehouse).map(|name|
             (warehouse_read_spec(name), &["仓库", "可发", "库存", "缺料", "warehouse"][..])))
+        .chain(crate::lean_analysis::TOOLS.into_iter().filter(|_| include_lean)
+            .map(|name| (crate::lean_analysis::spec(name), &["精益", "流动", "等待", "准交", "lean"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1493,6 +1497,16 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             let mut input = spec.input;
             input["properties"]["run_id"] = text();
             input["required"] = json!(["run_id"]);
+            (spec.name, spec.description, true, input)
+        }
+        name if crate::lean_analysis::is_read(name) => {
+            let spec = crate::lean_analysis::spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"]
+                .as_array_mut()
+                .expect("tool fields")
+                .push("run_id".into());
             (spec.name, spec.description, true, input)
         }
         PRODUCTION_TREND => {
