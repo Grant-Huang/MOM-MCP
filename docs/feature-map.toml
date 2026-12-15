@@ -2072,3 +2072,19 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_31_equipment_dashboard_reads_committed_run_evidence" }
+
+[[case]]
+id = "P25-32"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F09", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_32_quality_rework_replays_without_counting_scrap_as_good_output" }
+
+[[case]]
+id = "P25-33"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F05", "F06", "F09", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_33_first_article_failure_replays_from_measured_evidence" }
