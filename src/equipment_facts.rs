@@ -11,6 +11,8 @@ pub(crate) const CALENDAR_BOUNDARIES: &str = "equipment_planned_stop_boundaries"
 pub(crate) const STOPPED: &str = "cnc_equipment_stopped";
 pub(crate) const REPAIR_STARTED: &str = "cnc_repair_started";
 pub(crate) const REPAIR_COMPLETED: &str = "cnc_repair_completed";
+pub(crate) const CHANGEOVER_STARTED: &str = "cnc_changeover_started";
+pub(crate) const CHANGEOVER_COMPLETED: &str = "cnc_changeover_completed";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -152,8 +154,17 @@ struct DeviceState {
     fault: Option<FaultType>,
     repair: Option<Repair>,
     repair_sequence: u64,
+    changeover_sequence: u64,
+    active_changeover: Option<ActiveChangeover>,
     calendar: Calendar,
     activity: Option<Activity>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct ActiveChangeover {
+    id: String,
+    from_part: String,
+    to_part: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -358,7 +369,42 @@ impl Monitor {
                 changeover
                     .unwrap_or_else(|| frame.activity.get(asset).cloned().unwrap_or(Activity::Idle))
             };
-            if state.activity.as_ref() != Some(&next) {
+            let previous = state.activity.clone();
+            if previous.as_ref() != Some(&next) {
+                if let Activity::Changeover { from_part, to_part } = &next
+                    && !matches!(previous, Some(Activity::Changeover { .. }))
+                {
+                    state.changeover_sequence += 1;
+                    let id = format!("{asset}-CO-{}", state.changeover_sequence);
+                    timeline.record_observation(
+                        CHANGEOVER_STARTED,
+                        json!({
+                            "changeover_id":id,
+                            "equipment_id":asset,
+                            "from_part_number":from_part,
+                            "to_part_number":to_part
+                        }),
+                    )?;
+                    state.active_changeover = Some(ActiveChangeover {
+                        id,
+                        from_part: from_part.clone(),
+                        to_part: to_part.clone(),
+                    });
+                }
+                if matches!(previous, Some(Activity::Changeover { .. }))
+                    && !matches!(next, Activity::Changeover { .. })
+                    && let Some(active) = state.active_changeover.take()
+                {
+                    timeline.record_observation(
+                        CHANGEOVER_COMPLETED,
+                        json!({
+                            "changeover_id":active.id,
+                            "equipment_id":asset,
+                            "from_part_number":active.from_part,
+                            "to_part_number":active.to_part
+                        }),
+                    )?;
+                }
                 let mut change = serde_json::to_value(&next).expect("serializable equipment state");
                 change["asset"] = asset.as_str().into();
                 changes.push(change);
@@ -382,6 +428,13 @@ pub(crate) fn is_component_event(event: &Event) -> bool {
     ) && event.payload.get("component_id").is_some()
 }
 
+pub(crate) fn is_changeover_event(event: &Event) -> bool {
+    matches!(
+        event.kind.as_str(),
+        CHANGEOVER_STARTED | CHANGEOVER_COMPLETED
+    )
+}
+
 pub(crate) fn bound_component_payload(event: &Event) -> Value {
     let fields: &[&str] = match event.kind.as_str() {
         STOPPED => &["asset", "reason", "component_id", "fault_type"],
@@ -394,7 +447,13 @@ pub(crate) fn bound_component_payload(event: &Event) -> Value {
             "damage_reset",
             "damage_after_ratio",
         ],
-        _ => unreachable!("component event"),
+        CHANGEOVER_STARTED | CHANGEOVER_COMPLETED => &[
+            "changeover_id",
+            "equipment_id",
+            "from_part_number",
+            "to_part_number",
+        ],
+        _ => unreachable!("bound equipment event"),
     };
     Value::Object(
         fields

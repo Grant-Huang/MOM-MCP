@@ -557,6 +557,7 @@ impl Simulation {
                             | crate::warehouse_calendar::EVENT
                     )
                     && (bound || !equipment_facts::is_component_event(event))
+                    && (bound || !equipment_facts::is_changeover_event(event))
                     && (planning || !crate::planning_facts::EVENTS.contains(&event.kind.as_str())))
         };
         let mut events = self
@@ -583,7 +584,10 @@ impl Simulation {
                 let payload =
                     if !control && event.kind == crate::quality_facts::FIRST_ARTICLE_FAILED {
                         crate::quality_facts::bound_first_article(&event.payload)
-                    } else if !control && equipment_facts::is_component_event(event) {
+                    } else if !control
+                        && (equipment_facts::is_component_event(event)
+                            || equipment_facts::is_changeover_event(event))
+                    {
                         equipment_facts::bound_component_payload(event)
                     } else {
                         event.payload.clone()

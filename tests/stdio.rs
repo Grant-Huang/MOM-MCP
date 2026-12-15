@@ -17497,6 +17497,30 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
     assert!(started["payload"].get("damage_reset").is_none());
     assert_eq!(completed["payload"]["damage_reset"], true);
     assert_eq!(completed["payload"]["damage_after_ratio"], 0);
+    let changeover_started = visible
+        .iter()
+        .find(|event| event["kind"] == "cnc_changeover_started")
+        .unwrap();
+    let changeover_completed = visible
+        .iter()
+        .find(|event| event["kind"] == "cnc_changeover_completed")
+        .unwrap();
+    assert_eq!(changeover_started["minute"], 4);
+    assert_eq!(changeover_completed["minute"], 7);
+    assert_eq!(
+        changeover_started["payload"]["changeover_id"],
+        changeover_completed["payload"]["changeover_id"]
+    );
+    assert_eq!(
+        changeover_started["payload"],
+        json!({
+            "changeover_id":"VMC-03-CO-1",
+            "equipment_id":"VMC-03",
+            "from_part_number":"PART-A",
+            "to_part_number":"PART-B"
+        })
+    );
+    assert_eq!(changeover_completed["payload"]["equipment_id"], "VMC-03");
     assert!(
         visible
             .iter()
@@ -17504,8 +17528,10 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
     );
     let old = read(&legacy, &run).await;
     assert!(old["events"].as_array().unwrap().iter().all(|event| {
-        !event["kind"].as_str().unwrap().starts_with("equipment_")
+        let kind = event["kind"].as_str().unwrap();
+        !kind.starts_with("equipment_")
             && event["payload"].get("component_id").is_none()
+            && !matches!(kind, "cnc_changeover_started" | "cnc_changeover_completed")
     }));
     assert_eq!(read(&reader, fork).await["code"], "RUN_NOT_FOUND");
     assert_eq!(
