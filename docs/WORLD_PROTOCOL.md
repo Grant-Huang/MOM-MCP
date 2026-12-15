@@ -182,3 +182,9 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 - 人数池只含班组编号、人数、资格工序和班内可用时段，合计最多 500 人。数字端点是距班次起点的实际分钟。缺班组、资格、节拍、人工工时或照看比时省略相应字段。大于 1 的照看比缺依据时保留已登记比值，由宿主标为无法核验。只有所有工序的实际分配人数和设备工序的启用设备数齐备，才返回 `currentAllocation`。
 - 班次以冻结站点时区换算为带偏移时刻。班内设备可用段取其各自工位日历，计划停机取 `analysis_plan.planned_stops`。故障从本运行已提交事件配对，跨班次开始的故障亦纳入，未恢复故障截至已提交时刻。已到班次起点时，`shiftEventCursor` 可交给同一连接的 `world.subscribe` 从该班次起点续读。产品主数据或锚点班次不可用时，返回不可用快照。查询不改动台账或游标。
 - 响应沿用 World Protocol 的 64 KiB 上限，超限返回明确错误。关闭分析读取或移除新场景版本的登记即可撤回发现与访问。 [P25-36 验收](acceptance/P25.md#班次产能事实快照)
+
+## 受信仓库运行查询
+
+带冻结站点设置且配置了 `warehouse_plan` 的运行，在受信执行连接中提供 `read_warehouse_overview`、`read_stock_position`、`read_inventory_window`、`read_material_readiness` 和 `read_inventory_cycle_count`。工具支持 `search_tools`、`describe_tool`、直接调用及 `call_tool`。嵌套查询沿用外层 `run_id`。绑定只读连接沿用既有字段清单。
+
+仓库余额和齐套以当前已提交业务水位为准。收发存按 `from_minute` 与 `to_minute` 裁切，最长七天。续页使用 `next_offset`，同时传入上一页返回的 `business_cursor` 和 `committed_minute`，分别作为 `at_business_cursor` 与 `at_committed_minute`。续页保持筛选条件和时间窗一致。站点、运行或水位不符时拒绝。数量以业务单位的十进制字符串表示，缺少相应证据时字段为空。 [仓库口径与查询说明](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md#mock-mes-投影与查询)

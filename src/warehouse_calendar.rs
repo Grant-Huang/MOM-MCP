@@ -82,26 +82,26 @@ struct Adjustment {
     revised_minute: Option<u64>,
 }
 
-#[derive(Clone, Serialize)]
-struct Arrival {
-    schedule_id: String,
-    item_id: String,
-    lot_id: String,
-    quantity: String,
-    unit: String,
-    location: String,
-    planned_minute: u64,
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Arrival {
+    pub(crate) schedule_id: String,
+    pub(crate) item_id: String,
+    pub(crate) lot_id: String,
+    pub(crate) quantity: String,
+    pub(crate) unit: String,
+    pub(crate) location: String,
+    pub(crate) planned_minute: u64,
 }
 
-#[derive(Serialize)]
-struct Transfer {
-    transfer_id: String,
-    item_id: String,
-    lot_id: String,
-    quantity: String,
-    unit: String,
-    from_location: String,
-    to_location: String,
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Transfer {
+    pub(crate) transfer_id: String,
+    pub(crate) item_id: String,
+    pub(crate) lot_id: String,
+    pub(crate) quantity: String,
+    pub(crate) unit: String,
+    pub(crate) from_location: String,
+    pub(crate) to_location: String,
 }
 
 fn minute(day: u32, minute_of_day: u16) -> u64 {

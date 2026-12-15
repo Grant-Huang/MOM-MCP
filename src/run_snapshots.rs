@@ -80,8 +80,12 @@ pub(crate) struct SavedState {
     tables: BTreeMap<String, Vec<Value>>,
 }
 
-// Older version-one snapshots predate the optional quality analysis evidence.
-const OPTIONAL_TABLES: &[&str] = &["quality_analysis_facts"];
+// Older version-one snapshots may predate analysis tables.
+const OPTIONAL_TABLES: &[&str] = &[
+    "quality_analysis_facts",
+    "warehouse_commit_minutes",
+    "warehouse_event_postings",
+];
 
 impl SavedState {
     pub(crate) fn matches_format(&self) -> bool {

@@ -196,6 +196,7 @@ impl Gateway {
     pub fn available(&self, access: ScenarioAccess, bound_read: bool) -> bool {
         if crate::equipment_analysis::is_read(self.name)
             || crate::quality_analysis::is_read(self.name)
+            || crate::warehouse::is_read(self.name)
         {
             return access == ScenarioAccess::Execute;
         }
@@ -1230,12 +1231,69 @@ pub(crate) fn equipment_read_spec(name: &str) -> Spec {
     }
 }
 
+pub(crate) fn warehouse_read_spec(name: &str) -> Spec {
+    let (name, description) = match name {
+        "read_stock_position" => (
+            "read_stock_position",
+            "Read material balances by storage location and lot",
+        ),
+        "read_inventory_window" => (
+            "read_inventory_window",
+            "Reconcile stock movements and balances by storage location",
+        ),
+        "read_material_readiness" => (
+            "read_material_readiness",
+            "Read work order material requirements and shortages",
+        ),
+        "read_inventory_cycle_count" => (
+            "read_inventory_cycle_count",
+            "Compare cycle counts with the committed warehouse ledger",
+        ),
+        _ => (
+            "read_warehouse_overview",
+            "Read warehouse positions, stock movements, lot age and shortages",
+        ),
+    };
+    let number = json!({"type":"integer","minimum":0,"maximum":i64::MAX});
+    let mut properties = json!({
+      "from_minute":number,"to_minute":number,"item_id":text(),"location":text(),
+      "offset":number,"at_business_cursor":number,"at_committed_minute":number,
+      "limit":{"type":"integer","minimum":1,"maximum":100}
+    });
+    if name == "read_material_readiness" {
+        properties
+            .as_object_mut()
+            .expect("warehouse fields")
+            .remove("location");
+        properties["work_order"] = text();
+        properties["blocked_only"] = json!({"type":"boolean"});
+    }
+    Spec {
+        name,
+        description,
+        domain: "inventory",
+        effect: "read",
+        input: object(&[], properties),
+        output: json!({"type":"object"}),
+        preconditions: &["production_site_run"],
+        side_effect: "none",
+        errors: &[
+            "RUN_NOT_FOUND",
+            "INVALID_ARGUMENT",
+            "INVALID_CURSOR",
+            "WAREHOUSE_ANALYSIS_UNAVAILABLE",
+        ],
+        visibility: "run",
+    }
+}
+
 pub fn search(
     capabilities: impl Iterator<Item = Action>,
     args: &Map<String, Value>,
     include_trend: bool,
     include_equipment: bool,
     include_quality: bool,
+    include_warehouse: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1251,6 +1309,8 @@ pub fn search(
             .map(|name| (equipment_read_spec(name), &["设备", "维修", "停机", "equipment"][..])))
         .chain(crate::quality_analysis::TOOLS.into_iter().filter(|_| include_quality)
             .map(|name| (crate::quality_analysis::spec(name), &["质量", "检验", "quality"][..])))
+        .chain(crate::warehouse::NAMES.into_iter().filter(|_| include_warehouse).map(|name|
+            (warehouse_read_spec(name), &["仓库", "可发", "库存", "缺料", "warehouse"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1279,7 +1339,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 28] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1296,6 +1356,11 @@ pub const NAMES: [&str; 23] = [
     crate::quality_analysis::OBSERVATION,
     crate::quality_analysis::QUEUE,
     crate::quality_analysis::BATCH,
+    "read_warehouse_overview",
+    "read_stock_position",
+    "read_inventory_window",
+    "read_material_readiness",
+    "read_inventory_cycle_count",
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1391,6 +1456,13 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 .as_array_mut()
                 .unwrap()
                 .push("run_id".into());
+            (spec.name, spec.description, true, input)
+        }
+        name if crate::warehouse::is_read(name) => {
+            let spec = warehouse_read_spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"] = json!(["run_id"]);
             (spec.name, spec.description, true, input)
         }
         PRODUCTION_TREND => {

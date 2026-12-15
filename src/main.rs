@@ -34,6 +34,7 @@ mod simulation;
 mod smt;
 mod snapshots;
 mod transfers;
+mod warehouse;
 mod warehouse_calendar;
 mod web;
 mod wip;
