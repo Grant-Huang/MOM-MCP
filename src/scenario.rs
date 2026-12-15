@@ -2501,8 +2501,10 @@ impl Scenarios {
             let points = stored
                 .as_ref()
                 .map_or(Ok(Vec::new()), |state| state.good_output_points(after, end))?;
-            let mut series = vec![json!({"key":"good_output_cum","label":"累计合格产出","unit":"件",
-                "points":points})];
+            let mut series = vec![
+                json!({"key":"good_output_cum","label":"累计合格产出","unit":"件",
+                "points":points}),
+            ];
             if let (Some(settings), Some(setup), Some(plan)) = (
                 &snapshot,
                 &definition.manufacturing,

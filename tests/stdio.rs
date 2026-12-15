@@ -20820,29 +20820,12 @@ async fn p25_46_bound_trend_exposes_wip_and_overdue_series() {
     assert_eq!(series[2]["key"], "overdue_open_order_count");
     assert_eq!(series[3]["key"], "missing_due_order_count");
     assert_eq!(series[1]["unit"], "单");
-    assert_eq!(
-        series[1]["points"],
-        json!([[19, 2], [20, 2]]),
-        "{result}"
-    );
-    assert_eq!(
-        series[2]["points"],
-        json!([[19, 1], [20, 1]]),
-        "{result}"
-    );
-    assert_eq!(
-        series[3]["points"],
-        json!([[19, 1], [20, 1]]),
-        "{result}"
-    );
+    assert_eq!(series[1]["points"], json!([[19, 2], [20, 2]]), "{result}");
+    assert_eq!(series[2]["points"], json!([[19, 1], [20, 1]]), "{result}");
+    assert_eq!(series[3]["points"], json!([[19, 1], [20, 1]]), "{result}");
     for forbidden in [json!("missing-run")] {
         assert_eq!(
-            call(
-                &reader,
-                tool,
-                json!({"run_id":forbidden,"after_minute":0})
-            )
-            .await,
+            call(&reader, tool, json!({"run_id":forbidden,"after_minute":0})).await,
             json!({"ok":false,"code":"RUN_NOT_FOUND","field":"run_id"})
         );
     }
