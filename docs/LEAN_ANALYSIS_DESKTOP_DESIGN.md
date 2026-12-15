@@ -105,9 +105,9 @@
 
 | 职责 | DES | Mock MES |
 | --- | --- | --- |
-| 阶段时钟 | 产出工单阶段切换事实（等料/等设备/换型/加工/移交/待检/返工等） | 投影为可查询阶段区间，喂 `read_work_order_flow` |
-| 换型 | `setup_changeover` 或等价起止，带前后件种 | 换型台账；从「未归类」剔除 |
-| 缓冲/堵塞 | `buffer_full`/`buffer_empty` 或堵塞态切换 | WIP/堵塞查询 |
+| 阶段时钟 | 场景开关 `work_order_stages` 开启后产出 `work_order_stage_changed`（等料/等设备/加工/待检/返工；离开阶段时 `stage` 为空） | 投影为可查询阶段区间，喂 `read_work_order_flow` |
+| 换型 | 复用 `cnc_changeover_started` / `cnc_changeover_completed`（#258/#324） | 换型台账；从「未归类」剔除 |
+| 缓冲/堵塞 | 设备 `equipment_state_changes` 中的 `waiting_material` / `blocked`（本里程碑不另发明缓冲满空事件） | WIP/堵塞查询 |
 | 准交/供需 | 交期变更/急单事件（衔接 #258） | **到期集合汇总**、供需同 run 聚合 |
 | 三域事实 | 消费设备/质量/仓库事件，不重复造 | 同 run 拼装总览，缺域显式缺口 |
 
@@ -117,11 +117,13 @@
 
 ### DES 必达
 
-1. **工单阶段切换事实**：至少覆盖等料、等设备、加工、待检、返工；换型与移交有证据则纳入，否则阶段表显式不含该类。
+1. **工单阶段切换事实**：至少覆盖等料、等设备、加工、待检、返工；换型与移交有证据则纳入，否则阶段表显式不含该类。启用方式：场景定义 `work_order_stages: true`。事件名 `work_order_stage_changed`，字段 `work_order`、`stage`（可空）、可选 `previous_stage` / `work_center`。绑定只读发布另走 R3；当前仅受信控制/`inspect_run` 可见。
 2. **换型起止**（与 #258/#324 对齐）：含设备与前后零件号；占用设备时间可重放。
-3. **缓冲或堵塞事实**至少一种，支撑 WIP/瓶颈叙事。
+3. **缓冲或堵塞事实**至少一种，支撑 WIP/瓶颈叙事（本里程碑以设备待料/堵塞态切换为准）。
 4. 与既有到单、到料、工序完工观测、故障/质量事件兼容，重放一致。
 5. 不在 DES 内计算 KPI；只产出可审计时间边界。
+
+[阶段验收 P25-47](acceptance/P25.md#精益工单阶段与换型堵塞事实) · [#348](https://github.com/Grant-Huang/MOM-MCP/issues/348)
 
 ### Mock MES 必达
 

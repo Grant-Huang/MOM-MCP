@@ -47,6 +47,8 @@ python3 scripts/start_mom_mcp.py \
 
 绑定运行的生产趋势在累计合格产出之外，可在冻结分析计划后同窗读取在制工单数与超期未完工数，缺交期在制以独立序列标缺口。 [趋势验收 P25-46](docs/acceptance/P25.md#有运行绑定的只读生产趋势)
 
+启用 `work_order_stages` 的受信 CNC 场景可重放工单阶段切换，并与既有换型起止及设备待料/堵塞态一并核对；阶段事件目前仅控制侧可见。 [精益阶段验收 P25-47](docs/acceptance/P25.md#精益工单阶段与换型堵塞事实) · [精益桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。

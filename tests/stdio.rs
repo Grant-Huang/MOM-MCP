@@ -21053,3 +21053,165 @@ async fn p25_46_bound_trend_exposes_wip_and_overdue_series() {
         );
     }
 }
+
+#[tokio::test]
+async fn p25_47_work_order_stage_changeover_and_blockage_facts() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lean-stages.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-lean-stages");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{},
+        "VMC-02":{},
+        "VMC-03":{"changeovers":[{"from_minute":3,"to_minute":5,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let host_flags = [
+        "--world-execute",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    let base = open(&host, "wa-lean-stages").await;
+    let opened = call(
+        &host,
+        "open_from_base",
+        json!({"run_id":base,"seed":43,"idempotency_key":"lean-stages-seed"}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].clone();
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let (control, _control_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let inspect = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(inspect["replay_verified"], true, "{inspect}");
+    let events = inspect["replay"]["timeline"]["events"].as_array().unwrap();
+    let stages: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "work_order_stage_changed")
+        .collect();
+    assert!(
+        stages.iter().any(|event| {
+            event["payload"]["stage"] == "waiting_material"
+                && event["payload"]["work_order"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("ARRIVAL-")
+        }),
+        "{stages:?}"
+    );
+    assert!(
+        stages.iter().all(|event| {
+            let stage = event["payload"]["stage"].as_str();
+            stage.is_none()
+                || matches!(
+                    stage.unwrap(),
+                    "waiting_material"
+                        | "waiting_equipment"
+                        | "processing"
+                        | "waiting_quality"
+                        | "rework"
+                )
+        }),
+        "{stages:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "cnc_changeover_started"),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "cnc_changeover_completed"),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "equipment_state_changes"
+                && event["payload"]["changes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|change| {
+                        change["state"] == "waiting_material" || change["state"] == "blocked"
+                    })
+        }),
+        "{events:?}"
+    );
+
+    let control_page = call(&control, "read_events", json!({"run_id":run,"limit":100})).await;
+    assert!(
+        control_page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "work_order_stage_changed"),
+        "{control_page}"
+    );
+
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+            "--world-read-run",
+            run.as_str().unwrap(),
+        ],
+    )
+    .await;
+    let bound = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+    assert!(
+        bound["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["kind"] != "work_order_stage_changed"),
+        "{bound}"
+    );
+}

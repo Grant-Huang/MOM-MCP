@@ -46,6 +46,8 @@ pub struct Definition {
     order_arrival_template: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     planning_interventions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    work_order_stages: bool,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
     #[serde(default)]
@@ -232,6 +234,12 @@ impl Definition {
             let activity =
                 crate::mes::equipment_activity(tx, run, setup, &self.work_orders, config)?;
             if let Err(code) = state.record_equipment_states(activity) {
+                return Ok(Err(code));
+            }
+        }
+        if self.work_order_stages {
+            let stages = crate::mes::work_order_stages(tx, run, setup, &self.work_orders)?;
+            if let Err(code) = state.record_work_order_stages(stages) {
                 return Ok(Err(code));
             }
         }
@@ -2653,6 +2661,7 @@ impl Scenarios {
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
                     quality_facts: Vec::new(),
+                    work_order_stages: Vec::new(),
                     equipment,
                 }
             } else if name == "advance_run" {
@@ -2666,6 +2675,7 @@ impl Scenarios {
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
                     quality_facts: Vec::new(),
+                    work_order_stages: Vec::new(),
                     equipment: None,
                 }
             } else {

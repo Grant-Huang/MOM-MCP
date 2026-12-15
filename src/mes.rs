@@ -1813,6 +1813,85 @@ pub(crate) fn equipment_activity(
         .collect())
 }
 
+pub(crate) fn work_order_stages(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<BTreeMap<String, crate::work_order_stage_facts::Observation>> {
+    use crate::work_order_stage_facts::{Observation, Stage};
+    let state = load(tx, run, setup, orders)?;
+    let material_held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_holds WHERE run=?1 AND batch=?2)",
+        params![run, LOT],
+        |row| row.get(0),
+    )?;
+    let mut stages = BTreeMap::new();
+    for (id, order) in &state.orders {
+        if matches!(
+            order.phase,
+            Phase::Complete | Phase::Closed | Phase::Cancelled
+        ) {
+            continue;
+        }
+        let quality_blocked = crate::quality::blocking(tx, run, id)?.is_some();
+        let center = operation_center(order, order.step).map(str::to_owned);
+        let stage = if state.automatic_rework.contains_key(id) {
+            Some(Stage::Rework)
+        } else if quality_blocked
+            || (order.step == 2
+                && matches!(
+                    order.phase,
+                    Phase::Ready | Phase::Dispatched | Phase::Running | Phase::Paused
+                ))
+            || state.inspection_minutes_remaining.contains_key(id)
+        {
+            Some(Stage::WaitingQuality)
+        } else if order.phase == Phase::Running
+            && order.hold_reason.is_none()
+            && !material_held
+            && !operation_down(setup, state.equipment_down, order, order.step)
+        {
+            Some(Stage::Processing)
+        } else if material_held
+            || (order.phase == Phase::Planned
+                && available_stock(&state, setup, id) < setup.order_quantity(id))
+            || (!setup.issued_report_inputs
+                && order.step == 0
+                && matches!(
+                    order.phase,
+                    Phase::Ready | Phase::Dispatched | Phase::Running | Phase::Paused
+                )
+                && available_stock(&state, setup, id)
+                    < setup.order_quantity(id) - reported_quantity(&state.reports, id, 0))
+        {
+            Some(Stage::WaitingMaterial)
+        } else if matches!(
+            order.phase,
+            Phase::Ready | Phase::Dispatched | Phase::Paused
+        ) || operation_down(setup, state.equipment_down, order, order.step)
+            || center
+                .as_deref()
+                .is_some_and(|center| device_assignment(&state, setup, center, id).is_err())
+        {
+            Some(Stage::WaitingEquipment)
+        } else {
+            None
+        };
+        if let Some(stage) = stage {
+            stages.insert(
+                id.clone(),
+                Observation {
+                    work_order: id.clone(),
+                    stage: Some(stage),
+                    work_center: center,
+                },
+            );
+        }
+    }
+    Ok(stages)
+}
+
 pub fn project_receipts(
     tx: &Transaction<'_>,
     run: &str,
