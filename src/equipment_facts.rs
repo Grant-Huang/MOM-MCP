@@ -13,6 +13,8 @@ pub(crate) const REPAIR_STARTED: &str = "cnc_repair_started";
 pub(crate) const REPAIR_COMPLETED: &str = "cnc_repair_completed";
 pub(crate) const CHANGEOVER_STARTED: &str = "cnc_changeover_started";
 pub(crate) const CHANGEOVER_COMPLETED: &str = "cnc_changeover_completed";
+pub(crate) const HEALTH_WARNING: &str = "cnc_component_health_warning";
+const HEALTH_WARNING_RATIO: f64 = 0.70;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +158,7 @@ struct DeviceState {
     repair_sequence: u64,
     changeover_sequence: u64,
     active_changeover: Option<ActiveChangeover>,
+    health_warned: bool,
     calendar: Calendar,
     activity: Option<Activity>,
 }
@@ -269,6 +272,7 @@ impl Monitor {
                 state.random_failure_at = None;
                 state.fault = None;
                 state.repair = None;
+                state.health_warned = false;
             } else {
                 timeline.record_observation(REPAIR_STARTED, payload)?;
             }
@@ -303,6 +307,20 @@ impl Monitor {
                 )?);
             }
             state.running_minutes += 1;
+            if let Some(life) = component.wear_life_minutes.filter(|life| *life > 0) {
+                let ratio = state.running_minutes as f64 / life as f64;
+                if !state.health_warned && ratio > HEALTH_WARNING_RATIO {
+                    timeline.record_observation(
+                        HEALTH_WARNING,
+                        json!({
+                            "asset":asset,
+                            "component_id":component.id,
+                            "damage_ratio":ratio
+                        }),
+                    )?;
+                    state.health_warned = true;
+                }
+            }
             let fault = if component.wear_life_minutes == Some(state.running_minutes) {
                 Some((FaultType::Wear, "COMPONENT_WEAR"))
             } else if state.random_failure_at == Some(state.running_minutes) {
@@ -424,7 +442,7 @@ impl Monitor {
 pub(crate) fn is_component_event(event: &Event) -> bool {
     matches!(
         event.kind.as_str(),
-        STOPPED | REPAIR_STARTED | REPAIR_COMPLETED
+        STOPPED | REPAIR_STARTED | REPAIR_COMPLETED | HEALTH_WARNING
     ) && event.payload.get("component_id").is_some()
 }
 
@@ -447,6 +465,7 @@ pub(crate) fn bound_component_payload(event: &Event) -> Value {
             "damage_reset",
             "damage_after_ratio",
         ],
+        HEALTH_WARNING => &["asset", "component_id", "damage_ratio"],
         CHANGEOVER_STARTED | CHANGEOVER_COMPLETED => &[
             "changeover_id",
             "equipment_id",

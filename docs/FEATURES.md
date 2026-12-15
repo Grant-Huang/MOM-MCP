@@ -32,7 +32,7 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 | F08–F11 | 以工单、工序、质量、主数据、库存和谱系验证公共闭环。制造相关收货、备料、冻结、处置和纠正能查询阻塞及结果。版本、实际投入、台账与谱系可对账 | P8B–P9D，见 [公共验收门槛](acceptance/COMMON_MES_GATE.md) |
 | F13、F14 | 行业、履约策略、车间工艺可分别配置。五行业配置覆盖跨班执行、拒绝和恢复。跨车间样例验证合批、拆分、受影响对象冻结及其余订单继续流转 | P10 前先完成最小跨车间门槛；P10–P15 深化并总签收 |
 | F01、F02、F05、F12、F15 | 长周期操作沿用同一 run 的服务端时钟、事件游标与业务记录。公开发现、描述、直接调用和错误保持制造语义。各批验收台可运行已交付流程，临时适配器有可验证的替换计划 | P8B–P15，见 [长期运营验证](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LONG_RUNNING_MES_VALIDATION.md) 与 [验收与替换计划](TEST_AND_MOCK_PLAN.md) |
-| F05、F08、F09、F12 | 数控车间逐台记录八态切换、计划停机边界、部件故障维修及换型起止。提交分钟、事件与恢复后的重放一致，故障维修与换型明细按已会签的运行绑定范围读取 | P25-30，见 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [#258](https://github.com/Grant-Huang/MOM-MCP/issues/258) |
+| F05、F08、F09、F12 | 数控车间逐台记录八态切换、计划停机边界、部件故障维修、健康预警及换型起止。提交分钟、事件与恢复后的重放一致，故障维修、预警与换型明细按已会签的运行绑定范围读取 | P25-30，见 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [#256](https://github.com/Grant-Huang/MOM-MCP/issues/256) · [#258](https://github.com/Grant-Huang/MOM-MCP/issues/258) |
 | F05、F06、F09、F11、F12 | 检验区分首次与复检。质量事件提供返工设备占用和报废去向，受信端可重放，已会签的首件失败字段可经运行绑定读取 | P25-32、P25-33，见 [质量事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#检验与返工来源) |
 | F02、F05、F06、F08、F09、F11、F12 | 自动终检提供返工占机分钟、件数、次数和复检结局。站点及班次按同一时间口径汇总 | [P25-42](acceptance/P25.md#质量返工汇总) |
 | F02、F05、F08、F09、F11、F12 | 按已提交的检验、处置和材料证据读双轨良率、处置队列及批次隔离影响。缺数量、时间或返工证据时显示缺口 | [P25-34/35](acceptance/P25.md#质量管理者汇总与处置) |
