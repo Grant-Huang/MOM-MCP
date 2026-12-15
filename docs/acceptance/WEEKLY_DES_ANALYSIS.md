@@ -118,3 +118,12 @@ python -B scripts/check_weekly_equipment_dashboard.py target/weekly-des/equipmen
 使用种子 43 推进多设备 W-A 独立库，核对首班与七天窗口。将状态区间和缺口逐分钟对齐，将故障覆盖、恢复、计划重叠及他机完工与已提交事件对账。保养样本使用冻结计划。检验按工单回查，验证可计算设备的 OEE 三因子。快照恢复后再次读回两个窗口，并核对受信重放。使用 `--equipment-facts` 时，另外逐区间对账三台机床的 DES 切换批次。运行级绑定的越权调用拒绝、固定水位分页及维修幂等由 P25-30 和 P25-31 验证。
 
 实动采用已提交的 Mock 工序计时。缺少连续的实动历史、节拍或质量记录的设备保留相应空值。缺少切换来源的状态区间继续展示证据缺口。公开设备看板的授权另见 [#270](https://github.com/Grant-Huang/MOM-MCP/issues/270)。
+
+## 仓库管理者七天对账
+
+使用现有 W-A 七天固定种子和补料场景，在受信端核对首班与 10,080 分钟窗口。原料在 RAW-01 期初 2,550 件，到货 10 件，领用 2,560 件，期末 0 件，覆盖天数为 0。成品在 RAW-02 入库并结存 2,440 件，两库位账面轧差均为 0。核对原料台账、成品到货分钟和快照恢复后的读数。隔离与日历补货另见 [P25-40](P25.md#仓库管理者看板)。
+
+```bash
+cargo build --locked --release --bin mom-mcp
+python3 -B scripts/check_weekly_warehouse.py target/weekly-des/warehouse --binary target/release/mom-mcp
+```

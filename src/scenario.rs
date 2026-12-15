@@ -36,6 +36,8 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     analysis_plan: Option<crate::world_analysis::Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    warehouse_plan: Option<crate::warehouse::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     equipment_facts: Option<equipment_facts::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     warehouse_calendar: Option<crate::warehouse_calendar::Calendar>,
@@ -355,6 +357,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     anyhow::ensure!(identifier(&definition.model), "invalid model");
     if let Some(topology) = &definition.production_flow {
         topology.validate()?;
+    }
+    if let Some(plan) = &definition.warehouse_plan {
+        plan.validate(definition.manufacturing.as_ref())?;
     }
     if let Some(plan) = &definition.analysis_plan {
         plan.validate()?;
@@ -1336,6 +1341,7 @@ impl Scenarios {
         )?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
+        tx.execute_batch(crate::warehouse::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -1739,7 +1745,9 @@ impl Scenarios {
         if access == ScenarioAccess::Execute
             && name == "call_tool"
             && let Some(action) = args["name"].as_str().filter(|name| {
-                crate::equipment_analysis::is_read(name) || crate::quality_analysis::is_read(name)
+                crate::equipment_analysis::is_read(name)
+                    || crate::quality_analysis::is_read(name)
+                    || crate::warehouse::is_read(name)
             })
         {
             let mut parameters = args["arguments"]
@@ -1981,6 +1989,7 @@ impl Scenarios {
                 || name == PRODUCTION_TREND
                 || crate::equipment_analysis::is_read(name)
                 || crate::quality_analysis::is_read(name)
+                || crate::warehouse::is_read(name)
             {
                 TransactionBehavior::Deferred
             } else {
@@ -2215,7 +2224,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2262,6 +2271,54 @@ impl Scenarios {
                     .is_some_and(|inspection| inspection.quality_facts.is_some()),
             }
             .read(&tx, name, args);
+        }
+        let warehouse_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.warehouse_plan.is_some();
+        if name == "describe_tool"
+            && access == ScenarioAccess::Execute
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|name| crate::warehouse::is_read(name))
+        {
+            if !warehouse_reads {
+                return Ok(Err(reject("WAREHOUSE_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            return Ok(Ok(
+                json!({"ok":true,"tool":catalog::warehouse_read_spec(action)}),
+            ));
+        }
+        if crate::warehouse::is_read(name) {
+            let (Some(config), Some(settings)) = (&definition.warehouse_plan, &snapshot) else {
+                return Ok(Err(reject("WAREHOUSE_ANALYSIS_UNAVAILABLE", "run_id")));
+            };
+            // Include committed arrival orders in addition to the scenario's initial references.
+            let mut orders = definition.work_orders.clone();
+            if definition.order_arrival_template.is_some() {
+                let mut query =
+                    tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
+                for id in query.query_map([run], |row| row.get::<_, String>(0))? {
+                    orders.push(id?);
+                }
+            }
+            let warehouse = crate::warehouse::Run {
+                id: run,
+                site: settings.site(),
+                clock,
+                business_cursor: cursor,
+                config,
+                setup: definition.manufacturing.as_ref(),
+                shared_smt: definition
+                    .smt
+                    .as_ref()
+                    .filter(|setup| setup.shared_material),
+                orders: &orders,
+                plan: definition.analysis_plan.as_ref(),
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |s| s.timeline.events.as_slice()),
+            };
+            return warehouse.read(&tx, name, args);
         }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2502,6 +2559,18 @@ impl Scenarios {
                     json!({"ok":false,"code":"ADVANCE_LIMIT_REACHED","field":"target_minute","stop":stop}),
                 ));
             }
+            if definition.warehouse_plan.is_some() {
+                crate::warehouse::begin_postings(&tx, run, state.timeline.clock)?;
+                crate::warehouse::project_events(
+                    &tx,
+                    run,
+                    &state.timeline.events[committed_events..],
+                    state.timeline.clock,
+                    snapshot
+                        .as_ref()
+                        .and_then(RunSettings::default_receipt_inspection),
+                )?;
+            }
             if let Some(template) = &definition.order_arrival_template {
                 project_order_arrivals(
                     &tx,
@@ -2541,6 +2610,9 @@ impl Scenarios {
             }
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
+            }
+            if definition.warehouse_plan.is_some() {
+                crate::warehouse::finish_postings(&tx, run)?;
             }
             if target_minute.is_some() {
                 state.compact_host_minute();
@@ -2582,7 +2654,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, warehouse_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
