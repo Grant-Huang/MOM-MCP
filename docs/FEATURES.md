@@ -41,6 +41,7 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 | F02、F05、F08、F09、F10、F12 | 受信仓库查询按物料和库位提供可发与收发存对账，下钻批号、隔离和齐套缺口。到货与定时补货和业务游标同事务提交，支持快照恢复 | P25-39、P25-40，见 [仓库管理者看板](acceptance/P25.md#仓库管理者看板) |
 | F02、F05、F08、F09、F12 | 受信计划查询从同运行已提交的急单、改期、合格完工和库存证据核对准交、延误、顺位、齐套和积压 | P25-41、P25-44、P25-45，见 [计划管理者看板](acceptance/P25.md#计划管理者看板) |
 | F02、F05、F08、F12 | 绑定运行趋势在累计合格产出之外，按已提交分钟提供在制工单数、超期未完工数，并以缺交期序列标缺口 | [P25-46](acceptance/P25.md#有运行绑定的只读生产趋势) · [#257](https://github.com/Grant-Huang/MOM-MCP/issues/257) |
+| F05、F08、F12 | 精益桌面 DES：工单阶段切换、换型起止与设备待料/堵塞态可重放；阶段事件默认仅控制侧可见 | [P25-47](acceptance/P25.md#精益工单阶段与换型堵塞事实) · [#348](https://github.com/Grant-Huang/MOM-MCP/issues/348) |
 
 MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SETTINGS_DESIGN.md)
 

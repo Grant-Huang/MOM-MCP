@@ -41,6 +41,7 @@ mod warehouse;
 mod warehouse_calendar;
 mod web;
 mod wip;
+mod work_order_stage_facts;
 mod world;
 mod world_analysis;
 

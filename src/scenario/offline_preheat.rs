@@ -350,6 +350,7 @@ fn run_segment(
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
                     quality_facts: Vec::new(),
+                    work_order_stages: Vec::new(),
                     equipment: None,
                 },
                 &definition.event_rules,

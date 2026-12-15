@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::equipment_facts::{self, Activity, Minute, Monitor};
+use crate::work_order_stage_facts;
 use mom_des::{Model, Rule, Timeline};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -121,6 +122,8 @@ pub enum Command {
         inspection_completions: Vec<OperationCompletion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         quality_facts: Vec<crate::quality_facts::Fact>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        work_order_stages: Vec<work_order_stage_facts::Fact>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         equipment: Option<Minute>,
     },
@@ -175,11 +178,13 @@ impl Command {
                 assembly_completions,
                 inspection_completions,
                 quality_facts,
+                work_order_stages,
                 equipment: None,
             } if machining_completions.is_empty()
                 && assembly_completions.is_empty()
                 && inspection_completions.is_empty()
-                && quality_facts.is_empty() =>
+                && quality_facts.is_empty()
+                && work_order_stages.is_empty() =>
             {
                 Some(repetitions)
             }
@@ -196,6 +201,8 @@ pub struct Simulation {
     host_history: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) equipment: Option<Monitor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) work_order_stages: Option<work_order_stage_facts::Monitor>,
 }
 
 impl Simulation {
@@ -205,6 +212,7 @@ impl Simulation {
             commands: Vec::new(),
             host_history: true,
             equipment: None,
+            work_order_stages: None,
         }
     }
 
@@ -226,6 +234,7 @@ impl Simulation {
             commands: vec![],
             host_history: false,
             equipment: None,
+            work_order_stages: None,
         })
     }
 
@@ -279,6 +288,7 @@ impl Simulation {
                 assembly_completions,
                 inspection_completions,
                 quality_facts,
+                work_order_stages,
                 equipment,
                 ..
             } => {
@@ -331,6 +341,7 @@ impl Simulation {
                         monitor.record_states(&mut self.timeline, &minute.current)?;
                     }
                 }
+                self.apply_work_order_stages(work_order_stages)?;
                 status
             }
             Command::FirstArticleFailure { payload } => {
@@ -433,6 +444,45 @@ impl Simulation {
         Ok(())
     }
 
+    fn apply_work_order_stages(
+        &mut self,
+        facts: &[work_order_stage_facts::Fact],
+    ) -> Result<(), &'static str> {
+        if facts.is_empty() {
+            return Ok(());
+        }
+        let monitor = self
+            .work_order_stages
+            .get_or_insert_with(work_order_stage_facts::Monitor::new);
+        for fact in facts {
+            self.timeline
+                .record_observation(work_order_stage_facts::CHANGED, fact.payload())?;
+        }
+        monitor.apply_recorded(facts);
+        Ok(())
+    }
+
+    pub(crate) fn record_work_order_stages(
+        &mut self,
+        observed: BTreeMap<String, work_order_stage_facts::Observation>,
+    ) -> Result<(), &'static str> {
+        let monitor = self
+            .work_order_stages
+            .get_or_insert_with(work_order_stage_facts::Monitor::new);
+        let facts = monitor.sync(&mut self.timeline, observed)?;
+        if facts.is_empty() {
+            return Ok(());
+        }
+        let Some(Command::Advance {
+            work_order_stages, ..
+        }) = self.commands.last_mut()
+        else {
+            return Err("ADVANCE_REQUIRED");
+        };
+        work_order_stages.extend(facts);
+        Ok(())
+    }
+
     pub(crate) fn record_equipment_work(
         &mut self,
         worked: BTreeSet<String>,
@@ -524,6 +574,9 @@ impl Simulation {
             .equipment
             .as_ref()
             .map(|monitor| Monitor::new(monitor.config.clone()));
+        if self.work_order_stages.is_some() {
+            replay.work_order_stages = Some(work_order_stage_facts::Monitor::new());
+        }
         for command in &self.commands {
             for _ in 0..command.repetitions() {
                 replay
@@ -534,7 +587,9 @@ impl Simulation {
         Ok(
             serde_json::to_value(replay.timeline)? == serde_json::to_value(&self.timeline)?
                 && serde_json::to_value(replay.equipment)?
-                    == serde_json::to_value(&self.equipment)?,
+                    == serde_json::to_value(&self.equipment)?
+                && serde_json::to_value(&replay.work_order_stages)?
+                    == serde_json::to_value(&self.work_order_stages)?,
         )
     }
 
@@ -558,6 +613,7 @@ impl Simulation {
                     )
                     && (bound || !equipment_facts::is_component_event(event))
                     && (bound || !equipment_facts::is_changeover_event(event))
+                    && !work_order_stage_facts::is_stage_event(&event.kind)
                     && (planning || !crate::planning_facts::EVENTS.contains(&event.kind.as_str())))
         };
         let mut events = self
