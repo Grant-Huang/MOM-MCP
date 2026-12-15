@@ -832,6 +832,8 @@ struct State {
     inspection_minutes_remaining: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "priority_is_default")]
     automatic_inspections: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    equipment_activity: BTreeMap<String, crate::equipment_analysis::Activity>,
     reports: Vec<Report>,
     ledger: Vec<Value>,
     receipt_cursor: Option<usize>,
@@ -858,6 +860,7 @@ impl State {
             assembly_minutes_remaining: BTreeMap::new(),
             inspection_minutes_remaining: BTreeMap::new(),
             automatic_inspections: 0,
+            equipment_activity: BTreeMap::new(),
             reports: vec![],
             ledger: vec![],
             receipt_cursor: None,
@@ -1173,6 +1176,31 @@ pub(crate) fn project_operation_starts(
     Ok(())
 }
 
+pub(crate) fn equipment_evidence(
+    tx: &Transaction<'_>,
+    run: &str,
+) -> anyhow::Result<crate::equipment_analysis::Evidence> {
+    let saved: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(saved
+        .as_deref()
+        .map(serde_json::from_str::<State>)
+        .transpose()?
+        .map_or_else(crate::equipment_analysis::Evidence::default, |state| {
+            crate::equipment_analysis::Evidence {
+                activity: state.equipment_activity,
+                released_routes: state
+                    .orders
+                    .into_iter()
+                    .filter_map(|(id, order)| Some((id, order.route_version?)))
+                    .collect(),
+            }
+        }))
+}
+
 pub(crate) fn project_operation_completions(
     tx: &Transaction<'_>,
     run: &str,
@@ -1221,6 +1249,23 @@ pub(crate) fn project_operation_completions(
         })
         .cloned()
         .collect();
+    let mut tracking_started = false;
+    if let Some(centers) = &setup.work_centers {
+        for device in setup
+            .devices_by_center
+            .iter()
+            .filter(|(center, _)| eligible_center(setup, &centers[step], center))
+            .flat_map(|(_, devices)| devices)
+        {
+            if !state.equipment_activity.contains_key(device) {
+                state.equipment_activity.insert(
+                    device.clone(),
+                    crate::equipment_analysis::Activity::new(minute as u64),
+                );
+                tracking_started = true;
+            }
+        }
+    }
     for id in active {
         let order = &state.orders[&id];
         let (Some(center), Some(device)) = (
@@ -1238,6 +1283,9 @@ pub(crate) fn project_operation_completions(
             continue;
         }
         worked = true;
+        if let Some(activity) = state.equipment_activity.get_mut(device) {
+            activity.record(minute as u64);
+        }
         let timers = match operation {
             TimedOperation::Machining => &mut state.machining_minutes_remaining,
             TimedOperation::Assembly => &mut state.assembly_minutes_remaining,
@@ -1306,7 +1354,7 @@ pub(crate) fn project_operation_completions(
         }
         completions.push(completion);
     }
-    if worked {
+    if worked || tracking_started {
         store(tx, run, &state)?;
     }
     if cursor != initial_cursor {

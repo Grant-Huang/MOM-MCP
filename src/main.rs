@@ -1,6 +1,7 @@
 mod assembly;
 mod bom;
 mod catalog;
+mod equipment_analysis;
 mod fabrication;
 mod finished_output;
 mod genealogy;

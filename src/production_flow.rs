@@ -85,6 +85,14 @@ impl Topology {
             .collect()
     }
 
+    pub(crate) fn center_line(&self, center: &str) -> Option<&str> {
+        self.work_centers
+            .iter()
+            .find(|row| row.id == center)?
+            .line
+            .as_deref()
+    }
+
     pub(crate) fn device_center(&self, id: &str) -> Option<&str> {
         self.devices
             .iter()

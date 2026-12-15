@@ -1470,6 +1470,22 @@ impl Scenarios {
                 return self.invoke(PRODUCTION_TREND, parameters, access);
             }
         }
+        if access == ScenarioAccess::Execute
+            && name == "call_tool"
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|name| crate::equipment_analysis::is_read(name))
+        {
+            let mut parameters = args["arguments"]
+                .as_object()
+                .expect("validated arguments")
+                .clone();
+            if parameters.contains_key("run_id") {
+                return Ok(Rejection::invalid("run_id").json());
+            }
+            parameters.insert("run_id".into(), args["run_id"].clone());
+            return self.invoke(action, parameters, access);
+        }
         let authorization = if access == ScenarioAccess::Execute && name == "call_tool" && write {
             let Some(reference) = args.get("authorization_ref").and_then(Value::as_str) else {
                 return Ok(reject("APPROVAL_REQUIRED", "authorization_ref").json());
@@ -1695,7 +1711,10 @@ impl Scenarios {
 
         let run = args["run_id"].as_str().unwrap();
         let tx = conn.transaction_with_behavior(
-            if access == ScenarioAccess::ReadOnly || name == PRODUCTION_TREND {
+            if access == ScenarioAccess::ReadOnly
+                || name == PRODUCTION_TREND
+                || crate::equipment_analysis::is_read(name)
+            {
                 TransactionBehavior::Deferred
             } else {
                 TransactionBehavior::Immediate
@@ -1920,7 +1939,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -1932,6 +1951,54 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        let equipment_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.production_flow.is_some()
+            && definition.manufacturing.is_some();
+        if name == "describe_tool"
+            && access == ScenarioAccess::Execute
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|name| crate::equipment_analysis::is_read(name))
+        {
+            if !equipment_reads {
+                return Ok(Err(reject("EQUIPMENT_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            return Ok(Ok(
+                json!({"ok":true,"tool":catalog::equipment_read_spec(action)}),
+            ));
+        }
+        if crate::equipment_analysis::is_read(name) {
+            let (Some(topology), Some(settings), Some(setup)) = (
+                &definition.production_flow,
+                &snapshot,
+                &definition.manufacturing,
+            ) else {
+                return Ok(Err(reject("EQUIPMENT_ANALYSIS_UNAVAILABLE", "run_id")));
+            };
+            let fault_source = (setup.equipment_events && definition.model == mom_model_cnc::ID)
+                .then(|| {
+                    definition.model_parameters["asset"]
+                        .as_str()
+                        .unwrap_or(setup.equipment_asset())
+                });
+            let dashboard = crate::equipment_analysis::Run {
+                id: run,
+                topology,
+                settings,
+                plan: definition.analysis_plan.as_ref(),
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |s| s.timeline.events.as_slice()),
+                clock,
+                minute_history: stored
+                    .as_ref()
+                    .is_some_and(Simulation::has_host_minute_history),
+                evidence: crate::mes::equipment_evidence(&tx, run)?,
+                fault_source,
+            };
+            return dashboard.read(name, args);
+        }
         if name == PRODUCTION_TREND {
             if !definition
                 .manufacturing
@@ -2189,7 +2256,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
