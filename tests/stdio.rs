@@ -21475,3 +21475,117 @@ async fn p25_49_planning_stage_attribution_on_open_orders() {
         "{orders}"
     );
 }
+
+#[test]
+fn world_catalog_json_lists_mutex_site_and_reason_codes() {
+    let output = std::process::Command::new(acceptance_binary())
+        .args(["world-catalog", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let catalog: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(catalog["ok"], true);
+    assert_eq!(catalog["reason_code"], "not_enabled");
+    assert_eq!(catalog["catalog_version"], "1");
+
+    let entries = catalog["entries"].as_array().unwrap();
+    assert!(!entries.is_empty());
+
+    let archive = entries
+        .iter()
+        .find(|row| row["id"] == "mes.production.read_archive_trend")
+        .unwrap();
+    assert_eq!(archive["enable_flags"], json!(["--world-archive-reads"]));
+    assert_eq!(archive["separate_connection"], true);
+    assert!(
+        archive["conflicts_with_flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "--world-analysis-reads")
+    );
+    assert!(
+        archive["conflicts_with_flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "--world-equipment-list")
+    );
+    assert!(
+        archive["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "production_site_binding")
+    );
+
+    let capacity = entries
+        .iter()
+        .find(|row| row["id"] == "mes.production.read_shift_capacity_snapshot")
+        .unwrap();
+    assert!(
+        capacity["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "analysis_plan.shift_capacity")
+    );
+
+    for row in entries {
+        assert_eq!(row["reason_code"], "not_enabled");
+        assert_eq!(row["maturity"], "prototype");
+        assert!(row.get("id").and_then(Value::as_str).is_some());
+        assert!(row.get("label").and_then(Value::as_str).is_some());
+        assert!(
+            row["enable_flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|flag| flag.as_str().unwrap().starts_with("--"))
+        );
+    }
+
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    for leak in ["token", "MOM_ODOO", "/srv/", "password", "secret"] {
+        assert!(
+            !text
+                .to_ascii_lowercase()
+                .contains(&leak.to_ascii_lowercase()),
+            "catalog leaked {leak}"
+        );
+    }
+
+    let help = String::from_utf8(
+        std::process::Command::new(acceptance_binary())
+            .args(["stdio", "--help"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    for flag in catalog["stdio_enable_flags"].as_array().unwrap() {
+        let name = flag.as_str().unwrap();
+        assert!(
+            help.contains(name),
+            "stdio --help missing catalog switch {name}"
+        );
+    }
+    assert!(!help.contains("--world-card-v1-2"));
+
+    let rejected = std::process::Command::new(acceptance_binary())
+        .args(["stdio", "--db", "probe.sqlite3", "--world-card-v1-2"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("--world-card-v1-2")
+            || stderr.contains("unexpected argument")
+            || stderr.contains("unexpected"),
+        "{stderr}"
+    );
+}
