@@ -345,6 +345,10 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     }
     if let Some(plan) = &definition.analysis_plan {
         plan.validate()?;
+        crate::shift_capacity::Registration::validate_all(
+            &plan.shift_capacity,
+            definition.production_flow.as_ref(),
+        )?;
     }
     if let Some(config) = &definition.equipment_facts {
         let (Some(setup), Some(topology)) =
@@ -1483,6 +1487,20 @@ impl Scenarios {
         Ok(None)
     }
 
+    pub(crate) fn has_shift_capacity(&self, run: &str) -> anyhow::Result<bool> {
+        let has_plan = self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_array_length(d.definition, '$.analysis_plan.shift_capacity') > 0
+            )",
+            [run],
+            |row| row.get(0),
+        )?;
+        Ok(has_plan)
+    }
+
     // A single read transaction supplies the frozen definition, settings and committed waterline.
     pub(crate) fn read_world_analysis(
         &self,
@@ -1519,15 +1537,31 @@ impl Scenarios {
                 row.get(0)
             })
             .optional()?;
-        let clock = serialized
+        let simulation = serialized
             .as_deref()
             .map(serde_json::from_str::<Simulation>)
-            .transpose()?
-            .map_or(0, |state| state.timeline.clock);
+            .transpose()?;
+        let clock = simulation.as_ref().map_or(0, |state| state.timeline.clock);
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
         Ok(match read {
             Read::Equipment => unreachable!("equipment is read from frozen topology"),
+            Read::ShiftCapacity(selection) => {
+                let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {
+                    return Ok(None);
+                };
+                crate::shift_capacity::Source {
+                    run,
+                    clock,
+                    settings: &settings,
+                    topology,
+                    plan,
+                    events: simulation
+                        .as_ref()
+                        .map_or(&[], |state| state.timeline.events.as_slice()),
+                }
+                .snapshot(&tx, &selection)?
+            }
             Read::Order { id, at_minute } => {
                 let Some(setup) = definition.manufacturing.as_ref() else {
                     return Ok(None);

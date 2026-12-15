@@ -136,13 +136,15 @@ impl World {
     pub fn new(
         scenarios: Scenarios,
         run: String,
-        query_access: world_analysis::Access,
+        mut query_access: world_analysis::Access,
     ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
         anyhow::ensure!(
             !query_access.enabled() || site.is_some(),
             "Named queries require a site-bound run"
         );
+        query_access.shift_capacity =
+            query_access.analysis && scenarios.has_shift_capacity(&run)?;
         let world = Self {
             scenarios,
             run,

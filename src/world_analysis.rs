@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::scenario::Scenarios;
+use crate::{scenario::Scenarios, shift_capacity};
 
 pub(crate) const QUERY: &str = "world.query";
 const ORDER: &str = "mes.work_order.read_plan";
@@ -21,6 +21,7 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 pub(crate) struct Access {
     pub analysis: bool,
     pub equipment: bool,
+    pub shift_capacity: bool,
 }
 
 impl Access {
@@ -40,6 +41,8 @@ pub(crate) struct Plan {
     planned_stops: BTreeMap<String, Vec<Window>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preventive_tasks: BTreeMap<String, Vec<PreventiveTask>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) shift_capacity: Vec<shift_capacity::Registration>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -126,6 +129,34 @@ impl Plan {
         Ok(())
     }
 
+    pub(crate) fn shift_capacity(
+        &self,
+        selection: &shift_capacity::Selection,
+    ) -> Option<&shift_capacity::Registration> {
+        self.shift_capacity
+            .iter()
+            .find(|entry| entry.matches(selection))
+    }
+
+    pub(crate) fn capacity_cycle_seconds(
+        &self,
+        class: &str,
+        operation: &str,
+        route_version: &str,
+        unit: &str,
+    ) -> Option<(f64, &str)> {
+        let row = self.standards.iter().find(|row| {
+            row.equipment_class == class
+                && row.operation == operation
+                && row.route_version == route_version
+                && row.quantity_unit == unit
+        })?;
+        Some((
+            row.standard_cycle_seconds as f64 / row.cycle_quantity as f64,
+            &row.standard_source_ref,
+        ))
+    }
+
     pub(crate) fn due_at(&self, id: &str, minute: u64) -> Option<u64> {
         self.due
             .get(id)?
@@ -165,6 +196,7 @@ pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route:
 }
 
 pub(crate) enum Read {
+    ShiftCapacity(shift_capacity::Selection),
     Equipment,
     Order {
         id: String,
@@ -216,6 +248,10 @@ fn parse<T: DeserializeOwned>(value: &Value) -> Option<T> {
 
 fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
     match operation {
+        shift_capacity::OPERATION if access.shift_capacity => {
+            let args: shift_capacity::Selection = parse(args)?;
+            (identifier(&args.line) && identifier(&args.shift)).then_some(Read::ShiftCapacity(args))
+        }
         EQUIPMENT if access.equipment && args.as_object().is_some_and(Map::is_empty) => {
             Some(Read::Equipment)
         }
@@ -279,7 +315,18 @@ pub(crate) fn call(
     if data["error"] == "INVALID_ARGUMENT" {
         return Ok(invalid());
     }
-    let result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":now(),"data":data,"truncated":false});
+    if data["error"] == "WORLD_UNAVAILABLE" {
+        return Ok(error(
+            "WORLD_UNAVAILABLE",
+            "The registered shift facts are incomplete",
+        ));
+    }
+    let as_of = if operation == shift_capacity::OPERATION {
+        data["asOf"].as_str().map(str::to_owned).unwrap_or_else(now)
+    } else {
+        now()
+    };
+    let result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,"data":data,"truncated":false});
     if serde_json::to_vec(&result)?.len() > MAX_RESPONSE_BYTES {
         return Ok(error(
             "WORLD_UNAVAILABLE",
@@ -337,6 +384,35 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
         json!({"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"}),
         json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"}),
     ];
+    if access.shift_capacity {
+        let mut capacity = operation(
+            site,
+            shift_capacity::OPERATION,
+            "读取班次产能快照",
+            "shift_capacity",
+            json!([
+                text_param("line"),
+                text_param("shift"),
+                text_param("local_date")
+            ]),
+            json!([
+                field("shift", "object", "班次起止时刻与站点时区", false),
+                field(
+                    "shiftEventCursor",
+                    "string",
+                    "从班次起点续读本运行的事件游标",
+                    true
+                ),
+                field("demand", "object", "已登记需求与计划版本", false),
+                field("processes", "array", "工序及已登记标准工时", false),
+                field("devices", "array", "设备与已提交日历扣减", false),
+                field("personnel", "object", "已登记班组人数与资格", true),
+                field("currentAllocation", "object", "已登记的班次分配", true)
+            ]),
+        );
+        capacity["produces"] = json!(shift_capacity::CONTRACT);
+        operations.push(capacity);
+    }
     if access.analysis {
         operations.extend([
             operation(

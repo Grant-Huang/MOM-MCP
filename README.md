@@ -37,6 +37,8 @@ python3 scripts/start_mom_mcp.py \
 
 本地受信执行连接可读取设备总览和状态区间。启用设备事实的机床可按已提交的八态切换对账。 [设备管理者看板](docs/acceptance/P25.md#设备管理者看板)
 
+绑定分析连接可读取按产线、班次和日期登记的产能事实快照，供 AgentPod 试算。 [登记与读取](docs/WORLD_PROTOCOL.md#班次产能快照)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。
