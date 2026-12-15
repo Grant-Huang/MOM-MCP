@@ -4517,13 +4517,24 @@ fn run_assembly_material_scenario(version: u64) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn p9c_18_partial_lot_transfers() {
-    operation_issue_scenarios(&[
-        ("cnc", 34, "WO-1", "machining", "MACH-01"),
-        ("assembly", 28, "WO-E", "build", "CELL-A"),
-    ])
-    .await;
+#[test]
+fn p9c_18_partial_lot_transfers() {
+    // The shared inventory and quality flow composes large futures in debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(operation_issue_scenarios(&[
+                    ("cnc", 34, "WO-1", "machining", "MACH-01"),
+                    ("assembly", 28, "WO-E", "build", "CELL-A"),
+                ]));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 async fn partial_lot_transfer(
@@ -5234,7 +5245,8 @@ fn run_wip_scenario_with_quality(version: u64, quality_recovery: Option<QualityC
                 .unwrap()
                 .block_on(async move {
                     let scenarios = [("cnc", version, "WO-1", "machining", "MACH-01")];
-                    let flow = operation_issue_scenarios_with_quality(&scenarios, quality_recovery);
+                    let flow =
+                        operation_issue_scenarios_with_quality(&scenarios, quality_recovery, false);
                     if version == 45 && quality_recovery == Some(QualityCheckpoint::Replenishment) {
                         capture_p9d_evidence("p9d-cnc-closure.json", flow).await;
                     } else {
@@ -6511,6 +6523,11 @@ async fn cnc_machining_inspections(
     run: &Value,
     order: &str,
     recovery: bool,
+    quality_facts: bool,
+    dashboard: Option<(
+        &RunningService<RoleClient, ()>,
+        &RunningService<RoleClient, ()>,
+    )>,
 ) {
     let invoke = async |name: &str, args| business(client, run, name, args).await;
     let cursor = async || call(client, "get_run", json!({"run_id":run})).await["cursor"].clone();
@@ -6559,17 +6576,158 @@ async fn cnc_machining_inspections(
             "value":value,"unit":"mm","lower_limit":1,"upper_limit":2}),
         )
         .await;
-        let result = apply(
-            "complete_inspection",
-            &format!("complete-{id}"),
-            json!({"inspection_id":id}),
-        )
-        .await;
+        let result = if quality_facts {
+            let request = json!({"inspection_id":id,"expected_cursor":cursor().await,
+                "idempotency_key":format!("complete-{id}")});
+            let receipt = invoke("complete_inspection", request.clone()).await;
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(invoke("complete_inspection", request).await, receipt);
+            receipt
+        } else {
+            apply(
+                "complete_inspection",
+                &format!("complete-{id}"),
+                json!({"inspection_id":id}),
+            )
+            .await
+        };
         (created, result)
     };
-    let (created, result) = inspect("FIRST", first_id, 1.5, None).await;
+    let initial = if dashboard.is_some() || quality_facts {
+        3.0
+    } else {
+        1.5
+    };
+    let (created, result) = inspect("FIRST", first_id, initial, None).await;
     assert_eq!(created["machining_inspection"]["kind"], "first_article");
-    assert_eq!(result["inspection"]["status"], "passed");
+    if let Some((host, reader)) = dashboard {
+        assert_eq!(result["inspection"]["status"], "failed");
+        let queue = call(
+            host,
+            "read_quality_disposition_queue",
+            json!({"run_id":run}),
+        )
+        .await;
+        assert_eq!(
+            queue["items"][0]["first_article_not_recovered"], true,
+            "{queue}"
+        );
+        assert_eq!(
+            queue["items"][0]["failed_characteristics"],
+            json!(["width"])
+        );
+        assert_eq!(queue["items"][0]["age_minutes"], 0);
+        let mut attempt = report(9, "1");
+        attempt["expected_cursor"] = cursor().await;
+        attempt["idempotency_key"] = json!("failed-first-piece-report");
+        let denied = json!({"run_id":run,"name":"post_operation_report","authorization_ref":"approved-report",
+            "arguments":attempt});
+        for _ in 0..2 {
+            assert_eq!(
+                call(host, "call_tool", denied.clone()).await["code"],
+                "QUALITY_HOLD"
+            );
+        }
+        assert_eq!(cursor().await, attempt["expected_cursor"]);
+        let receipt = invoke(
+            "complete_inspection",
+            json!({"inspection_id":"FIRST","idempotency_key":"complete-FIRST",
+            "expected_cursor":result["cursor"].as_i64().unwrap()-1}),
+        )
+        .await;
+        assert_eq!(receipt, result);
+        let events = call(reader, "read_events", json!({"run_id":run})).await;
+        let failures: Vec<_> = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "first_article_inspection_failed")
+            .collect();
+        assert_eq!(failures.len(), 1, "{events}");
+        assert_eq!(failures[0]["payload"]["inspection_id"], "FIRST");
+        assert_eq!(failures[0]["payload"]["wip_batch_id"], *first_id);
+
+        assert_eq!(failures[0]["payload"].as_object().unwrap().len(), 6);
+        let cross_run = call(reader, "read_events", json!({"run_id":"unbound"})).await;
+        assert_eq!(cross_run["code"], "RUN_NOT_FOUND");
+        let replay = call(client, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(replay["replay_verified"], true, "{replay}");
+
+        let review = json!({"inspection_id":"FIRST","responsible":"QA-01","reason":"first article review","evidence":"QA-MEASURE"});
+        apply("open_nonconformance", "first-open", review.clone()).await;
+        apply("place_quality_hold", "first-hold", review.clone()).await;
+        let (_, retest) = inspect("FIRST-RETEST", first_id, 1.5, Some("FIRST")).await;
+        assert_eq!(retest["inspection"]["status"], "passed", "{retest}");
+        let mut decision = review.clone();
+        decision["decision"] = json!("reinspection");
+        decision["reinspection_id"] = json!("FIRST-RETEST");
+        apply("disposition_nonconformance", "first-disposition", decision).await;
+        apply("release_quality_hold", "first-release", review).await;
+        let readings = call(
+            host,
+            "read_quality_cohort",
+            json!({"run_id":run,"from_minute":0,"operation":"machining"}),
+        )
+        .await;
+        assert_eq!(readings["gate_denial_count"], 1, "{readings}");
+        assert_eq!(readings["quality"]["first_pass_yield"], 0.0);
+        assert_eq!(readings["quality"]["final_yield"], 1.0);
+        let detail = call(
+            host,
+            "read_quality_observation",
+            json!({"run_id":run,"work_order":order}),
+        )
+        .await;
+        assert_eq!(
+            detail["items"][0]["reinspections"][0]["status"], "passed",
+            "{detail}"
+        );
+    } else if quality_facts {
+        assert_eq!(result["inspection"]["status"], "failed");
+        assert_eq!(
+            write("post_operation_report", "failed-first", report(9, "1")).await["code"],
+            "QUALITY_HOLD"
+        );
+        let review = json!({"inspection_id":"FIRST","responsible":"QA-01",
+            "reason":"dimensional check","evidence":"QA-FIRST"});
+        apply("open_nonconformance", "first-open", review.clone()).await;
+        apply("place_quality_hold", "first-hold", review.clone()).await;
+        let (_, checked) = inspect("FIRST-RETEST", first_id, 1.5, Some("FIRST")).await;
+        assert_eq!(checked["inspection"]["status"], "passed");
+        let mut disposition = review.clone();
+        disposition["decision"] = json!("reinspection");
+        disposition["reinspection_id"] = json!("FIRST-RETEST");
+        apply(
+            "disposition_nonconformance",
+            "first-disposition",
+            disposition,
+        )
+        .await;
+        apply("release_quality_hold", "first-release", review).await;
+        let trace = call(client, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(trace["replay_verified"], true, "{trace}");
+        let events = trace["replay"]["timeline"]["events"].as_array().unwrap();
+        let first_failures: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "first_article_inspection_failed")
+            .collect();
+        assert_eq!(first_failures.len(), 1, "{events:?}");
+        assert_eq!(
+            first_failures[0]["payload"],
+            json!({"work_order":order,"operation":"machining",
+            "equipment_id":"MILL-2","wip_batch_id":first_id,"inspection_id":"FIRST","failed_characteristics":["width"]})
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["kind"] == "quality_inspection_completed"
+                    && e["payload"]["inspection_id"] == "FIRST-RETEST"
+                    && e["payload"]["reinspection_of"] == "FIRST"
+                    && e["payload"]["stage"] == "reinspection")
+        );
+    } else {
+        assert_eq!(result["inspection"]["status"], "passed");
+    }
     if recovery {
         assert_eq!(first["report"]["tool_setup"]["work_center"], "MACH-01");
         let stopped = advance(client, run, 3).await;
@@ -6915,20 +7073,73 @@ async fn assert_genealogy(
 fn operation_issue_scenarios<'a>(
     scenarios: &'a [(&'a str, u64, &'a str, &'a str, &'a str)],
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = ()> + 'a>> {
-    Box::pin(operation_issue_scenarios_with_quality(scenarios, None))
+    Box::pin(operation_issue_scenarios_with_quality(
+        scenarios, None, false,
+    ))
 }
 
 async fn operation_issue_scenarios_with_quality(
     scenarios: &[(&str, u64, &str, &str, &str)],
     quality_recovery: Option<QualityCheckpoint>,
+    quality_dashboard: bool,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("inventory.sqlite3");
+    let quality_facts = scenarios
+        .iter()
+        .any(|(scenario, ..)| *scenario == "cnc-quality-facts");
+    if quality_facts {
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/cnc-machining-inspections.json"))
+                .unwrap();
+        definition["scenario_id"] = json!("cnc-quality-facts");
+        definition["manufacturing"]["first_article_facts"] = json!(true);
+        definition["production_flow"] = json!({
+            "workshops":["W-A"],
+            "work_centers":[{"id":"MACH-01","workshop":"W-A"},{"id":"MACH-02","workshop":"W-A"},
+                {"id":"COAT-01","workshop":"W-A"},{"id":"ASM-01","workshop":"W-A"},{"id":"QA-01","workshop":"W-A"}],
+            "devices":[{"id":"MILL-1","work_center":"MACH-01"},{"id":"MILL-2","work_center":"MACH-02"},
+                {"id":"COAT-DEVICE","work_center":"COAT-01"},{"id":"ASM-DEVICE","work_center":"ASM-01"},
+                {"id":"QA-DEVICE","work_center":"QA-01"}]
+        });
+        let registered = register_definition(&db, definition);
+        assert!(
+            registered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registered.stderr)
+        );
+    }
     let needs_clock_control = scenarios.iter().any(|(scenario, version, ..)| {
         (*scenario == "assembly" && *version == 29)
             || (*scenario == "cnc" && matches!(*version, 48 | 49))
     });
-    let (client, _child) = connect_options(&db, "0", true, needs_clock_control).await;
+    let settings = dir.path().join("production-settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    let (client, _child) = Box::pin(async {
+        if quality_dashboard {
+            configure_site_a(
+                settings,
+                &["MACH-01", "MACH-02", "ASM-01", "QA-01", "COAT-01"],
+            )
+            .await;
+            connect_with_flags(
+                &db,
+                "0",
+                &[
+                    "--scenario-tools",
+                    "--control-tools",
+                    "--production-site",
+                    "SITE-A",
+                    "--production-settings-db",
+                    settings,
+                ],
+            )
+            .await
+        } else {
+            connect_options(&db, "0", true, needs_clock_control || quality_facts).await
+        }
+    })
+    .await;
     timeout(Duration::from_secs(30), Box::pin(async {
         for &(scenario,version,order,operation,center) in scenarios {
             let opened=call(&client,"open_scenario",json!({"scenario_id":scenario,"version":version})).await;
@@ -7202,7 +7413,13 @@ async fn operation_issue_scenarios_with_quality(
             assert_eq!(invoke("issue_material_to_operation",submitted).await,first);
             assert_eq!(write("issue_material_to_operation","duplicate",issue).await["code"],"RESERVATION_STATE_INVALID");
             if matches!(version,47..=49) {
-                Box::pin(cnc_machining_inspections(&client, run, order, version >= 48)).await;
+                if quality_dashboard {
+                    Box::pin(inspect_quality_dashboard(
+                        &db, settings, &client, run, order, scenario == "cnc-quality-facts",
+                    )).await;
+                } else {
+                    Box::pin(cnc_machining_inspections(&client, run, order, version >= 48, scenario == "cnc-quality-facts", None)).await;
+                }
                 if version == 49 {
                     Box::pin(close_with_operation_genealogy(&client,run,order)).await;
                 }
@@ -16032,6 +16249,17 @@ async fn p25_24_wb_layout_validates_serial_parallel_and_linked_lines() {
 
 // Give the default W-A route its six required centers before creating a site-bound run.
 async fn configure_wa_site_a(settings_db: &str) {
+    let definition: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let centers: Vec<_> = definition["production_flow"]["work_centers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|center| center["id"].as_str().unwrap())
+        .collect();
+    configure_site_a(settings_db, &centers).await;
+}
+
+async fn configure_site_a(settings_db: &str, centers: &[&str]) {
     let mut editor = Command::new(acceptance_binary());
     editor.args([
         "settings-stdio",
@@ -16047,12 +16275,9 @@ async fn configure_wa_site_a(settings_db: &str) {
         ().serve(rmcp::transport::TokioChildProcess::new(editor).unwrap())
             .await
             .unwrap();
-    let definition: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
-    let centers: Vec<_> = definition["production_flow"]["work_centers"]
-        .as_array()
-        .unwrap()
+    let centers: Vec<_> = centers
         .iter()
-        .map(|center| json!({"work_center":center["id"],"active":true}))
+        .map(|center| json!({"work_center":center,"active":true}))
         .collect();
     let shifts: Vec<_> = centers
         .iter()
@@ -17589,7 +17814,828 @@ async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
 }
 
 #[tokio::test]
-async fn p25_34_warehouse_calendar_replays_receipts_and_due_replenishment() {
+async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-facts.sqlite");
+    let settings_db = directory.path().join("quality-settings.sqlite");
+    let settings = settings_db.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let scenario = "wa-quality-facts";
+    definition["scenario_id"] = json!(scenario);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(1);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(1);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["reject_every"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["quality_facts"] = json!({
+        "rework_minutes":3,"scrap_every":2,"failed_characteristics":["DIAMETER"]
+    });
+    definition["manufacturing"]["initial_stock"] = json!(50);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    definition["version"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["quality_facts"]["rework_minutes"] =
+        json!(0);
+    assert!(!register_definition(&db, definition).status.success());
+
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host_child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let (control, _control_child) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let advance = async |run: &Value, minute| {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+        result
+    };
+    let mut rework = None;
+    for minute in 1..=20 {
+        let result = advance(&run, minute).await;
+        let events = call(&control, "read_events", json!({"run_id":run,"limit":100})).await;
+        if let Some(start) = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "quality_rework_started")
+        {
+            rework = Some((minute, result, start["payload"]["work_order"].clone()));
+            break;
+        }
+    }
+    let (minute, waterline, reworking_order) = rework.expect("a rejected order enters rework");
+    assert_eq!(advance(&run, minute).await, waterline);
+    let status = business(
+        &host,
+        &run,
+        "mes_status",
+        json!({"work_order":reworking_order}),
+    )
+    .await;
+    assert_eq!(status["state"]["inspection"], "fail");
+    assert!(
+        status["state"].get("automatic_rework").is_none(),
+        "{status}"
+    );
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id":run,"idempotency_key":"quality-snapshot",
+            "expected_committed_minute":minute,"expected_event_cursor":waterline["event_cursor"],
+            "expected_business_cursor":waterline["business_cursor"]
+        }),
+    )
+    .await;
+    let restored = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":saved["snapshot_id"],"idempotency_key":"quality-restore"
+        }),
+    )
+    .await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let fork = &restored["run_id"];
+    for minute in minute + 1..=35 {
+        advance(&run, minute).await;
+        advance(fork, minute).await;
+    }
+    let inspect = async |run: &Value| {
+        let result = call(&control, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(result["replay_verified"], true, "{result}");
+        result["replay"]["timeline"]["events"].clone()
+    };
+    let events = inspect(&run).await;
+    assert_eq!(inspect(fork).await, events);
+    let events = events.as_array().unwrap();
+    let inspections: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "quality_inspection_completed")
+        .collect();
+    assert_eq!(
+        inspections
+            .iter()
+            .filter(|e| e["payload"]["stage"] == "first")
+            .count(),
+        5
+    );
+    let mut rechecked = 0;
+    for inspection in inspections
+        .iter()
+        .filter(|event| event["payload"]["stage"] == "reinspection")
+    {
+        rechecked += 1;
+        let payload = &inspection["payload"];
+        let start = events
+            .iter()
+            .find(|e| {
+                e["kind"] == "quality_rework_started"
+                    && e["payload"]["first_inspection_id"] == payload["reinspection_of"]
+            })
+            .unwrap();
+        let first = inspections
+            .iter()
+            .find(|e| e["payload"]["inspection_id"] == payload["reinspection_of"])
+            .unwrap();
+        let end = events
+            .iter()
+            .find(|e| {
+                e["kind"] == "quality_rework_completed"
+                    && e["payload"]["inspection_id"] == payload["inspection_id"]
+            })
+            .unwrap();
+        assert_eq!(first["payload"]["result"], "fail");
+        assert_eq!(
+            first["payload"]["failed_characteristics"],
+            json!(["DIAMETER"])
+        );
+        assert_eq!(first["payload"]["equipment_id"], payload["equipment_id"]);
+        assert!(payload["equipment_id"].is_string());
+        assert_eq!(
+            end["minute"].as_u64().unwrap() - start["minute"].as_u64().unwrap(),
+            5
+        );
+        assert_eq!(end["minute"], inspection["minute"]);
+        for other in inspections
+            .iter()
+            .filter(|e| e["payload"]["equipment_id"] == payload["equipment_id"])
+        {
+            let time = other["minute"].as_u64().unwrap();
+            assert!(
+                !(start["minute"].as_u64().unwrap() < time
+                    && time < end["minute"].as_u64().unwrap())
+            );
+        }
+    }
+    assert_eq!(rechecked, 2);
+    let scrap: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "quality_output_scrapped")
+        .collect();
+    assert_eq!(scrap.len(), 1);
+    let scrap_order = &scrap[0]["payload"]["work_order"];
+    let fg = format!("FG-{}", scrap_order.as_str().unwrap());
+    let reader_flags = [
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run.as_str().unwrap(),
+        ][..],
+        &scope,
+    ]
+    .concat();
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &reader_flags).await;
+    let unposted = business(&reader, &run, "get_lot", json!({"lot_id":fg})).await;
+    assert_eq!(unposted["code"], "LOT_NOT_FOUND", "{unposted}");
+    let trend = call(
+        &reader,
+        "read_production_trend",
+        json!({"run_id":run,"after_minute":0}),
+    )
+    .await;
+    assert_eq!(
+        trend["trend"]["series"][0]["points"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!([35, 40])
+    );
+    let visible = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+    let visible = visible["events"].as_array().unwrap();
+    assert!(
+        visible
+            .iter()
+            .all(|e| !e["kind"].as_str().unwrap().starts_with("quality_"))
+    );
+    let original_completions: Vec<_> = visible
+        .iter()
+        .filter(|e| e["kind"] == "inspection_operations_completed")
+        .flat_map(|e| e["payload"]["completions"].as_array().unwrap())
+        .collect();
+    assert_eq!(original_completions.len(), 5);
+    assert_eq!(
+        original_completions
+            .iter()
+            .filter(|record| record["result"] == "pass")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn p25_33_first_article_failure_replays_from_measured_evidence() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(operation_issue_scenarios_with_quality(
+                    &[("cnc-quality-facts", 47, "WO-1", "machining", "MACH-01")],
+                    None,
+                    false,
+                ));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn p25_34_quality_dashboard_reconciles_run_dispositions_and_read_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-dashboard.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let name = "wa-quality-dashboard";
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!(name);
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(1);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(1);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["reject_every"] = json!(2);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":119.1,"max_minutes":119.2});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--world-quality-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let run = open(&host, name).await;
+    let seeded = call(
+        &host,
+        "open_from_base",
+        json!({
+            "run_id":run,"seed":43,"idempotency_key":"quality-dashboard-seed"
+        }),
+    )
+    .await;
+    let run = seeded["run_id"].clone();
+    let (bound, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let tool = "read_quality_overview";
+    assert!(
+        host.list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == tool)
+    );
+    assert!(
+        !bound
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == tool)
+    );
+    let summary_args = json!({"run_id":run,"from_minute":0});
+    assert_eq!(
+        call(&bound, tool, summary_args.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        call(
+            &bound,
+            tool,
+            json!({"run_id":"out-of-scope","from_minute":0})
+        )
+        .await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let (disabled, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    assert_eq!(
+        call(&disabled, tool, summary_args.clone()).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let search = call(
+        &host,
+        "search_tools",
+        json!({"run_id":run,"query":"质量","effect":"read"}),
+    )
+    .await;
+    assert!(
+        search["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == tool)
+    );
+    assert_eq!(
+        call(&host, "describe_tool", json!({"run_id":run,"name":tool})).await["tool"]["name"],
+        tool
+    );
+
+    let before = call(&host, tool, summary_args.clone()).await;
+    assert!(before["quality"]["first_pass_yield"].is_null());
+    assert!(before["quality"]["final_yield"].is_null());
+    let horizon = if std::env::var_os("MOM_QUALITY_WEEK").is_some() {
+        10080
+    } else {
+        480
+    };
+    for minute in 1..=horizon {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let from_minute = u64::from(horizon == 10080);
+    let summary_args = json!({"run_id":run,"from_minute":from_minute});
+    let overview = call(&host, tool, summary_args.clone()).await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    assert_eq!(overview["quality"]["first_pass_yield"], 0.5);
+    assert_eq!(overview["quality"]["first_result_coverage"], 1.0);
+    assert_eq!(overview["quality"]["final_yield"], 1.0);
+    assert_eq!(overview["quality"]["closed_known_quantity"], 10);
+    assert_eq!(overview["quality"]["failed_without_characteristics"], 1);
+    assert!(overview["rework"]["occupation_minutes"].is_null());
+    assert_eq!(overview["items"][0]["equipment_id"], "QA-BENCH-01");
+    assert!(overview["items"][0]["shift_id"].is_string());
+    assert_eq!(overview["outstanding_orders"], 1);
+
+    let queue_args = json!({"run_id":run});
+    let queue = call(&host, "read_quality_disposition_queue", queue_args.clone()).await;
+    let failed = &queue["items"][0];
+    assert_eq!(failed["open_status"], "awaiting_disposition");
+    assert_eq!(failed["blocks_work_order"], true);
+    assert_eq!(failed["age_minutes"], horizon - 245);
+    let failed_order = &failed["work_order"];
+    let disposition = json!({"run_id":run,"name":"disposition","authorization_ref":"approved-scrap",
+        "arguments":{"work_order":failed_order,"result":"scrap","reason":"failed final inspection","idempotency_key":"scrap-final"}});
+    let first = call(&host, "call_tool", disposition.clone()).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(call(&host, "call_tool", disposition).await, first);
+    let after = call(&host, tool, summary_args.clone()).await;
+    assert_eq!(after["quality"]["first_pass_yield"], 0.5);
+    assert_eq!(after["quality"]["final_yield"], 0.5);
+    assert_eq!(after["quality"]["scrapped_quantity"], 10);
+    assert_eq!(after["outstanding_orders"], 0);
+    let drill = call(
+        &host,
+        "read_quality_observation",
+        json!({"run_id":run,"work_order":failed_order}),
+    )
+    .await;
+    assert_eq!(drill["items"][0]["first_result"], "fail");
+    assert_eq!(drill["items"][0]["final_result"], "scrap");
+    let trend = call(
+        &bound,
+        "read_production_trend",
+        json!({"run_id":run,"after_minute":horizon-1}),
+    )
+    .await;
+    assert_eq!(
+        trend["trend"]["series"][0]["points"],
+        json!([[horizon, 10]])
+    );
+    let snapshot = call(&host,"save_snapshot",json!({
+        "run_id":run,"expected_committed_minute":after["committed_minute"],
+        "expected_event_cursor":after["event_cursor"],"expected_business_cursor":after["business_cursor"],
+        "idempotency_key":"after-disposition"
+    })).await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":snapshot["snapshot_id"],"idempotency_key":"quality-fork"
+        }),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let fork_summary = call(
+        &host,
+        tool,
+        json!({"run_id":fork["run_id"],"from_minute":from_minute}),
+    )
+    .await;
+    assert_eq!(after["quality"], fork_summary["quality"]);
+    assert_eq!(after["event_cursor"], fork_summary["event_cursor"]);
+    assert_eq!(after["business_cursor"], fork_summary["business_cursor"]);
+}
+
+#[test]
+fn p25_35_quality_dashboard_tracks_first_article_gate_and_batch_scope() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(operation_issue_scenarios_with_quality(
+                    &[
+                        ("cnc", 47, "WO-1", "machining", "MACH-01"),
+                        ("cnc-quality-facts", 47, "WO-1", "machining", "MACH-01"),
+                    ],
+                    None,
+                    true,
+                ));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn inspect_quality_dashboard(
+    db: &Path,
+    settings: &str,
+    client: &RunningService<RoleClient, ()>,
+    run: &Value,
+    order: &str,
+    quality_facts: bool,
+) {
+    let (host, _host) = connect_with_flags(
+        db,
+        "0",
+        &[
+            "--world-execute",
+            "--world-quality-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let (reader, _reader) = connect_with_flags(
+        db,
+        "0",
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    Box::pin(cnc_machining_inspections(
+        client,
+        run,
+        order,
+        false,
+        quality_facts,
+        Some((&host, &reader)),
+    ))
+    .await;
+    Box::pin(assert_quality_batch_impact(client, &host, run, order)).await;
+}
+
+async fn assert_quality_batch_impact(
+    client: &RunningService<RoleClient, ()>,
+    host: &RunningService<RoleClient, ()>,
+    run: &Value,
+    affected: &str,
+) {
+    let write = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] =
+            call(client, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        args["idempotency_key"] = json!(key);
+        let reply = business(client, run, name, args).await;
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+    };
+    let mut order = json!({"work_order":"WO-2","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let readiness = business(client, run, "get_release_readiness", order.clone()).await;
+    order["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    write("release_work_order", "quality-other-order", order).await;
+    write("create_receipt","quality-peer-receipt",json!({"receipt_id":"RC-PEER","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false})).await;
+    write("assign_receipt_tracking","quality-peer-tracking",json!({"receipt_id":"RC-PEER","lot_id":"LOT-PEER","supplier_lot":"SUP-PEER","location":"RAW-02"})).await;
+    write(
+        "post_receipt",
+        "quality-peer-post",
+        json!({"receipt_id":"RC-PEER"}),
+    )
+    .await;
+    write(
+        "hold_stock_lot",
+        "quality-material-hold",
+        json!({"hold_id":"QUALITY-1","lot_id":"LOT-1","reason":"segregation"}),
+    )
+    .await;
+    write(
+        "reserve_material",
+        "quality-peer-allocate",
+        json!({"reservation_id":"RS-PEER","work_order":"WO-2","lot_id":"LOT-PEER","quantity":"1"}),
+    )
+    .await;
+    let lots = call(
+        host,
+        "read_batch_impact",
+        json!({"run_id":run,"lot_id":"LOT-1"}),
+    )
+    .await;
+    let lot = &lots["items"][0];
+    assert_eq!(lot["held"], true, "{lots}");
+    assert_eq!(lot["affected_work_orders"], json!([affected]));
+    assert_eq!(lot["unaffected_work_orders"], json!(["WO-2"]));
+    assert_eq!(lot["inventory"]["available"], "0");
+    write(
+        "release_stock_lot_hold",
+        "quality-material-release",
+        json!({"hold_id":"QUALITY-1","reason":"cleared"}),
+    )
+    .await;
+    let released = call(
+        host,
+        "read_batch_impact",
+        json!({"run_id":run,"lot_id":"LOT-1"}),
+    )
+    .await;
+    assert_eq!(released["items"][0]["held"], false, "{released}");
+    assert!(released["items"][0]["released_cursor"].is_number());
+}
+
+#[tokio::test]
+async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("runs.sqlite3");
+    let settings = temp.path().join("settings.sqlite3");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-shift-capacity";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    for center in definition["production_flow"]["work_centers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if matches!(center["id"].as_str(), Some("WA-VMC" | "WA-ASM")) {
+            center["line"] = json!("LINE-A");
+        }
+    }
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    let baseline = json!({
+        "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+        "product":"FRAME","routing_version":"route-1","demand_quantity":115,
+        "plan_version":"DEMAND-1","work_order":"WO-1",
+        "processes":[
+            {"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"],
+                "enabled_devices":1,"devices_per_person":{"value":2,"evidence":"ATTEND-1"}},"headcount":1},
+            {"id":"assembly","mode":{"kind":"labor","labor_minutes_per_unit":2,"standard_source_ref":"LABOR-1"},"headcount":1}
+        ],
+        "personnel_pools":[{"id":"TEAM-A","headcount":2,"skills":["machining","assembly"],
+            "available":[{"start":0,"end":480}]}],"qualification_source":"SKILLS-1"
+    });
+    let mut partial = baseline.clone();
+    partial["local_date"] = json!("2026-03-09");
+    partial["routing_version"] = json!("route-2");
+    partial.as_object_mut().unwrap().remove("personnel_pools");
+    partial["processes"][1]["mode"] = json!({"kind":"labor"});
+    definition["analysis_plan"] = json!({
+        "due":{"WO-1":[{"effective_minute":0,"due_minute":60}]},
+        "standards":[{"equipment_class":"vertical_mill","operation":"machining","route_version":"route-1",
+            "standard_cycle_seconds":180,"cycle_quantity":2,"quantity_unit":"each","standard_source_ref":"CYCLE-1"}],
+        "planned_stops":{"VMC-01":[{"from_minute":12,"to_minute":24}]},
+        "shift_capacity":[baseline,partial]
+    });
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let mut bad = definition.clone();
+    bad["version"] = json!(2);
+    bad["analysis_plan"]["shift_capacity"][0]["personnel_pools"][0]["headcount"] = json!(501);
+    assert!(!register_definition(&db, bad).status.success());
+    let mut bad = definition;
+    bad["version"] = json!(2);
+    bad["analysis_plan"]["shift_capacity"][0]["personnel_pools"][0]["personal_name"] =
+        json!("person");
+    assert!(!register_definition(&db, bad).status.success());
+
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+            "--production-start",
+            "2026-03-08T08:00:00Z",
+        ],
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let args = [
+        "--world-protocol",
+        "--world-run",
+        run.as_str().unwrap(),
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (legacy, _legacy) = connect_with_flags(&db, "0", &args).await;
+    let names = legacy.peer().list_tools(None).await.unwrap().tools;
+    assert!(!names.iter().any(|tool| tool.name == "world.query"));
+    let (client, _client) =
+        connect_with_flags(&db, "0", &[&args[..], &["--world-analysis-reads"]].concat()).await;
+    let card = call(&client, "world.describe", json!({})).await;
+    let operation = "mes.production.read_shift_capacity_snapshot";
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    let declaration = ops.iter().find(|entry| entry["id"] == operation).unwrap();
+    assert_eq!(declaration["produces"], "shift_capacity_snapshot@1");
+    assert_eq!(declaration["kind"], "query");
+    let query = async |arguments| {
+        call(
+            &client,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await
+    };
+    let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    assert_eq!(query(selection.clone()).await["code"], "WORLD_UNAVAILABLE");
+
+    let item = call(&host,"call_tool",json!({"run_id":run,"name":"create_item","authorization_ref":"approve-product",
+        "arguments":{"item_id":"FRAME","base_unit":"each","expected_cursor":0,"idempotency_key":"product"}})).await;
+    assert_eq!(item["ok"], true, "{item}");
+    for minute in 1..=10 {
+        let accepted = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(accepted["committed_minute"], minute, "{accepted}");
+    }
+    let waterline = call(&host, "get_run", json!({"run_id":run})).await;
+    let output = query(selection.clone()).await;
+    assert_eq!(output["ok"], true, "{output}");
+    assert_eq!(output["as_of"], "2026-03-08T00:10:00-08:00");
+    let snapshot = &output["data"];
+    assert_eq!(snapshot["asOf"], output["as_of"]);
+    assert_eq!(
+        snapshot["shift"],
+        json!({"id":"SHIFT-0","start":"2026-03-08T00:00:00-08:00",
+        "end":"2026-03-08T23:59:00-07:00","timezone":"America/Vancouver"})
+    );
+    assert_eq!(
+        snapshot["product"],
+        json!({"id":"FRAME","routingVersion":"route-1","unit":"each"})
+    );
+    assert_eq!(
+        snapshot["demand"],
+        json!({"quantity":115.0,"unit":"each","planVersion":"DEMAND-1","dueAt":"2026-03-08T01:00:00-08:00"})
+    );
+    assert_eq!(
+        snapshot["processes"][0]["cycleTime"],
+        json!({"value":90.0,"unit":"sec/unit"})
+    );
+    assert_eq!(snapshot["processes"][0]["standardTimeSource"], "CYCLE-1");
+    assert_eq!(
+        snapshot["processes"][0]["devicesPerPerson"],
+        json!({"value":2,"evidence":"ATTEND-1"})
+    );
+    assert_eq!(
+        snapshot["processes"][1]["laborTime"],
+        json!({"value":2.0,"unit":"person-min/unit"})
+    );
+    assert_eq!(
+        snapshot["currentAllocation"]["processes"]["machining"],
+        json!({"headcount":1,"enabledDevices":1})
+    );
+    assert_eq!(snapshot["personnel"]["pools"][0]["headcount"], 2);
+    assert!(snapshot["personnel"].get("roster").is_none());
+    let deductions = snapshot["devices"][0]["calendar"]["deductions"]
+        .as_array()
+        .unwrap();
+    assert!(
+        deductions
+            .iter()
+            .any(|row| row["kind"] == "planned_downtime"
+                && row["end"] == "2026-03-08T00:24:00-08:00"),
+        "{deductions:?}"
+    );
+    assert!(
+        deductions
+            .iter()
+            .any(|row| row["kind"] == "breakdown" && row["end"] == output["as_of"]),
+        "{deductions:?}"
+    );
+
+    let events = call(
+        &client,
+        "world.subscribe",
+        json!({"cursor":snapshot["shiftEventCursor"]}),
+    )
+    .await;
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "cnc_equipment_stopped")
+    );
+    assert_eq!(query(selection.clone()).await, output);
+    let partial = query(json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"})).await;
+    assert_eq!(partial["ok"], true, "{partial}");
+    assert!(partial["data"].get("personnel").is_none());
+    assert!(partial["data"].get("shiftEventCursor").is_none());
+    assert!(partial["data"]["processes"][0].get("cycleTime").is_none());
+    assert!(partial["data"]["processes"][1].get("laborTime").is_none());
+    let mut crossed = selection;
+    crossed["run_id"] = json!("other-run");
+    assert_eq!(query(crossed).await["code"], "INVALID_ARGUMENT");
+    assert_eq!(
+        query(json!({"line":"LINE-B","shift":"SHIFT-0","local_date":"2026-03-08"})).await["code"],
+        "NOT_VISIBLE"
+    );
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":run})).await,
+        waterline
+    );
+    if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
+        let path = std::path::Path::new(&folder).join("p25-36-shift-capacity.json");
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"complete":output,"missing":partial})).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn p25_37_warehouse_calendar_replays_receipts_and_due_replenishment() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("warehouse-calendar.sqlite");
     let settings = directory.path().join("settings.sqlite");

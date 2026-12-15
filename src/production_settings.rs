@@ -1,6 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -102,7 +102,7 @@ impl Source {
 pub(crate) struct WorkCenterShift<'a> {
     work_center: &'a str,
     active: bool,
-    shift_id: Option<&'a str>,
+    pub(crate) shift_id: Option<&'a str>,
     local_time: String,
 }
 
@@ -294,7 +294,99 @@ impl RunSettings {
             .find(|configured| configured.work_center == center)
     }
 
-    fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<Tz>> {
+    pub(crate) fn quality_day(&self, clock: u64) -> anyhow::Result<String> {
+        Ok(self.local_time(clock)?.date_naive().to_string())
+    }
+
+    pub(crate) fn capacity_shift(
+        &self,
+        id: &str,
+        date: NaiveDate,
+    ) -> anyhow::Result<Option<(&str, DateTime<Tz>, DateTime<Tz>)>> {
+        let Some(shift) = self
+            .calendar
+            .shifts
+            .iter()
+            .find(|shift| shift.shift_id == id)
+        else {
+            return Ok(None);
+        };
+        if !self
+            .work_center(&shift.work_center)
+            .is_some_and(|center| center.active)
+        {
+            return Ok(None);
+        }
+        let (from, to) = minute(&shift.start_local)
+            .zip(minute(&shift.end_local))
+            .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
+        let end_date = if from < to {
+            Some(date)
+        } else {
+            date.succ_opt()
+        };
+        let local = |date: NaiveDate, minute: u16| {
+            date.and_hms_opt(u32::from(minute / 60), u32::from(minute % 60), 0)
+        };
+        let timezone = self.calendar.timezone;
+        let start =
+            local(date, from).and_then(|value| timezone.from_local_datetime(&value).earliest());
+        let end = end_date
+            .and_then(|date| local(date, to))
+            .and_then(|value| timezone.from_local_datetime(&value).latest());
+        Ok(start
+            .zip(end)
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| (shift.work_center.as_str(), start, end)))
+    }
+
+    pub(crate) fn capacity_deduction(
+        &self,
+        start: DateTime<Tz>,
+        end: DateTime<Tz>,
+        from: u64,
+        to: u64,
+    ) -> Option<(DateTime<Tz>, DateTime<Tz>)> {
+        let seconds = |clock| i128::from(self.start_seconds) + i128::from(clock) * 60;
+        let from = seconds(from).max(i128::from(start.timestamp()));
+        let to = seconds(to).min(i128::from(end.timestamp()));
+        if from >= to {
+            return None;
+        }
+        let local = |second: i128| {
+            DateTime::<Utc>::from_timestamp(i64::try_from(second).ok()?, 0)
+                .map(|instant| instant.with_timezone(&self.calendar.timezone))
+        };
+        local(from).zip(local(to))
+    }
+
+    pub(crate) fn capacity_availability(
+        &self,
+        center: &str,
+        start: DateTime<Tz>,
+        end: DateTime<Tz>,
+    ) -> anyhow::Result<Option<Vec<Value>>> {
+        let Some(configured) = self.work_center(center) else {
+            return Ok(None);
+        };
+        let duration = (end - start).num_minutes();
+        let mut blocks = Vec::new();
+        let mut current = None;
+        for offset in 0..duration {
+            let local = start + TimeDelta::minutes(offset);
+            if configured.active && self.active_shift(center, &local)?.is_some() {
+                current.get_or_insert(offset);
+            } else if let Some(from) = current.take() {
+                blocks.push(json!({"start":from,"end":offset}));
+            }
+        }
+        if let Some(from) = current {
+            blocks.push(json!({"start":from,"end":duration}));
+        }
+        Ok(Some(blocks))
+    }
+
+    pub(crate) fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<Tz>> {
         Ok(DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
             .zip(i64::try_from(clock).ok().and_then(TimeDelta::try_minutes))
             .and_then(|(start, elapsed)| start.checked_add_signed(elapsed))

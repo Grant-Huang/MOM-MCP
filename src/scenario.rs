@@ -172,7 +172,7 @@ impl Definition {
             if duration.is_none() {
                 continue;
             }
-            let (completions, worked) = crate::mes::project_operation_completions(
+            let projection = crate::mes::project_operation_completions(
                 tx,
                 run,
                 setup,
@@ -183,9 +183,12 @@ impl Definition {
                 &completion_rejection,
             )?;
             if operation == TimedOperation::Machining {
-                equipment_work = worked;
+                equipment_work = projection.worked;
             }
-            if let Err(code) = state.record_operation_completions(operation, completions) {
+            if let Err(code) = state
+                .record_operation_completions(operation, projection.completions)
+                .and_then(|()| state.record_quality_facts(projection.quality))
+            {
                 return Ok(Err(code));
             }
         }
@@ -270,6 +273,7 @@ pub struct Scenarios {
     db: PathBuf,
     production: Option<Source>,
     read_only_run: Option<String>,
+    quality_reads: bool,
 }
 
 pub struct Rejection {
@@ -354,6 +358,10 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     }
     if let Some(plan) = &definition.analysis_plan {
         plan.validate()?;
+        crate::shift_capacity::Registration::validate_all(
+            &plan.shift_capacity,
+            definition.production_flow.as_ref(),
+        )?;
     }
     if let Some(config) = &definition.equipment_facts {
         let (Some(setup), Some(topology)) =
@@ -492,11 +500,25 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             == definition.capabilities.len(),
         "duplicate capabilities"
     );
+    anyhow::ensure!(
+        definition.event_rules.iter().all(|rule| {
+            !crate::quality_facts::internal_event(&rule.event)
+                && rule.event != crate::quality_facts::FIRST_ARTICLE_FAILED
+        }),
+        "quality observations are emitted by committed inspections"
+    );
     if let Some(setup) = &definition.manufacturing {
+        anyhow::ensure!(
+            !setup.first_article_facts || setup.machining_inspections,
+            "first article facts require machining inspections"
+        );
         if let Some(inspection) = &setup.automatic_inspection {
             anyhow::ensure!(
                 (1..=mom_des::MAX_STEP_MINUTES).contains(&inspection.duration_minutes)
                     && inspection.reject_every.is_none_or(|interval| interval > 0)
+                    && inspection.quality_facts.as_ref().is_none_or(|facts| {
+                        facts.valid(inspection.duration_minutes) && setup.auto_start_arrivals
+                    })
                     && identifier(&inspection.item_id)
                     && inspection.revision > 0
                     && crate::inventory::LOCATIONS.contains(&inspection.location.as_str())
@@ -1052,6 +1074,7 @@ impl Scenarios {
             db,
             production,
             read_only_run: None,
+            quality_reads: false,
         };
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
@@ -1312,6 +1335,7 @@ impl Scenarios {
              );"
         )?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
+        tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -1483,6 +1507,20 @@ impl Scenarios {
         Ok(None)
     }
 
+    pub(crate) fn has_shift_capacity(&self, run: &str) -> anyhow::Result<bool> {
+        let has_plan = self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_array_length(d.definition, '$.analysis_plan.shift_capacity') > 0
+            )",
+            [run],
+            |row| row.get(0),
+        )?;
+        Ok(has_plan)
+    }
+
     // A single read transaction supplies the frozen definition, settings and committed waterline.
     pub(crate) fn read_world_analysis(
         &self,
@@ -1519,15 +1557,31 @@ impl Scenarios {
                 row.get(0)
             })
             .optional()?;
-        let clock = serialized
+        let simulation = serialized
             .as_deref()
             .map(serde_json::from_str::<Simulation>)
-            .transpose()?
-            .map_or(0, |state| state.timeline.clock);
+            .transpose()?;
+        let clock = simulation.as_ref().map_or(0, |state| state.timeline.clock);
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
         Ok(match read {
             Read::Equipment => unreachable!("equipment is read from frozen topology"),
+            Read::ShiftCapacity(selection) => {
+                let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {
+                    return Ok(None);
+                };
+                crate::shift_capacity::Source {
+                    run,
+                    clock,
+                    settings: &settings,
+                    topology,
+                    plan,
+                    events: simulation
+                        .as_ref()
+                        .map_or(&[], |state| state.timeline.events.as_slice()),
+                }
+                .snapshot(&tx, &selection)?
+            }
             Read::Order { id, at_minute } => {
                 let Some(setup) = definition.manufacturing.as_ref() else {
                     return Ok(None);
@@ -1602,6 +1656,15 @@ impl Scenarios {
         Ok(self)
     }
 
+    pub(crate) fn with_quality_reads(mut self, enabled: bool) -> Self {
+        self.quality_reads = enabled;
+        self
+    }
+
+    pub(crate) fn has_quality_reads(&self) -> bool {
+        self.quality_reads
+    }
+
     pub fn has_read_only_binding(&self) -> bool {
         self.read_only_run.is_some()
     }
@@ -1634,9 +1697,10 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
-        let Some(tool) = catalog::gateway(name)
-            .filter(|tool| tool.available(access, self.has_read_only_binding()))
-        else {
+        let Some(tool) = catalog::gateway(name).filter(|tool| {
+            tool.available(access, self.has_read_only_binding())
+                && (!crate::quality_analysis::is_read(name) || self.quality_reads)
+        }) else {
             return Ok(reject("UNKNOWN_TOOL", "name").json());
         };
         let write = !matches!(access, ScenarioAccess::Test { .. })
@@ -1674,9 +1738,9 @@ impl Scenarios {
         }
         if access == ScenarioAccess::Execute
             && name == "call_tool"
-            && let Some(action) = args["name"]
-                .as_str()
-                .filter(|name| crate::equipment_analysis::is_read(name))
+            && let Some(action) = args["name"].as_str().filter(|name| {
+                crate::equipment_analysis::is_read(name) || crate::quality_analysis::is_read(name)
+            })
         {
             let mut parameters = args["arguments"]
                 .as_object()
@@ -1916,6 +1980,7 @@ impl Scenarios {
             if access == ScenarioAccess::ReadOnly
                 || name == PRODUCTION_TREND
                 || crate::equipment_analysis::is_read(name)
+                || crate::quality_analysis::is_read(name)
             {
                 TransactionBehavior::Deferred
             } else {
@@ -2150,7 +2215,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2162,6 +2227,38 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        let quality_reads = self.quality_reads
+            && access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.manufacturing.is_some();
+        if let Some(action) = args.get("name").and_then(Value::as_str)
+            && name == "describe_tool"
+            && crate::quality_analysis::is_read(action)
+            && access == ScenarioAccess::Execute
+        {
+            if !quality_reads {
+                return Ok(Err(reject("QUALITY_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            return Ok(Ok(
+                json!({"ok":true,"tool":crate::quality_analysis::spec(action)}),
+            ));
+        }
+        if crate::quality_analysis::is_read(name) {
+            let (Some(settings), Some(setup)) = (&snapshot, &definition.manufacturing) else {
+                return Ok(Err(reject("QUALITY_ANALYSIS_UNAVAILABLE", "run_id")));
+            };
+            return crate::quality_analysis::Run {
+                id: run,
+                settings,
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |state| state.timeline.events.as_slice()),
+                clock,
+                cursor,
+                machining_inspections: setup.machining_inspections,
+            }
+            .read(&tx, name, args);
+        }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
             && definition.production_flow.is_some()
@@ -2355,6 +2452,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    quality_facts: Vec::new(),
                     equipment,
                 }
             } else if name == "advance_run" {
@@ -2367,6 +2465,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    quality_facts: Vec::new(),
                     equipment: None,
                 }
             } else {
@@ -2479,7 +2578,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
@@ -2709,7 +2808,7 @@ impl Scenarios {
             }
         }
         if matches!(action, Action::HoldStockLot | Action::ReleaseStockLotHold) {
-            return crate::lot_quality::invoke(tx, run, action, parameters, cursor);
+            return crate::lot_quality::invoke(tx, run, action, parameters, cursor, clock);
         }
         if action.is_reservation_action() {
             let order = match action {
@@ -2902,6 +3001,66 @@ impl Scenarios {
                 | Action::DispositionNonconformance
                 | Action::ReleaseQualityHold
         ) {
+            let mut stored = stored;
+            let machining = definition
+                .manufacturing
+                .as_ref()
+                .filter(|setup| setup.machining_inspections);
+            let simulation = if snapshot.is_some()
+                && machining.is_some_and(|setup| !setup.first_article_facts)
+                && action == Action::CompleteInspection
+            {
+                let model = definition.runtime_model()?;
+                Some(Simulation::restore_or_start(
+                    stored.take(),
+                    &seed,
+                    &definition.event_rules,
+                    &model,
+                )?)
+            } else {
+                None
+            };
+            let publish_fact = definition
+                .manufacturing
+                .as_ref()
+                .filter(|setup| setup.first_article_facts)
+                .map(|_| {
+                    |tx: &Transaction<'_>, payload: Value| -> anyhow::Result<()> {
+                        use crate::quality_facts::{Fact, Kind};
+                        let model = definition.runtime_model()?;
+                        let mut state = Simulation::restore_or_start(
+                            stored,
+                            &seed,
+                            &definition.event_rules,
+                            &model,
+                        )?;
+                        let first_article_failed = payload["stage"] == "first"
+                            && payload["inspection_type"] == "first_article"
+                            && payload["result"] == "fail";
+                        let failure = first_article_failed.then(|| Fact {
+                            kind: Kind::FirstArticleFailed,
+                            payload: crate::quality_facts::bound_first_article(&payload),
+                        });
+                        let mut facts = vec![Fact {
+                            kind: Kind::Inspection,
+                            payload,
+                        }];
+                        facts.extend(failure);
+                        state
+                            .execute(
+                                Command::ObserveQuality { facts },
+                                &definition.event_rules,
+                                &model,
+                            )
+                            .map_err(anyhow::Error::msg)?;
+                        tx.execute(
+                            "INSERT INTO des_runs (run,state) VALUES (?1,?2)
+                         ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+                            params![run, serde_json::to_string(&state)?],
+                        )?;
+                        Ok(())
+                    }
+                });
             return crate::quality::invoke(
                 tx,
                 run,
@@ -2912,6 +3071,16 @@ impl Scenarios {
                 definition
                     .capabilities
                     .contains(&Action::ActivateInspectionPlanRevision),
+                definition
+                    .manufacturing
+                    .as_ref()
+                    .is_some_and(|setup| setup.wip_movements),
+                publish_fact,
+                crate::quality::AnalysisContext {
+                    clock,
+                    manufacturing: machining,
+                    simulation,
+                },
             );
         }
         if definition
@@ -3445,6 +3614,45 @@ impl Scenarios {
                     definition.dispatch_rejection(snapshot.as_ref(), action, parameters, clock)?
             {
                 return Ok(Ok(rejection));
+            }
+            if changed && matches!(action, Action::InspectUnits | Action::Disposition) {
+                let kind = if action == Action::InspectUnits {
+                    "terminal_inspection"
+                } else {
+                    "disposition"
+                };
+                crate::quality_analysis::record(
+                    &tx,
+                    run,
+                    kind,
+                    parameters["work_order"].as_str().unwrap(),
+                    cursor + 1,
+                    clock,
+                    parameters["result"].as_str(),
+                )?;
+            }
+            if !changed
+                && snapshot.is_some()
+                && access == ScenarioAccess::Execute
+                && setup.machining_inspections
+                && matches!(
+                    action,
+                    Action::PostOperationReport | Action::CompleteOperation
+                )
+                && response["code"] == "QUALITY_HOLD"
+                && parameters["operation"] == "machining"
+                && let Some(order) = parameters["work_order"].as_str()
+                && crate::quality_analysis::record_gate_denial(
+                    &tx,
+                    run,
+                    order,
+                    cursor,
+                    clock,
+                    parameters["idempotency_key"].as_str().unwrap(),
+                )?
+            {
+                tx.commit()?;
+                return Ok(Ok(response));
             }
             if action == Action::MesStatus
                 && definition

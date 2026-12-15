@@ -80,6 +80,9 @@ pub(crate) struct SavedState {
     tables: BTreeMap<String, Vec<Value>>,
 }
 
+// Older version-one snapshots predate the optional quality analysis evidence.
+const OPTIONAL_TABLES: &[&str] = &["quality_analysis_facts"];
+
 impl SavedState {
     pub(crate) fn matches_format(&self) -> bool {
         self.format_version == 1
@@ -112,8 +115,10 @@ impl SavedState {
             "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
             params![run, self.scenario_fingerprint],
         )?;
-        for &table in BUSINESS_TABLES {
-            let rows = &self.tables[table];
+        for &table in BUSINESS_TABLES.iter().chain(OPTIONAL_TABLES) {
+            let Some(rows) = self.tables.get(table) else {
+                continue;
+            };
             if rows.is_empty() {
                 continue;
             }
@@ -180,7 +185,7 @@ pub(crate) fn save(
     payload["watermarks"] = serde_json::to_value(watermarks)?;
     payload["scenario_fingerprint"] = fingerprint.into();
     let mut tables = BTreeMap::new();
-    for &table in BUSINESS_TABLES {
+    for &table in BUSINESS_TABLES.iter().chain(OPTIONAL_TABLES) {
         tables.insert(table, read_table(tx, run, table)?);
     }
     payload["tables"] = json!(tables);

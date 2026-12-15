@@ -128,3 +128,57 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 2. 双方会签确认同号歧义映射、结果大小上限与仅查询世界的通用入口行为。
 3. 卡片用 `from` 声明引用依赖。AgentPod 按会话、世界和授权上下文跟踪引用，切换或撤权后清除记录。MOM-MCP 以当前授权快照再次核验引用，并保持普通只读客户端的调用约定。
 4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。以实际 AgentPod 客户端复跑 C15–C19 后，再扩到库存、质量和设备等查询。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)
+
+## 班次产能快照
+
+在按站点和唯一运行绑定的 `stdio --world-protocol --world-run <运行> --world-analysis-reads` 连接上，有已登记班次产能计划时，`world.describe` 会宣布 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@1"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 就是快照，`as_of` 为运行的最新已提交时刻。调用始终使用启动时授权的站点和唯一运行。
+
+部署方通过已有 `register-scenario` 入口登记或发布新的场景版本，在 `analysis_plan.shift_capacity` 写入每条产线和日期的班次计划。场景拓扑须把工位归入产线。用受信生产连接通过已有 `create_item` 登记计划引用的产品及 `base_unit`，如 `each`。设备节拍记录使用同一单位。旧运行继续使用各自的冻结设置与场景版本。
+
+以下是 `analysis_plan.shift_capacity` 中一条登记记录的结构。数值及编号仅用于示例。
+
+```json
+{
+  "line": "LINE-A",
+  "shift": "SHIFT-A",
+  "local_date": "2030-01-01",
+  "product": "FRAME",
+  "routing_version": "route-1",
+  "demand_quantity": 115,
+  "plan_version": "PLAN-1",
+  "work_order": "WO-1",
+  "processes": [
+    {
+      "id": "machining",
+      "headcount": 2,
+      "mode": {
+        "kind": "machine",
+        "equipment_class": "vertical_mill",
+        "devices": ["VMC-01", "VMC-02"],
+        "enabled_devices": 2,
+        "parallel_devices": true,
+        "devices_per_person": {"value": 2, "evidence": "ATTEND-1"}
+      }
+    },
+    {
+      "id": "assembly",
+      "headcount": 1,
+      "mode": {
+        "kind": "labor",
+        "labor_minutes_per_unit": 2,
+        "standard_source_ref": "LABOR-1"
+      }
+    }
+  ],
+  "personnel_pools": [
+    {"id": "CREW-A", "headcount": 3, "skills": ["machining", "assembly"],
+     "available": [{"start": 0, "end": 480}]}
+  ],
+  "qualification_source": "SKILLS-1"
+}
+```
+
+- 设备节拍匹配已有 `analysis_plan.standards` 的设备类、工序 ID、工艺版本和产品单位。按每循环产出换算单件节拍，保留标准来源。人工工时以人分钟每单位登记，须有来源。工单交期仍由 `analysis_plan.due` 管理，快照按当前提交分钟读取对应版本。
+- 人数池只含班组编号、人数、资格工序和班内可用时段，合计最多 500 人。数字端点是距班次起点的实际分钟。缺班组、资格、节拍、人工工时或照看比时省略相应字段。大于 1 的照看比缺依据时保留已登记比值，由宿主标为无法核验。只有所有工序的实际分配人数和设备工序的启用设备数齐备，才返回 `currentAllocation`。
+- 班次以冻结站点时区换算为带偏移时刻。班内设备可用段取其各自工位日历，计划停机取 `analysis_plan.planned_stops`。故障从本运行已提交事件配对，跨班次开始的故障亦纳入，未恢复故障截至已提交时刻。已到班次起点时，`shiftEventCursor` 可交给同一连接的 `world.subscribe` 从该班次起点续读。产品主数据或锚点班次不可用时，返回不可用快照。查询不改动台账或游标。
+- 响应沿用 World Protocol 的 64 KiB 上限，超限返回明确错误。关闭分析读取或移除新场景版本的登记即可撤回发现与访问。 [P25-36 验收](acceptance/P25.md#班次产能事实快照)

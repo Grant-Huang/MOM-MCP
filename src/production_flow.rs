@@ -85,6 +85,10 @@ impl Topology {
             .collect()
     }
 
+    pub(crate) fn contains_line(&self, id: &str) -> bool {
+        self.lines.iter().any(|line| line.id == id)
+    }
+
     pub(crate) fn center_line(&self, center: &str) -> Option<&str> {
         self.work_centers
             .iter()
