@@ -130,6 +130,9 @@ pub enum Command {
     RepairEquipment {
         asset: String,
     },
+    FirstArticleFailure {
+        payload: Value,
+    },
     ObserveQuality {
         facts: Vec<crate::quality_facts::Fact>,
     },
@@ -150,9 +153,10 @@ impl Command {
     fn repetitions(&self) -> usize {
         match self {
             Self::Advance { repetitions, .. } => *repetitions,
-            Self::Intervene { .. } | Self::RepairEquipment { .. } | Self::ObserveQuality { .. } => {
-                1
-            }
+            Self::Intervene { .. }
+            | Self::RepairEquipment { .. }
+            | Self::FirstArticleFailure { .. }
+            | Self::ObserveQuality { .. } => 1,
         }
     }
 
@@ -325,6 +329,13 @@ impl Simulation {
                 }
                 status
             }
+            Command::FirstArticleFailure { payload } => {
+                self.timeline.record_observation(
+                    crate::quality_facts::FIRST_ARTICLE_FAILED,
+                    payload.clone(),
+                )?;
+                "quality_observation_recorded"
+            }
             Command::ObserveQuality { facts } => {
                 self.apply_quality_facts(facts)?;
                 "quality_observed"
@@ -346,6 +357,16 @@ impl Simulation {
             }
         };
         Ok(status)
+    }
+
+    pub(crate) fn record_first_article_failure(
+        &mut self,
+        payload: Value,
+    ) -> Result<(), &'static str> {
+        self.timeline
+            .record_observation(crate::quality_facts::FIRST_ARTICLE_FAILED, payload.clone())?;
+        self.commands.push(Command::FirstArticleFailure { payload });
+        Ok(())
     }
 
     pub(crate) fn record_operation_completions(
@@ -454,6 +475,7 @@ impl Simulation {
                     } | Command::Intervene { .. }
                         | Command::RepairEquipment { .. }
                         | Command::ObserveQuality { .. }
+                        | Command::FirstArticleFailure { .. }
                 )
             })
     }

@@ -2878,12 +2878,124 @@ pub fn invoke(
     Ok((response, true))
 }
 
+pub(crate) fn quality_lot_uses(
+    tx: &Transaction<'_>,
+    run: &str,
+) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+    let raw: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    let state: State = serde_json::from_str(&raw)?;
+    let mut uses = BTreeMap::<String, BTreeSet<String>>::new();
+    for report in state.reports.iter().filter(|report| !report.reversed) {
+        for lot in report
+            .batch
+            .iter()
+            .chain(report.material_inputs.iter().map(|input| &input.lot_id))
+        {
+            uses.entry(lot.clone())
+                .or_default()
+                .insert(report.order.clone());
+        }
+    }
+    for (id, order) in state.orders {
+        if let Some(lot) = order.batch {
+            uses.entry(lot).or_default().insert(id);
+        }
+    }
+    Ok(uses)
+}
+
 fn active_machining_reports<'a>(
     state: &'a State,
     order: &'a str,
 ) -> impl Iterator<Item = &'a Report> {
     state.reports.iter().filter(move |report| {
         report.order == order && report.step == 0 && !report.reversed && report.tool_setup.is_some()
+    })
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct FirstArticleContext {
+    pub work_center: Option<String>,
+    pub equipment_id: Option<String>,
+    pub wip_batch_id: Option<String>,
+}
+
+pub(crate) fn first_article_context(
+    tx: &Transaction<'_>,
+    run: &str,
+    report_id: &str,
+    setup: &Setup,
+) -> anyhow::Result<FirstArticleContext> {
+    let raw: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(FirstArticleContext::default());
+    };
+    let state: State = serde_json::from_str(&raw)?;
+    let Some(report) = state
+        .reports
+        .iter()
+        .find(|report| report.id == report_id && !report.reversed)
+    else {
+        return Ok(FirstArticleContext::default());
+    };
+    let center = report
+        .tool_setup
+        .as_ref()
+        .map(|tool| tool.work_center.clone());
+    // Resolve the assignment in effect when the report's tool was mounted.
+    let assigned = report.tool_setup.as_ref().and_then(|tool| {
+        state
+            .ledger
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry["work_order"] == report.order
+                    && entry["operation"] == MATERIAL_INPUT_OPERATION
+                    && entry["cursor"]
+                        .as_i64()
+                        .is_some_and(|cursor| cursor <= tool.cursor)
+                    && matches!(
+                        entry["kind"].as_str(),
+                        Some(
+                            "operation_dispatch"
+                                | "operation_reassign"
+                                | "operation_recovery_reassign"
+                        )
+                    )
+            })
+            .and_then(|entry| entry["device"].as_str())
+            .map(str::to_owned)
+    });
+    let equipment = assigned.or_else(|| {
+        center
+            .as_ref()
+            .and_then(|center| setup.devices_by_center.get(center))
+            .filter(|devices| devices.len() == 1)
+            .and_then(|devices| devices.first().cloned())
+    });
+    let wip_batch_id = setup
+        .wip_movements
+        .then(|| {
+            crate::wip::lots(&state.reports, &report.order)
+                .find(|lot| lot.id() == report.id)
+                .map(|lot| lot.id().to_owned())
+        })
+        .flatten();
+    Ok(FirstArticleContext {
+        work_center: center,
+        equipment_id: equipment,
+        wip_batch_id,
     })
 }
 

@@ -29,12 +29,13 @@ impl Probe {
         access: Option<ScenarioAccess>,
         production: Option<crate::production_settings::Source>,
         world_read_run: Option<String>,
+        quality_reads: bool,
     ) -> anyhow::Result<Self> {
         let scenarios = access
             .map(|access| {
                 crate::scenario::Scenarios::new(db.clone(), production)
                     .and_then(|scenarios| scenarios.bind_read_only_run(world_read_run))
-                    .map(|scenarios| (scenarios, access))
+                    .map(|scenarios| (scenarios.with_quality_reads(quality_reads), access))
             })
             .transpose()?;
         let probe = Self {
@@ -157,6 +158,7 @@ impl ServerHandler for Probe {
             return Ok(ListToolsResult::with_all_items(crate::catalog::tools(
                 *access,
                 scenarios.has_read_only_binding(),
+                scenarios.has_quality_reads(),
             )));
         }
         let output = json!({"type":"object","required":["ok","code","revision","value"],"properties":{

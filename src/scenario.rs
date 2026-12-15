@@ -260,6 +260,7 @@ pub struct Scenarios {
     db: PathBuf,
     production: Option<Source>,
     read_only_run: Option<String>,
+    quality_reads: bool,
 }
 
 pub struct Rejection {
@@ -1049,6 +1050,7 @@ impl Scenarios {
             db,
             production,
             read_only_run: None,
+            quality_reads: false,
         };
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
@@ -1309,6 +1311,7 @@ impl Scenarios {
              );"
         )?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
+        tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -1599,6 +1602,15 @@ impl Scenarios {
         Ok(self)
     }
 
+    pub(crate) fn with_quality_reads(mut self, enabled: bool) -> Self {
+        self.quality_reads = enabled;
+        self
+    }
+
+    pub(crate) fn has_quality_reads(&self) -> bool {
+        self.quality_reads
+    }
+
     pub fn has_read_only_binding(&self) -> bool {
         self.read_only_run.is_some()
     }
@@ -1631,9 +1643,10 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
-        let Some(tool) = catalog::gateway(name)
-            .filter(|tool| tool.available(access, self.has_read_only_binding()))
-        else {
+        let Some(tool) = catalog::gateway(name).filter(|tool| {
+            tool.available(access, self.has_read_only_binding())
+                && (!crate::quality_analysis::is_read(name) || self.quality_reads)
+        }) else {
             return Ok(reject("UNKNOWN_TOOL", "name").json());
         };
         let write = !matches!(access, ScenarioAccess::Test { .. })
@@ -1671,9 +1684,9 @@ impl Scenarios {
         }
         if access == ScenarioAccess::Execute
             && name == "call_tool"
-            && let Some(action) = args["name"]
-                .as_str()
-                .filter(|name| crate::equipment_analysis::is_read(name))
+            && let Some(action) = args["name"].as_str().filter(|name| {
+                crate::equipment_analysis::is_read(name) || crate::quality_analysis::is_read(name)
+            })
         {
             let mut parameters = args["arguments"]
                 .as_object()
@@ -1913,6 +1926,7 @@ impl Scenarios {
             if access == ScenarioAccess::ReadOnly
                 || name == PRODUCTION_TREND
                 || crate::equipment_analysis::is_read(name)
+                || crate::quality_analysis::is_read(name)
             {
                 TransactionBehavior::Deferred
             } else {
@@ -2147,7 +2161,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2159,6 +2173,38 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        let quality_reads = self.quality_reads
+            && access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.manufacturing.is_some();
+        if let Some(action) = args.get("name").and_then(Value::as_str)
+            && name == "describe_tool"
+            && crate::quality_analysis::is_read(action)
+            && access == ScenarioAccess::Execute
+        {
+            if !quality_reads {
+                return Ok(Err(reject("QUALITY_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            return Ok(Ok(
+                json!({"ok":true,"tool":crate::quality_analysis::spec(action)}),
+            ));
+        }
+        if crate::quality_analysis::is_read(name) {
+            let (Some(settings), Some(setup)) = (&snapshot, &definition.manufacturing) else {
+                return Ok(Err(reject("QUALITY_ANALYSIS_UNAVAILABLE", "run_id")));
+            };
+            return crate::quality_analysis::Run {
+                id: run,
+                settings,
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |state| state.timeline.events.as_slice()),
+                clock,
+                cursor,
+                machining_inspections: setup.machining_inspections,
+            }
+            .read(&tx, name, args);
+        }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
             && definition.production_flow.is_some()
@@ -2487,7 +2533,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
@@ -2717,7 +2763,7 @@ impl Scenarios {
             }
         }
         if matches!(action, Action::HoldStockLot | Action::ReleaseStockLotHold) {
-            return crate::lot_quality::invoke(tx, run, action, parameters, cursor);
+            return crate::lot_quality::invoke(tx, run, action, parameters, cursor, clock);
         }
         if action.is_reservation_action() {
             let order = match action {
@@ -2910,6 +2956,30 @@ impl Scenarios {
                 | Action::DispositionNonconformance
                 | Action::ReleaseQualityHold
         ) {
+            let mut stored = stored;
+            let machining = definition
+                .manufacturing
+                .as_ref()
+                .filter(|setup| setup.machining_inspections);
+            let simulation = if snapshot.is_some()
+                && machining.is_some_and(|setup| !setup.first_article_facts)
+                && action == Action::CompleteInspection
+            {
+                let model = simulation::load_model(
+                    &definition.model,
+                    definition.model_version,
+                    &definition.model_parameters,
+                )
+                .map_err(anyhow::Error::msg)?;
+                Some(Simulation::restore_or_start(
+                    stored.take(),
+                    &seed,
+                    &definition.event_rules,
+                    model.as_ref(),
+                )?)
+            } else {
+                None
+            };
             let publish_fact = definition
                 .manufacturing
                 .as_ref()
@@ -2971,6 +3041,11 @@ impl Scenarios {
                     .as_ref()
                     .is_some_and(|setup| setup.wip_movements),
                 publish_fact,
+                crate::quality::AnalysisContext {
+                    clock,
+                    manufacturing: machining,
+                    simulation,
+                },
             );
         }
         if definition
@@ -3531,6 +3606,45 @@ impl Scenarios {
                     definition.dispatch_rejection(snapshot.as_ref(), action, parameters, clock)?
             {
                 return Ok(Ok(rejection));
+            }
+            if changed && matches!(action, Action::InspectUnits | Action::Disposition) {
+                let kind = if action == Action::InspectUnits {
+                    "terminal_inspection"
+                } else {
+                    "disposition"
+                };
+                crate::quality_analysis::record(
+                    &tx,
+                    run,
+                    kind,
+                    parameters["work_order"].as_str().unwrap(),
+                    cursor + 1,
+                    clock,
+                    parameters["result"].as_str(),
+                )?;
+            }
+            if !changed
+                && snapshot.is_some()
+                && access == ScenarioAccess::Execute
+                && setup.machining_inspections
+                && matches!(
+                    action,
+                    Action::PostOperationReport | Action::CompleteOperation
+                )
+                && response["code"] == "QUALITY_HOLD"
+                && parameters["operation"] == "machining"
+                && let Some(order) = parameters["work_order"].as_str()
+                && crate::quality_analysis::record_gate_denial(
+                    &tx,
+                    run,
+                    order,
+                    cursor,
+                    clock,
+                    parameters["idempotency_key"].as_str().unwrap(),
+                )?
+            {
+                tx.commit()?;
+                return Ok(Ok(response));
             }
             if action == Action::MesStatus
                 && definition

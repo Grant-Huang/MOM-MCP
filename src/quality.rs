@@ -408,6 +408,12 @@ pub(crate) fn machining_passed(
     )
 }
 
+pub(crate) struct AnalysisContext<'a> {
+    pub clock: u64,
+    pub manufacturing: Option<&'a crate::mes::Setup>,
+    pub simulation: Option<crate::simulation::Simulation>,
+}
+
 pub(crate) fn invoke(
     tx: Transaction<'_>,
     run: &str,
@@ -418,6 +424,7 @@ pub(crate) fn invoke(
     versioned_plans: bool,
     wip_lots: bool,
     publish_fact: Option<impl FnOnce(&Transaction<'_>, Value) -> anyhow::Result<()>>,
+    mut analysis: AnalysisContext<'_>,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     for field in [
         "inspection_id",
@@ -610,6 +617,15 @@ pub(crate) fn invoke(
         if inserted == 0 {
             return Ok(Err(reject("INSPECTION_ALREADY_EXISTS", "inspection_id")));
         }
+        crate::quality_analysis::record(
+            &tx,
+            run,
+            "inspection_created",
+            id,
+            cursor + 1,
+            analysis.clock,
+            reinspection_of,
+        )?;
         if let Some(receipt) = receipt {
             tx.execute(
                 "INSERT INTO stock_receipt_inspections (run,inspection,receipt) VALUES (?1,?2,?3)",
@@ -733,8 +749,58 @@ pub(crate) fn invoke(
                     "INSERT INTO quality_inspection_results (run,inspection,status) VALUES (?1,?2,?3)",
                     params![run, id, inspection.status],
                 )?;
+                    let target = machining_target(&tx, run, id)?;
+                    let context = if let (Some(setup), Some((report, _))) =
+                        (analysis.manufacturing, target.as_ref())
+                    {
+                        crate::mes::first_article_context(&tx, run, report, setup)?
+                    } else {
+                        crate::mes::FirstArticleContext::default()
+                    };
+                    let detail = serde_json::to_string(&context)?;
+                    crate::quality_analysis::record(
+                        &tx,
+                        run,
+                        "inspection_completed",
+                        id,
+                        cursor + 1,
+                        analysis.clock,
+                        Some(&detail),
+                    )?;
+                    let previous_check: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM quality_analysis_facts
+                         WHERE run=?1 AND kind='inspection_created' AND subject=?2 AND detail IS NOT NULL)
+                         OR EXISTS(SELECT 1 FROM quality_machining_inspections m
+                             JOIN quality_inspection_results r ON r.run=m.run AND r.inspection=m.inspection
+                             WHERE m.run=?1 AND m.report=?3 AND m.inspection<>?2)",
+                        params![run,id,target.as_ref().map(|(report,_)| report)], |row| row.get(0),
+                    )?;
+
+                    if inspection.status == "failed"
+                        && !previous_check
+                        && target
+                            .as_ref()
+                            .is_some_and(|(_, kind)| kind == "first_article")
+                        && let Some(simulation) = analysis.simulation.as_mut()
+                    {
+                        let failed: Vec<_> = recorded
+                            .iter()
+                            .filter(|row| !row.passed)
+                            .map(|row| &row.characteristic)
+                            .collect();
+                        let payload = json!({"work_order":inspection.work_order,"operation":"machining",
+                            "equipment_id":context.equipment_id,"wip_batch_id":context.wip_batch_id,"inspection_id":id,"failed_characteristics":failed});
+                        if let Err(code) = simulation.record_first_article_failure(payload) {
+                            return Ok(Err(reject(code, "inspection_id")));
+                        }
+                        tx.execute(
+                            "INSERT INTO des_runs(run,state) VALUES (?1,?2)
+                           ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+                            params![run, serde_json::to_string(simulation)?],
+                        )?;
+                    }
                     if let Some(publish) = publish_fact
-                        && let Some((report, kind)) = machining_target(&tx, run, id)?
+                        && let Some((report, kind)) = target
                         && let Some(mut payload) = crate::mes::machining_quality_context(
                             &tx,
                             run,
@@ -759,7 +825,7 @@ pub(crate) fn invoke(
                             )
                             .optional()?
                             .flatten();
-                        payload["stage"] = json!(if parent.is_some() {
+                        payload["stage"] = json!(if previous_check || parent.is_some() {
                             "reinspection"
                         } else {
                             "first"
@@ -784,6 +850,17 @@ pub(crate) fn invoke(
             }
         }
     };
+    if action == Action::ReleaseQualityHold {
+        crate::quality_analysis::record(
+            &tx,
+            run,
+            "quality_released",
+            id,
+            cursor + 1,
+            analysis.clock,
+            None,
+        )?;
+    }
     response["ok"] = json!(true);
     response["run_id"] = json!(run);
     response["cursor"] = json!(cursor + 1);
