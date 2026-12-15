@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     catalog::{Spec, object, text},
     production_settings::RunSettings,
+    quality_facts::{INSPECTION, REWORK_COMPLETED, REWORK_STARTED},
     scenario::{Rejection, reject},
     simulation::{INSPECTION_COMPLETED_EVENT, OperationCompletion},
 };
@@ -201,6 +202,132 @@ impl Counts {
     }
 }
 
+#[derive(Default)]
+struct AutomaticQuality<'a> {
+    first: BTreeMap<&'a str, &'a Event>,
+    reinspections: BTreeMap<&'a str, Vec<&'a Event>>,
+    starts: BTreeMap<&'a str, &'a Event>,
+    completions: BTreeMap<&'a str, &'a Event>,
+}
+
+impl<'a> AutomaticQuality<'a> {
+    fn from_events(events: &'a [Event]) -> Self {
+        let mut quality = Self::default();
+        for event in events {
+            let payload = &event.payload;
+            match event.kind.as_str() {
+                INSPECTION if payload["stage"] == "first" => {
+                    if let Some(order) = payload["work_order"].as_str() {
+                        quality.first.entry(order).or_insert(event);
+                    }
+                }
+                INSPECTION if payload["stage"] == "reinspection" => {
+                    if let Some(first) = payload["reinspection_of"].as_str() {
+                        quality.reinspections.entry(first).or_default().push(event);
+                    }
+                }
+                REWORK_STARTED | REWORK_COMPLETED => {
+                    if let Some(first) = payload["first_inspection_id"].as_str() {
+                        let records = if event.kind == REWORK_STARTED {
+                            &mut quality.starts
+                        } else {
+                            &mut quality.completions
+                        };
+                        records.entry(first).or_insert(event);
+                    }
+                }
+                _ => {}
+            }
+        }
+        quality
+    }
+
+    fn apply(&self, observation: &mut Observation) -> anyhow::Result<()> {
+        let Some(first) = self.first.get(observation.work_order.as_str()) else {
+            return Ok(());
+        };
+        let id = first.payload["inspection_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing inspection reference"))?;
+        observation.inspection_id = Some(id.into());
+        observation.failed_characteristics = failed_characteristics(first)?;
+        if let Some(events) = self.reinspections.get(id) {
+            for event in events {
+                observation.reinspections.push(json!({
+                    "inspection_id":event.payload["inspection_id"],
+                    "status":if event.payload["result"] == "pass" { "passed" } else { "failed" },
+                    "minute":event.minute,"failed_characteristics":failed_characteristics(event)?
+                }));
+            }
+        }
+        if let Some(end) = self.completions.get(id) {
+            observation.final_minute = Some(end.minute);
+            observation.final_result = end.payload["disposition"].as_str().map(str::to_owned);
+            observation.open_status = None;
+        } else if self.starts.contains_key(id) && observation.final_result.is_none() {
+            observation.open_status = Some("awaiting_reinspection".into());
+        }
+        Ok(())
+    }
+}
+
+fn failed_characteristics(event: &Event) -> anyhow::Result<Vec<String>> {
+    let value = &event.payload["failed_characteristics"];
+    if value.is_null() {
+        return Ok(vec![]);
+    }
+    Ok(serde_json::from_value(value.clone())?)
+}
+
+#[derive(Default)]
+struct ReworkCounts<'a> {
+    occupation_minutes: u64,
+    pieces_by_order: BTreeMap<&'a str, u64>,
+    attempts: usize,
+    pending: usize,
+    passed: usize,
+    failed: usize,
+    scrapped: usize,
+}
+
+impl<'a> ReworkCounts<'a> {
+    fn add_start(&mut self, order: &'a str, quantity: u64) {
+        self.attempts += 1;
+        self.pieces_by_order.entry(order).or_insert(quantity);
+    }
+
+    fn add_completion(&mut self, end: &Event) {
+        match end.payload["disposition"].as_str() {
+            Some("pass") => self.passed += 1,
+            Some("scrap") => {
+                self.failed += 1;
+                self.scrapped += 1;
+            }
+            Some("fail") => self.failed += 1,
+            _ => {}
+        }
+    }
+
+    fn value(&self, available: bool) -> Value {
+        if !available {
+            return json!({"occupation_minutes":null,"quantity":null,"attempts":null,
+                "outcomes":null,"coverage":"REWORK_FACTS_UNAVAILABLE"});
+        }
+        json!({"occupation_minutes":self.occupation_minutes,
+            "quantity":self.pieces_by_order.values().sum::<u64>(),"attempts":self.attempts,
+            "outcomes":{"passed":self.passed,"failed":self.failed,"scrapped":self.scrapped,"pending":self.pending},
+            "coverage":"AUTOMATIC_FINAL_INSPECTION"})
+    }
+}
+
+type QualityGroup<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    String,
+    Option<String>,
+);
+
 type FactKey = (String, String);
 
 #[derive(Default)]
@@ -245,6 +372,7 @@ pub(crate) struct Run<'a> {
     pub clock: u64,
     pub cursor: i64,
     pub machining_inspections: bool,
+    pub automatic_rework: bool,
 }
 
 impl Run<'_> {
@@ -252,6 +380,7 @@ impl Run<'_> {
         &self,
         tx: &Transaction<'_>,
         facts: &Facts,
+        automatic: &AutomaticQuality,
     ) -> anyhow::Result<Vec<Observation>> {
         let mut out = Vec::new();
         let mut automatic_orders = BTreeSet::new();
@@ -288,6 +417,7 @@ impl Run<'_> {
                 } else if item.first_result.as_deref() == Some("fail") {
                     item.open_status = Some("awaiting_disposition".into());
                 }
+                automatic.apply(&mut item)?;
                 out.push(item);
             }
         }
@@ -459,7 +589,9 @@ impl Run<'_> {
         }
         for row in out.iter_mut() {
             if let Some(id) = &row.inspection_id {
-                row.reinspections = reinspections.remove(id).unwrap_or_default();
+                if let Some(children) = reinspections.remove(id) {
+                    row.reinspections.extend(children);
+                }
                 let mut index = 0;
                 while let Some(child) = row.reinspections.get(index) {
                     if let Some(child_id) = child["inspection_id"].as_str()
@@ -482,11 +614,87 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn period(
+        &self,
+        center: Option<&str>,
+        minute: u64,
+    ) -> anyhow::Result<(String, Option<String>)> {
+        let day = self.settings.quality_day(minute)?;
+        let shift = center
+            .map(|center| self.settings.work_center_shift(center, minute))
+            .transpose()?
+            .flatten()
+            .and_then(|row| row.shift_id)
+            .map(str::to_owned);
+        Ok((day, shift))
+    }
+
+    fn summarize_rework<'a>(
+        &self,
+        automatic: &AutomaticQuality<'a>,
+        args: &Map<String, Value>,
+        window: std::ops::Range<u64>,
+        groups: &mut BTreeMap<QualityGroup<'a>, (Counts, ReworkCounts<'a>)>,
+    ) -> anyhow::Result<ReworkCounts<'a>> {
+        let mut total = ReworkCounts::default();
+        for (id, start) in &automatic.starts {
+            let payload = &start.payload;
+            let operation = payload["operation"].as_str();
+            let equipment = payload["equipment_id"].as_str();
+            if !matches_filters(args, operation, equipment) {
+                continue;
+            }
+            let order = payload["work_order"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing rework work order"))?;
+            let quantity = payload["quantity"]
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("missing rework quantity"))?;
+            let center = payload["work_center_id"].as_str();
+            let group = |minute| -> anyhow::Result<_> {
+                let (day, shift) = self.period(center, minute)?;
+                Ok(("final_inspection", operation, equipment, day, shift))
+            };
+            let end = automatic.completions.get(id).copied();
+            if window.contains(&start.minute) {
+                let counts = &mut groups.entry(group(start.minute)?).or_default().1;
+                counts.add_start(order, quantity);
+                total.add_start(order, quantity);
+                if end.is_none_or(|end| end.minute >= window.end) {
+                    total.pending += 1;
+                    counts.pending += 1;
+                }
+            }
+            if let Some(end) = end.filter(|end| window.contains(&end.minute)) {
+                total.add_completion(end);
+                groups
+                    .entry(group(end.minute)?)
+                    .or_default()
+                    .1
+                    .add_completion(end);
+            }
+
+            // The station remains assigned through reinspection, including off-shift minutes.
+            let occupied_until = end.map_or(self.clock, |end| end.minute).min(window.end);
+            let occupied_from = start.minute.max(window.start);
+            total.occupation_minutes += occupied_until.saturating_sub(occupied_from);
+            for minute in occupied_from..occupied_until {
+                groups
+                    .entry(group(minute)?)
+                    .or_default()
+                    .1
+                    .occupation_minutes += 1;
+            }
+        }
+        Ok(total)
+    }
+
     fn summary(
         &self,
         rows: &[Observation],
         args: &Map<String, Value>,
         facts: &Facts,
+        automatic: &AutomaticQuality,
     ) -> anyhow::Result<Value> {
         let from = args["from_minute"].as_u64().unwrap();
         let to = args
@@ -495,17 +703,11 @@ impl Run<'_> {
             .unwrap_or(self.clock + 1);
         let in_window = |minute: u64| (from..to).contains(&minute);
         let mut all = Counts::default();
-        let mut groups = BTreeMap::<_, Counts>::new();
+        let mut groups = BTreeMap::<QualityGroup, (Counts, ReworkCounts)>::new();
         let mut by_stage = BTreeMap::<&str, Counts>::new();
         let mut undated = 0;
         for row in rows {
-            if args
-                .get("operation")
-                .is_some_and(|value| value.as_str() != row.operation.as_deref())
-                || args
-                    .get("equipment_id")
-                    .is_some_and(|value| value.as_str() != row.equipment_id.as_deref())
-            {
+            if !matches_filters(args, row.operation.as_deref(), row.equipment_id.as_deref()) {
                 continue;
             }
             let first = row.first_minute.is_some_and(in_window);
@@ -536,16 +738,8 @@ impl Run<'_> {
                 (false, row.final_minute.filter(|_| final_result)),
             ] {
                 if let Some(minute) = minute {
-                    let day = self.settings.quality_day(minute)?;
-                    let shift = row
-                        .work_center
-                        .as_deref()
-                        .map(|center| self.settings.work_center_shift(center, minute))
-                        .transpose()?
-                        .flatten()
-                        .and_then(|row| row.shift_id)
-                        .map(str::to_owned);
-                    let lanes = period_rows.entry((Some(day), shift)).or_default();
+                    let period = self.period(row.work_center.as_deref(), minute)?;
+                    let lanes = period_rows.entry(period).or_default();
                     if first_lane {
                         lanes.0 = true;
                     } else {
@@ -563,18 +757,21 @@ impl Run<'_> {
                         shift,
                     ))
                     .or_default()
+                    .0
                     .add(row, first, final_result);
             }
         }
-        let (items, next_offset) = page(groups.into_iter().map(|((stage, operation, equipment, day, shift), counts)| {
-            json!({"stage":stage,"operation":operation,"equipment_id":equipment,"local_date":day,"shift_id":shift,"quality":counts.value()})
+        let rework = self.summarize_rework(automatic, args, from..to, &mut groups)?;
+        let (items, next_offset) = page(groups.into_iter().map(|((stage, operation, equipment, day, shift), (counts, rework))| {
+            json!({"stage":stage,"operation":operation,"equipment_id":equipment,"local_date":day,"shift_id":shift,
+                "quality":counts.value(),"rework":rework.value(self.automatic_rework && stage == "final_inspection")})
         }), args);
         Ok(
             json!({"from_minute":from,"to_minute":to,"quality":all.value(),
             "items":items,"next_offset":next_offset,"undated_observations":undated,
             "by_stage":by_stage.into_iter().map(|(stage,counts)| (stage,counts.value())).collect::<BTreeMap<_,_>>(),
             "gate_denial_count":self.machining_inspections.then(|| facts.denied.iter().filter(|(minute,_)| in_window(*minute)).count()),
-            "rework":{"occupation_minutes":null,"quantity":null,"attempts":null,"outcomes":null,"coverage":"REWORK_FACTS_UNAVAILABLE"}}),
+            "rework":rework.value(self.automatic_rework && args.get("operation").is_none_or(|value| value == "inspection"))}),
         )
     }
 
@@ -598,10 +795,11 @@ impl Run<'_> {
         let mut response = if name == BATCH {
             batch_impact(tx, self.id, args, &facts)?
         } else {
-            let rows = self.observations(tx, &facts)?;
+            let automatic = AutomaticQuality::from_events(self.events);
+            let rows = self.observations(tx, &facts, &automatic)?;
             match name {
                 OVERVIEW | COHORT => {
-                    let mut summary = self.summary(&rows, args, &facts)?;
+                    let mut summary = self.summary(&rows, args, &facts, &automatic)?;
                     if name == OVERVIEW {
                         let queue: Vec<_> = rows
                             .iter()
@@ -669,6 +867,18 @@ impl Run<'_> {
         response["business_cursor"] = self.cursor.into();
         Ok(Ok(response))
     }
+}
+
+fn matches_filters(
+    args: &Map<String, Value>,
+    operation: Option<&str>,
+    equipment: Option<&str>,
+) -> bool {
+    args.get("operation")
+        .is_none_or(|value| value.as_str() == operation)
+        && args
+            .get("equipment_id")
+            .is_none_or(|value| value.as_str() == equipment)
 }
 
 fn page<T>(items: impl Iterator<Item = T>, args: &Map<String, Value>) -> (Vec<T>, Option<usize>) {

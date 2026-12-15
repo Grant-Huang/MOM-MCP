@@ -199,3 +199,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 - 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
 - 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
 - `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读)
+
+## 质量返工汇总
+
+站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)

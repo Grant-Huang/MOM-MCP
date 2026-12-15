@@ -17813,16 +17813,9 @@ async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
     }
 }
 
-#[tokio::test]
-async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("quality-facts.sqlite");
-    let settings_db = directory.path().join("quality-settings.sqlite");
-    let settings = settings_db.to_str().unwrap();
-    configure_wa_site_a(settings).await;
+fn wa_automatic_rework_definition(scenario: &str) -> Value {
     let mut definition: Value =
         serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
-    let scenario = "wa-quality-facts";
     definition["scenario_id"] = json!(scenario);
     definition["manufacturing"]["machining_duration_minutes"] = json!(1);
     definition["manufacturing"]["assembly_duration_minutes"] = json!(1);
@@ -17834,6 +17827,18 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
     definition["manufacturing"]["initial_stock"] = json!(50);
     definition["event_rules"][0]["delay"] =
         json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition
+}
+
+#[tokio::test]
+async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-facts.sqlite");
+    let settings_db = directory.path().join("quality-settings.sqlite");
+    let settings = settings_db.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let scenario = "wa-quality-facts";
+    let mut definition = wa_automatic_rework_definition(scenario);
     let registered = register_definition(&db, definition.clone());
     assert!(
         registered.status.success(),
@@ -18415,6 +18420,196 @@ async fn assert_quality_batch_impact(
     .await;
     assert_eq!(released["items"][0]["held"], false, "{released}");
     assert!(released["items"][0]["released_cursor"].is_number());
+}
+
+#[tokio::test]
+async fn p25_41_quality_dashboard_reconciles_automatic_rework() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("quality-rework.sqlite");
+    let settings = folder.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let scenario = "wa-rework-dashboard";
+    let registered = register_definition(&db, wa_automatic_rework_definition(scenario));
+    assert!(registered.status.success(), "{:?}", registered.stderr);
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--world-execute", "--world-quality-analysis"][..], &scope].concat(),
+    )
+    .await;
+    let (control, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let overview = async |run: &Value| {
+        call(
+            &host,
+            "read_quality_overview",
+            json!({"run_id":run,"from_minute":0}),
+        )
+        .await
+    };
+    assert_eq!(
+        overview(&run).await["rework"],
+        json!({
+            "occupation_minutes":0,"quantity":0,"attempts":0,"coverage":"AUTOMATIC_FINAL_INSPECTION",
+            "outcomes":{"passed":0,"failed":0,"scrapped":0,"pending":0}
+        })
+    );
+    let advance = async |run: &Value, minute| {
+        let response = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(response["committed_minute"], minute, "{response}");
+        response
+    };
+    let mut pending = None;
+    for minute in 1..=20 {
+        advance(&run, minute).await;
+        let result = overview(&run).await;
+        if result["rework"]["outcomes"]["pending"] == 1 {
+            assert_eq!(result["rework"]["occupation_minutes"], 0);
+            assert_eq!(result["rework"]["quantity"], 10);
+            assert_eq!(result["rework"]["attempts"], 1);
+            assert_eq!(result["outstanding_orders"], 1);
+            pending = Some(minute);
+            break;
+        }
+    }
+    let first_start = pending.expect("first rework starts");
+    advance(&run, first_start + 1).await;
+    let waterline = advance(&run, first_start + 2).await;
+    let in_progress = overview(&run).await;
+    assert_eq!(in_progress["rework"]["occupation_minutes"], 2);
+    let queue = call(
+        &host,
+        "read_quality_disposition_queue",
+        json!({"run_id":run}),
+    )
+    .await;
+    assert_eq!(queue["items"][0]["open_status"], "awaiting_reinspection");
+    let snapshot = call(&host, "save_snapshot", json!({
+        "run_id":run,"idempotency_key":"rework-during-occupation",
+        "expected_committed_minute":first_start + 2,"expected_event_cursor":waterline["event_cursor"],
+        "expected_business_cursor":waterline["business_cursor"]
+    })).await;
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":snapshot["snapshot_id"],"idempotency_key":"rework-dashboard-fork"
+        }),
+    )
+    .await["run_id"]
+        .clone();
+    assert_eq!(overview(&fork).await["rework"], in_progress["rework"]);
+    for minute in first_start + 3..=35 {
+        advance(&run, minute).await;
+        advance(&fork, minute).await;
+    }
+    let waterline = call(&host, "get_run", json!({"run_id":run})).await;
+    let report = overview(&run).await;
+    assert_eq!(
+        report["rework"],
+        json!({
+            "occupation_minutes":10,"quantity":20,"attempts":2,"coverage":"AUTOMATIC_FINAL_INSPECTION",
+            "outcomes":{"passed":1,"failed":1,"scrapped":1,"pending":0}
+        })
+    );
+    assert_eq!(report["quality"]["first_pass_yield"], 0.6);
+    assert_eq!(report["quality"]["final_yield"], 0.8);
+    assert_eq!(report["quality"]["scrapped_quantity"], 10);
+    assert_eq!(
+        report["quality"]["failed_characteristics"],
+        json!({"DIAMETER":2})
+    );
+    assert_eq!(report["outstanding_orders"], 0);
+    let restored = overview(&fork).await;
+    for field in [
+        "rework",
+        "quality",
+        "items",
+        "event_cursor",
+        "business_cursor",
+    ] {
+        assert_eq!(restored[field], report[field], "{field}");
+    }
+    let grouped: u64 = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["rework"]["occupation_minutes"].as_u64())
+        .sum();
+    assert_eq!(grouped, 10);
+    let evidence = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(evidence["replay_verified"], true);
+    let events = evidence["replay"]["timeline"]["events"].as_array().unwrap();
+    let first_end = events
+        .iter()
+        .find(|e| e["kind"] == "quality_rework_completed")
+        .unwrap();
+    let end_minute = first_end["minute"].as_u64().unwrap();
+    let equipment = &first_end["payload"]["equipment_id"];
+    let filtered = call(
+        &host,
+        "read_quality_cohort",
+        json!({
+            "run_id":run,"from_minute":first_start + 2,"to_minute":end_minute,
+            "operation":"inspection","equipment_id":equipment
+        }),
+    )
+    .await;
+    assert_eq!(filtered["rework"]["occupation_minutes"], 3, "{filtered}");
+    assert_eq!(filtered["rework"]["attempts"], 0);
+    assert_eq!(filtered["rework"]["quantity"], 0);
+    assert_eq!(filtered["rework"]["outcomes"]["passed"], 0);
+    let completed = call(
+        &host,
+        "read_quality_cohort",
+        json!({
+            "run_id":run,"from_minute":end_minute,"to_minute":end_minute + 1,
+            "operation":"inspection","equipment_id":equipment
+        }),
+    )
+    .await;
+    assert_eq!(completed["rework"]["occupation_minutes"], 0);
+    assert_eq!(completed["rework"]["outcomes"]["passed"], 1);
+    let scrap = events
+        .iter()
+        .find(|e| e["kind"] == "quality_output_scrapped")
+        .unwrap();
+    let drill = call(
+        &host,
+        "read_quality_observation",
+        json!({
+            "run_id":run,"work_order":scrap["payload"]["work_order"]
+        }),
+    )
+    .await;
+    assert_eq!(drill["items"][0]["first_result"], "fail");
+    assert_eq!(drill["items"][0]["final_result"], "scrap");
+    assert_eq!(drill["items"][0]["reinspections"][0]["status"], "failed");
+    assert_eq!(
+        drill["items"][0]["reinspections"][0]["minute"],
+        scrap["minute"]
+    );
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":run})).await,
+        waterline
+    );
 }
 
 #[tokio::test]

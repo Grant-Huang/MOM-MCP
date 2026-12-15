@@ -2256,6 +2256,10 @@ impl Scenarios {
                 clock,
                 cursor,
                 machining_inspections: setup.machining_inspections,
+                automatic_rework: setup
+                    .automatic_inspection
+                    .as_ref()
+                    .is_some_and(|inspection| inspection.quality_facts.is_some()),
             }
             .read(&tx, name, args);
         }
