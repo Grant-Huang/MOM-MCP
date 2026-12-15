@@ -1,0 +1,405 @@
+//! Trusted equipment facts for minute-committed CNC production runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mom_des::{Delay, Event, Timeline};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub(crate) const STATE_CHANGES: &str = "equipment_state_changes";
+pub(crate) const CALENDAR_BOUNDARIES: &str = "equipment_planned_stop_boundaries";
+pub(crate) const STOPPED: &str = "cnc_equipment_stopped";
+pub(crate) const REPAIR_STARTED: &str = "cnc_repair_started";
+pub(crate) const REPAIR_COMPLETED: &str = "cnc_repair_completed";
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Config {
+    pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceConfig {
+    component: Option<Component>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changeovers: Vec<Changeover>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Component {
+    id: String,
+    wear_life_minutes: Option<u64>,
+    random_failure_delay: Option<Delay>,
+    repair_delay: Delay,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Changeover {
+    pub from_minute: u64,
+    pub to_minute: u64,
+    from_part: String,
+    to_part: String,
+}
+
+impl Config {
+    pub(crate) fn fault_sources(&self) -> impl Iterator<Item = &str> {
+        self.devices
+            .iter()
+            .filter(|(_, device)| device.component.is_some())
+            .map(|(asset, _)| asset.as_str())
+    }
+
+    pub fn validate(&self, eligible: &BTreeSet<&str>) -> anyhow::Result<()> {
+        use crate::scenario::identifier;
+        anyhow::ensure!(
+            !self.devices.is_empty(),
+            "equipment facts need at least one device"
+        );
+        for (asset, device) in &self.devices {
+            anyhow::ensure!(
+                eligible.contains(asset.as_str()),
+                "ineligible equipment facts device: {asset}"
+            );
+            if let Some(component) = &device.component {
+                anyhow::ensure!(
+                    identifier(&component.id)
+                        && component.wear_life_minutes != Some(0)
+                        && (component.wear_life_minutes.is_some()
+                            || component.random_failure_delay.is_some())
+                        && component
+                            .random_failure_delay
+                            .as_ref()
+                            .is_none_or(Delay::valid)
+                        && component.repair_delay.valid(),
+                    "invalid component configuration for {asset}"
+                );
+            }
+            anyhow::ensure!(
+                device
+                    .changeovers
+                    .iter()
+                    .all(|window| window.from_minute < window.to_minute
+                        && identifier(&window.from_part)
+                        && identifier(&window.to_part)
+                        && window.from_part != window.to_part)
+                    && device
+                        .changeovers
+                        .windows(2)
+                        .all(|pair| pair[0].to_minute <= pair[1].from_minute),
+                "invalid changeover windows for {asset}"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Calendar {
+    pub planned_stop: bool,
+    pub off_shift: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum Activity {
+    Running,
+    Idle,
+    WaitingMaterial {
+        material: String,
+    },
+    Blocked,
+    Fault {
+        component_id: String,
+        fault_type: FaultType,
+    },
+    Repair,
+    Changeover {
+        from_part: String,
+        to_part: String,
+    },
+    PlannedStop,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FaultType {
+    Wear,
+    Random,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Minute {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial: Option<Frame>,
+    pub current: Frame,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub worked: BTreeSet<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Frame {
+    pub calendar: BTreeMap<String, Calendar>,
+    pub activity: BTreeMap<String, Activity>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct DeviceState {
+    running_minutes: u64,
+    random_failure_at: Option<u64>,
+    fault: Option<FaultType>,
+    repair: Option<Repair>,
+    repair_sequence: u64,
+    calendar: Calendar,
+    activity: Option<Activity>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Repair {
+    id: String,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Monitor {
+    pub config: Config,
+    devices: BTreeMap<String, DeviceState>,
+}
+
+impl Monitor {
+    pub fn new(config: Config) -> Self {
+        Self {
+            devices: config
+                .devices
+                .keys()
+                .map(|asset| (asset.clone(), DeviceState::default()))
+                .collect(),
+            config,
+        }
+    }
+
+    pub fn unavailable(
+        &self,
+        minute: u64,
+        calendar: &BTreeMap<String, Calendar>,
+    ) -> BTreeSet<String> {
+        calendar
+            .iter()
+            .filter(|(asset, entry)| {
+                entry.planned_stop
+                    || entry.off_shift
+                    || self.changeover(asset, minute).is_some()
+                    || self.devices[asset.as_str()].fault.is_some()
+            })
+            .map(|(asset, _)| asset.clone())
+            .collect()
+    }
+
+    fn changeover(&self, asset: &str, minute: u64) -> Option<&Changeover> {
+        self.config.devices[asset]
+            .changeovers
+            .iter()
+            .find(|window| (window.from_minute..window.to_minute).contains(&minute))
+    }
+
+    pub fn request_repair(
+        &mut self,
+        timeline: &mut Timeline,
+        asset: &str,
+    ) -> Result<(), &'static str> {
+        let component = self
+            .config
+            .devices
+            .get(asset)
+            .and_then(|device| device.component.as_ref())
+            .ok_or("ASSET_NOT_FOUND")?;
+        let state = self.devices.get_mut(asset).expect("configured device");
+        if state.repair.is_some() {
+            return Err("MAINTENANCE_PENDING");
+        }
+        if state.fault.is_none() {
+            return Err("INVALID_STATE");
+        }
+        let start = timeline.clock + 1;
+        let duration =
+            timeline.sample_model_delay(&format!("cnc:{asset}:repair"), &component.repair_delay)?;
+        state.repair_sequence += 1;
+        state.repair = Some(Repair {
+            id: format!("{asset}-REPAIR-{}", state.repair_sequence),
+            start,
+            end: start + duration,
+        });
+        Ok(())
+    }
+
+    pub fn repair_boundaries(&mut self, timeline: &mut Timeline) -> Result<(), &'static str> {
+        for (asset, state) in &mut self.devices {
+            let Some(repair) = &state.repair else {
+                continue;
+            };
+            if timeline.clock != repair.start && timeline.clock != repair.end {
+                continue;
+            }
+            let component = self.config.devices[asset]
+                .component
+                .as_ref()
+                .expect("configured component");
+            let mut payload = json!({
+                "asset":asset,"component_id":component.id,"repair_id":repair.id,"repair_type":"corrective"
+            });
+            if timeline.clock == repair.end {
+                payload["damage_reset"] = true.into();
+                payload["damage_after_ratio"] = 0.into();
+                timeline.record_observation(REPAIR_COMPLETED, payload)?;
+                state.running_minutes = 0;
+                state.random_failure_at = None;
+                state.fault = None;
+                state.repair = None;
+            } else {
+                timeline.record_observation(REPAIR_STARTED, payload)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record_work(
+        &mut self,
+        timeline: &mut Timeline,
+        worked: &BTreeSet<String>,
+    ) -> Result<(), &'static str> {
+        for asset in worked {
+            let Some(component) = self
+                .config
+                .devices
+                .get(asset)
+                .and_then(|device| device.component.as_ref())
+            else {
+                continue;
+            };
+            let state = self.devices.get_mut(asset).expect("configured device");
+            if state.fault.is_some() {
+                continue;
+            }
+            if state.running_minutes == 0
+                && let Some(delay) = &component.random_failure_delay
+            {
+                state.random_failure_at = Some(timeline.sample_model_delay(
+                    &format!("cnc:{asset}:component:{}:random_failure", component.id),
+                    delay,
+                )?);
+            }
+            state.running_minutes += 1;
+            let fault = if component.wear_life_minutes == Some(state.running_minutes) {
+                Some((FaultType::Wear, "COMPONENT_WEAR"))
+            } else if state.random_failure_at == Some(state.running_minutes) {
+                Some((FaultType::Random, "COMPONENT_RANDOM_FAILURE"))
+            } else {
+                None
+            };
+            if let Some((fault_type, reason)) = fault {
+                timeline.record_observation(STOPPED, json!({
+                    "asset":asset,"reason":reason,"component_id":component.id,"fault_type":fault_type
+                }))?;
+                state.fault = Some(fault_type);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record_states(
+        &mut self,
+        timeline: &mut Timeline,
+        frame: &Frame,
+    ) -> Result<(), &'static str> {
+        let mut boundaries = Vec::new();
+        let mut changes = Vec::new();
+        for (asset, entry) in &frame.calendar {
+            let changeover =
+                self.changeover(asset, timeline.clock)
+                    .map(|window| Activity::Changeover {
+                        from_part: window.from_part.clone(),
+                        to_part: window.to_part.clone(),
+                    });
+            let state = self.devices.get_mut(asset).expect("configured device");
+            for (source, was_inside, inside) in [
+                (
+                    "planned_stop",
+                    state.calendar.planned_stop,
+                    entry.planned_stop,
+                ),
+                ("off_shift", state.calendar.off_shift, entry.off_shift),
+            ] {
+                if was_inside != inside {
+                    boundaries.push(json!({"asset":asset,"source":source,"entering":inside}));
+                }
+            }
+            state.calendar = *entry;
+            let next = if state
+                .repair
+                .as_ref()
+                .is_some_and(|repair| timeline.clock >= repair.start)
+            {
+                Activity::Repair
+            } else if let Some(fault_type) = state.fault {
+                let component = self.config.devices[asset]
+                    .component
+                    .as_ref()
+                    .expect("configured component");
+                Activity::Fault {
+                    component_id: component.id.clone(),
+                    fault_type,
+                }
+            } else if entry.planned_stop || entry.off_shift {
+                Activity::PlannedStop
+            } else {
+                changeover
+                    .unwrap_or_else(|| frame.activity.get(asset).cloned().unwrap_or(Activity::Idle))
+            };
+            if state.activity.as_ref() != Some(&next) {
+                let mut change = serde_json::to_value(&next).expect("serializable equipment state");
+                change["asset"] = asset.as_str().into();
+                changes.push(change);
+                state.activity = Some(next);
+            }
+        }
+        if !boundaries.is_empty() {
+            timeline.record_observation(CALENDAR_BOUNDARIES, json!({"boundaries":boundaries}))?;
+        }
+        if !changes.is_empty() {
+            timeline.record_observation(STATE_CHANGES, json!({"changes":changes}))?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_component_event(event: &Event) -> bool {
+    matches!(
+        event.kind.as_str(),
+        STOPPED | REPAIR_STARTED | REPAIR_COMPLETED
+    ) && event.payload.get("component_id").is_some()
+}
+
+pub(crate) fn bound_component_payload(event: &Event) -> Value {
+    let fields: &[&str] = match event.kind.as_str() {
+        STOPPED => &["asset", "reason", "component_id", "fault_type"],
+        REPAIR_STARTED => &["asset", "component_id", "repair_id", "repair_type"],
+        REPAIR_COMPLETED => &[
+            "asset",
+            "component_id",
+            "repair_id",
+            "repair_type",
+            "damage_reset",
+            "damage_after_ratio",
+        ],
+        _ => unreachable!("component event"),
+    };
+    Value::Object(
+        fields
+            .iter()
+            .map(|field| ((*field).into(), event.payload[*field].clone()))
+            .collect(),
+    )
+}

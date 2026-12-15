@@ -19,7 +19,7 @@ python3 scripts/start_mom_mcp.py \
 - 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「工作台」和「管理后台」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。将示例域名替换为实际域名，然后在 AgentPod 填写 `https://<部署域名>/mcp` 和集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
-- 可离线比较同场景两次运行的小时与分钟产出及事件衔接。 [预热颗粒度复测](docs/acceptance/WEEKLY_DES_ANALYSIS.md#离线预热颗粒度)
+- W-A 离线预热按检查点续跑，可对账 90 天小时历史与 83 天小时加 7 天分钟历史。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
 - 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 24 小时预热。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
 - Carbon 库存窗口可按受信配置汇总采购入库、生产领用和移库，并与期初、期末账面余额对账。 [库存流水验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
@@ -29,9 +29,12 @@ python3 scripts/start_mom_mcp.py \
 - 受信启动方可核对三家来源的整单计划用料。Odoo 可读指定取料库位账面与预留，OpenMES 可分别读租户库存与指定仓库的冻结、放行批号余额。 [整单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源整单用料及库存证据)
 - 受信启动方可核查指定仓库的批号和已过账变动。Odoo 读到单库位，OpenMES 读仓库批号与 ERP 单据，Carbon 从已对账地点台账筛出所属仓库的库位行。 [库存证据验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#三源仓库库位批号与库存流水)
 - 受信启动方可核对 OpenMES 生产质检及序列追溯、Carbon 作业与批号共同关联的不合格单，以及 Odoo、Carbon 的已过账领用。 [质量与追溯验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#质量检验与批次追溯)
-- 外部工单创建进入会签。首单草案覆盖草稿状态、同一请求重试及创建后读回。 [创建工单会签草案](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#创建工单会签草案)
+- Odoo 隔离首单已通过 #330 会签与源端复验。受信验收脚本验证了一种产品、一个取料库位和一张草稿制造单的创建、拒绝、重试及独立读回。 [复测命令与结果](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#odoo-隔离库首单实测)
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
+- 受信 CNC 场景可按设备重放八态切换、班次和计划停机边界，以及部件故障与纠正维修。绑定站点和单次运行的只读通道可读会签的故障维修字段。 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [480 分钟验收](docs/acceptance/P25.md#八态切换与部件故障维修)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
+
+本地受信执行连接可读取设备总览和状态区间。启用设备事实的机床可按已提交的八态切换对账。 [设备管理者看板](docs/acceptance/P25.md#设备管理者看板)
 
 ## 外部系统接入
 

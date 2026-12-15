@@ -1,5 +1,7 @@
+pub(crate) mod offline_preheat;
+
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -11,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::{self, Action, PRODUCTION_TREND, ScenarioAccess},
+    equipment_facts::{self, Calendar, Frame, Minute, Monitor},
     production_settings::{self, RunSettings, Source},
     run_snapshots::{self, Watermarks},
     simulation::{self, Command, Simulation},
@@ -32,6 +35,8 @@ pub struct Definition {
     production_flow: Option<crate::production_flow::Topology>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     analysis_plan: Option<crate::world_analysis::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    equipment_facts: Option<equipment_facts::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order_arrival_template: Option<String>,
     #[serde(default)]
@@ -78,6 +83,138 @@ impl Definition {
             Some(settings) => settings.dispatch_rejection(action, args, clock),
             None => Ok(None),
         }
+    }
+
+    fn equipment_calendar(
+        &self,
+        settings: Option<&RunSettings>,
+        clock: u64,
+    ) -> anyhow::Result<BTreeMap<String, Calendar>> {
+        let Some(config) = &self.equipment_facts else {
+            return Ok(BTreeMap::new());
+        };
+        let topology = self.production_flow.as_ref().expect("equipment topology");
+        config
+            .devices
+            .keys()
+            .map(|asset| {
+                let center = topology.device_center(asset).expect("validated equipment");
+                let off_shift = settings
+                    .map(|settings| settings.off_shift(center, clock))
+                    .transpose()?
+                    .unwrap_or_default();
+                let planned_stop = self
+                    .analysis_plan
+                    .as_ref()
+                    .and_then(|plan| plan.stops(asset))
+                    .is_some_and(|windows| {
+                        windows
+                            .iter()
+                            .any(|window| (window.start_minute..window.end_minute).contains(&clock))
+                    });
+                Ok((
+                    asset.clone(),
+                    Calendar {
+                        planned_stop,
+                        off_shift,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    fn project_timed_operations(
+        &self,
+        tx: &Transaction<'_>,
+        run: &str,
+        settings: Option<&RunSettings>,
+        minute: i64,
+        state: &mut Simulation,
+    ) -> anyhow::Result<Result<(), &'static str>> {
+        let setup = self.manufacturing.as_ref().expect("timed manufacturing");
+        let dispatch_rejection = |args: &Map<String, Value>| {
+            self.dispatch_rejection(settings, Action::DispatchOperation, args, minute as u64)
+        };
+        let completion_clock = if state.equipment.is_some() {
+            (minute as u64).saturating_sub(1)
+        } else {
+            minute as u64
+        };
+        let completion_rejection = |args: &Map<String, Value>| {
+            self.dispatch_rejection(settings, Action::DispatchOperation, args, completion_clock)
+        };
+        use simulation::TimedOperation;
+        let mut equipment_work = BTreeSet::new();
+        for (operation, duration) in [
+            (TimedOperation::Machining, setup.machining_duration_minutes),
+            (TimedOperation::Assembly, setup.assembly_duration_minutes),
+            (
+                TimedOperation::Inspection,
+                setup
+                    .automatic_inspection
+                    .as_ref()
+                    .map(|inspection| inspection.duration_minutes),
+            ),
+        ] {
+            if duration.is_none() {
+                continue;
+            }
+            let (completions, worked) = crate::mes::project_operation_completions(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                minute,
+                state.timeline.event_cursor() + 1,
+                operation,
+                &completion_rejection,
+            )?;
+            if operation == TimedOperation::Machining {
+                equipment_work = worked;
+            }
+            if let Err(code) = state.record_operation_completions(operation, completions) {
+                return Ok(Err(code));
+            }
+        }
+        let mut current_setup;
+        let setup = if state.equipment.is_some() {
+            if let Err(code) = state.record_equipment_work(equipment_work) {
+                return Ok(Err(code));
+            }
+            crate::mes::project_equipment(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                &state.timeline.events,
+            )?;
+            let calendar = self.equipment_calendar(settings, minute as u64)?;
+            current_setup = setup.clone();
+            current_setup.unavailable_devices = state
+                .equipment
+                .as_ref()
+                .expect("equipment monitor")
+                .unavailable(minute as u64, &calendar);
+            &current_setup
+        } else {
+            setup
+        };
+        crate::mes::project_operation_starts(
+            tx,
+            run,
+            setup,
+            &self.work_orders,
+            minute,
+            dispatch_rejection,
+        )?;
+        if let Some(config) = &self.equipment_facts {
+            let activity =
+                crate::mes::equipment_activity(tx, run, setup, &self.work_orders, config)?;
+            if let Err(code) = state.record_equipment_states(activity) {
+                return Ok(Err(code));
+            }
+        }
+        Ok(Ok(()))
     }
 
     fn factory_fingerprint(
@@ -205,6 +342,38 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     if let Some(plan) = &definition.analysis_plan {
         plan.validate()?;
     }
+    if let Some(config) = &definition.equipment_facts {
+        let (Some(setup), Some(topology)) =
+            (&definition.manufacturing, &definition.production_flow)
+        else {
+            anyhow::bail!("equipment facts require timed CNC production and a topology");
+        };
+        anyhow::ensure!(
+            definition.model == mom_model_cnc::ID
+                && definition.model_parameters.get("alarm_enabled") == Some(&json!(false))
+                && !definition.model_parameters.contains_key("asset")
+                && setup.equipment_events
+                && setup.strict_dispatch
+                && setup.auto_start_arrivals
+                && setup.machining_duration_minutes.is_some()
+                && !definition.capabilities.contains(&Action::SetEquipment),
+            "equipment facts require timed CNC production with component-driven equipment events"
+        );
+        let eligible = topology.device_pool();
+        let eligible = setup
+            .work_centers
+            .iter()
+            .map(|centers| &centers[0])
+            .flat_map(|center| {
+                std::iter::once(center)
+                    .chain(setup.alternate_centers.get(center).into_iter().flatten())
+            })
+            .filter_map(|center| eligible.get(center))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        config.validate(&eligible)?;
+    }
     if definition.model == mom_model_cnc::ID
         && let Some(asset) = definition
             .model_parameters
@@ -232,6 +401,18 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
         anyhow::ensure!(
             identifier(&rule.event),
             "invalid event_rules[{index}].event"
+        );
+        anyhow::ensure!(
+            definition.equipment_facts.is_none()
+                || !matches!(
+                    rule.event.as_str(),
+                    equipment_facts::STATE_CHANGES
+                        | equipment_facts::CALENDAR_BOUNDARIES
+                        | equipment_facts::STOPPED
+                        | equipment_facts::REPAIR_STARTED
+                        | equipment_facts::REPAIR_COMPLETED
+                ),
+            "event_rules[{index}].event is reserved for equipment facts"
         );
         anyhow::ensure!(rule.delay.valid(), "invalid event_rules[{index}].delay");
     }
@@ -781,7 +962,8 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                 .as_ref()
                 .is_some_and(|setup| setup.equipment_events)
                 && definition.model == "cnc_wear"
-                && definition.model_parameters.get("stop_on_alarm") == Some(&json!(true))
+                && (definition.equipment_facts.is_some()
+                    || definition.model_parameters.get("stop_on_alarm") == Some(&json!(true)))
                 && !definition.capabilities.contains(&Action::SetEquipment)),
         "maintenance requires event-driven CNC equipment"
     );
@@ -1927,7 +2109,16 @@ impl Scenarios {
             }
             return Ok(Ok(stored.as_ref().map_or_else(
                 || json!({"ok":true,"clock":0,"events":[],"event_cursor":0,"has_more":false}),
-                |state| state.page(after, limit, control),
+                |state| {
+                    state.page(
+                        after,
+                        limit,
+                        control,
+                        access == ScenarioAccess::ReadOnly
+                            && self.read_only_run.as_deref() == Some(run)
+                            && snapshot.is_some(),
+                    )
+                },
             )));
         }
         let include_trend = access == ScenarioAccess::ReadOnly && self.has_read_only_binding();
@@ -1976,12 +2167,17 @@ impl Scenarios {
             ) else {
                 return Ok(Err(reject("EQUIPMENT_ANALYSIS_UNAVAILABLE", "run_id")));
             };
-            let fault_source = (setup.equipment_events && definition.model == mom_model_cnc::ID)
-                .then(|| {
-                    definition.model_parameters["asset"]
-                        .as_str()
-                        .unwrap_or(setup.equipment_asset())
-                });
+            let fault_sources = if let Some(config) = &definition.equipment_facts {
+                config.fault_sources().collect()
+            } else if setup.equipment_events && definition.model == mom_model_cnc::ID {
+                BTreeSet::from([definition
+                    .model_parameters
+                    .get("asset")
+                    .and_then(Value::as_str)
+                    .unwrap_or(setup.equipment_asset())])
+            } else {
+                BTreeSet::new()
+            };
             let dashboard = crate::equipment_analysis::Run {
                 id: run,
                 topology,
@@ -1995,7 +2191,7 @@ impl Scenarios {
                     .as_ref()
                     .is_some_and(Simulation::has_host_minute_history),
                 evidence: crate::mes::equipment_evidence(&tx, run)?,
-                fault_source,
+                fault_sources,
             };
             return dashboard.read(name, args);
         }
@@ -2024,10 +2220,25 @@ impl Scenarios {
                 {"key":"good_output_cum","label":"累计合格产出","unit":"件","points":points}
             ]}})));
         }
+        let equipment_calendar = definition.equipment_calendar(
+            snapshot.as_ref(),
+            target_minute.map_or(clock, |minute| minute as u64),
+        )?;
+        let previous_calendar = if target_minute.is_some() && definition.equipment_facts.is_some() {
+            definition.equipment_calendar(snapshot.as_ref(), clock)?
+        } else {
+            equipment_calendar.clone()
+        };
         if let (Some(setup), Some(topology)) =
             (&mut definition.manufacturing, &definition.production_flow)
         {
             setup.devices_by_center = topology.device_pool();
+            if let Some(monitor) = stored.as_ref().and_then(|state| state.equipment.as_ref()) {
+                setup.unavailable_devices = monitor.unavailable(clock, &previous_calendar);
+            } else if let Some(config) = &definition.equipment_facts {
+                setup.unavailable_devices =
+                    Monitor::new(config.clone()).unavailable(clock, &previous_calendar);
+            }
             if definition.model == mom_model_cnc::ID {
                 setup.equipment_asset = definition
                     .model_parameters
@@ -2085,8 +2296,46 @@ impl Scenarios {
                 ));
             }
 
+            if definition.equipment_facts.is_some() && target_minute.is_none() {
+                return Ok(Err(if name == "advance_run" {
+                    reject("MINUTE_ADVANCE_REQUIRED", "run_id")
+                } else {
+                    reject("INTERVENTION_UNSUPPORTED", "action")
+                }));
+            }
             let command = if target_minute.is_some() {
                 state.enable_host_history();
+                let equipment = if let Some(config) = &definition.equipment_facts {
+                    let initial = if state.equipment.is_none() {
+                        state.equipment = Some(Monitor::new(config.clone()));
+                        let setup = definition
+                            .manufacturing
+                            .as_ref()
+                            .expect("equipment production setup");
+                        Some(Frame {
+                            calendar: previous_calendar,
+                            activity: crate::mes::equipment_activity(
+                                &tx,
+                                run,
+                                setup,
+                                &definition.work_orders,
+                                config,
+                            )?,
+                        })
+                    } else {
+                        None
+                    };
+                    Some(Minute {
+                        initial,
+                        current: Frame {
+                            calendar: equipment_calendar.clone(),
+                            activity: BTreeMap::new(),
+                        },
+                        worked: BTreeSet::new(),
+                    })
+                } else {
+                    None
+                };
                 Command::Advance {
                     repetitions: 1,
                     event_budget: mom_des::MAX_STEP_EVENTS,
@@ -2095,6 +2344,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    equipment,
                 }
             } else if name == "advance_run" {
                 Command::Advance {
@@ -2106,6 +2356,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    equipment: None,
                 }
             } else {
                 Command::Intervene {
@@ -2146,7 +2397,7 @@ impl Scenarios {
                     &state.timeline.events[committed_events..],
                 )?;
             }
-            if let Some(setup) = &definition.manufacturing {
+            if let Some(setup) = definition.manufacturing.as_ref() {
                 crate::mes::project_receipts(
                     &tx,
                     run,
@@ -2163,54 +2414,15 @@ impl Scenarios {
                 )?;
                 if setup.auto_start_arrivals
                     && let Some(minute) = target_minute
-                {
-                    let dispatch_rejection = |args: &Map<String, Value>| {
-                        definition.dispatch_rejection(
-                            snapshot.as_ref(),
-                            Action::DispatchOperation,
-                            args,
-                            minute as u64,
-                        )
-                    };
-                    use simulation::TimedOperation;
-                    for (operation, duration) in [
-                        (TimedOperation::Machining, setup.machining_duration_minutes),
-                        (TimedOperation::Assembly, setup.assembly_duration_minutes),
-                        (
-                            TimedOperation::Inspection,
-                            setup
-                                .automatic_inspection
-                                .as_ref()
-                                .map(|inspection| inspection.duration_minutes),
-                        ),
-                    ] {
-                        if duration.is_none() {
-                            continue;
-                        }
-                        let completions = crate::mes::project_operation_completions(
-                            &tx,
-                            run,
-                            setup,
-                            &definition.work_orders,
-                            minute,
-                            state.timeline.events.len() + 1,
-                            operation,
-                            &dispatch_rejection,
-                        )?;
-                        if let Err(code) =
-                            state.record_operation_completions(operation, completions)
-                        {
-                            return Ok(Err(reject(code, "target_minute")));
-                        }
-                    }
-                    crate::mes::project_operation_starts(
+                    && let Err(code) = definition.project_timed_operations(
                         &tx,
                         run,
-                        setup,
-                        &definition.work_orders,
+                        snapshot.as_ref(),
                         minute,
-                        dispatch_rejection,
-                    )?;
+                        &mut state,
+                    )?
+                {
+                    return Ok(Err(reject(code, "target_minute")));
                 }
             }
             if let Some(setup) = &definition.assembly {
@@ -2725,7 +2937,13 @@ impl Scenarios {
             else {
                 return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
             };
-            if parameters["asset"] != setup.equipment_asset() {
+            let asset = parameters["asset"].as_str().expect("validated asset");
+            let component_repair = definition.equipment_facts.is_some();
+            let known_asset = definition.equipment_facts.as_ref().map_or_else(
+                || asset == setup.equipment_asset(),
+                |config| config.devices.contains_key(asset),
+            );
+            if !known_asset {
                 return Ok(Err(reject("ASSET_NOT_FOUND", "asset")));
             }
             let key = parameters["idempotency_key"].as_str().unwrap();
@@ -2747,8 +2965,9 @@ impl Scenarios {
             if parameters["expected_cursor"].as_i64() != Some(cursor) {
                 return Ok(Err(reject("VERSION_CONFLICT", "expected_cursor")));
             }
-            if let Err(code) =
-                crate::mes::request_maintenance(&tx, run, setup, &definition.work_orders)?
+            if !component_repair
+                && let Err(code) =
+                    crate::mes::request_maintenance(&tx, run, setup, &definition.work_orders)?
             {
                 return Ok(Err(reject(code, "asset")));
             }
@@ -2764,18 +2983,24 @@ impl Scenarios {
                 &definition.event_rules,
                 model.as_ref(),
             )?;
-            if let Err(code) = state.execute(
+            if component_repair && state.equipment.is_none() {
+                return Ok(Err(reject("INVALID_STATE", "asset")));
+            }
+            let command = if component_repair {
+                Command::RepairEquipment {
+                    asset: asset.into(),
+                }
+            } else {
                 Command::Intervene {
                     action: "maintenance".into(),
-                },
-                &definition.event_rules,
-                model.as_ref(),
-            ) {
+                }
+            };
+            if let Err(code) = state.execute(command, &definition.event_rules, model.as_ref()) {
                 return Ok(Err(reject(code, "asset")));
             }
             tx.execute("INSERT INTO des_runs (run,state) VALUES (?1,?2) ON CONFLICT(run) DO UPDATE SET state=excluded.state",
                 params![run,serde_json::to_string(&state)?])?;
-            let response = json!({"ok":true,"run_id":run,"asset":setup.equipment_asset(),"status":"maintenance_requested","cursor":cursor+1});
+            let response = json!({"ok":true,"run_id":run,"asset":asset,"status":"maintenance_requested","cursor":cursor+1});
             tx.execute(
                 "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
                 [run],

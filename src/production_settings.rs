@@ -170,6 +170,12 @@ impl RunSettings {
         ))
     }
 
+    pub(crate) fn off_shift(&self, center: &str, clock: u64) -> anyhow::Result<bool> {
+        Ok(self
+            .work_center_shift(center, clock)?
+            .is_none_or(|shift| shift.shift_id.is_none()))
+    }
+
     pub(crate) fn work_center_shift(
         &self,
         center: &str,

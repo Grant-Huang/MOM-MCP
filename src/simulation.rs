@@ -1,3 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::equipment_facts::{self, Activity, Minute, Monitor};
 use mom_des::{Model, Rule, Timeline};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -100,7 +103,7 @@ impl TimedOperation {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
     Advance {
@@ -116,9 +119,14 @@ pub enum Command {
         assembly_completions: Vec<OperationCompletion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         inspection_completions: Vec<OperationCompletion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        equipment: Option<Minute>,
     },
     Intervene {
         action: String,
+    },
+    RepairEquipment {
+        asset: String,
     },
 }
 
@@ -137,7 +145,7 @@ impl Command {
     fn repetitions(&self) -> usize {
         match self {
             Self::Advance { repetitions, .. } => *repetitions,
-            Self::Intervene { .. } => 1,
+            Self::Intervene { .. } | Self::RepairEquipment { .. } => 1,
         }
     }
 
@@ -151,6 +159,7 @@ impl Command {
                 machining_completions,
                 assembly_completions,
                 inspection_completions,
+                equipment: None,
             } if machining_completions.is_empty()
                 && assembly_completions.is_empty()
                 && inspection_completions.is_empty() =>
@@ -168,9 +177,20 @@ pub struct Simulation {
     commands: Vec<Command>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     host_history: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) equipment: Option<Monitor>,
 }
 
 impl Simulation {
+    pub(crate) fn from_offline_checkpoint(timeline: Timeline) -> Self {
+        Self {
+            timeline,
+            commands: Vec::new(),
+            host_history: true,
+            equipment: None,
+        }
+    }
+
     pub fn restore_or_start(
         stored: Option<Self>,
         seed: &str,
@@ -188,6 +208,7 @@ impl Simulation {
             timeline: Timeline::new(seed, rules, model)?,
             commands: vec![],
             host_history: false,
+            equipment: None,
         })
     }
 
@@ -240,8 +261,18 @@ impl Simulation {
                 machining_completions,
                 assembly_completions,
                 inspection_completions,
+                equipment,
                 ..
             } => {
+                if let Some(initial) = equipment
+                    .as_ref()
+                    .and_then(|minute| minute.initial.as_ref())
+                {
+                    self.equipment
+                        .as_mut()
+                        .ok_or("EQUIPMENT_FACTS_REQUIRED")?
+                        .record_states(&mut self.timeline, initial)?;
+                }
                 let horizon = minutes.map(|minutes| self.timeline.clock.saturating_add(minutes));
                 let stop = self
                     .timeline
@@ -256,6 +287,12 @@ impl Simulation {
                 } else {
                     stop
                 };
+                if equipment.is_some() {
+                    self.equipment
+                        .as_mut()
+                        .ok_or("EQUIPMENT_FACTS_REQUIRED")?
+                        .repair_boundaries(&mut self.timeline)?;
+                }
                 for (operation, completions) in [
                     (TimedOperation::Machining, machining_completions),
                     (TimedOperation::Assembly, assembly_completions),
@@ -268,7 +305,21 @@ impl Simulation {
                         )?;
                     }
                 }
+                if let Some(minute) = equipment {
+                    let monitor = self.equipment.as_mut().ok_or("EQUIPMENT_FACTS_REQUIRED")?;
+                    monitor.record_work(&mut self.timeline, &minute.worked)?;
+                    if !minute.current.activity.is_empty() {
+                        monitor.record_states(&mut self.timeline, &minute.current)?;
+                    }
+                }
                 status
+            }
+            Command::RepairEquipment { asset } => {
+                self.equipment
+                    .as_mut()
+                    .ok_or("EQUIPMENT_FACTS_REQUIRED")?
+                    .request_repair(&mut self.timeline, asset)?;
+                "intervention_scheduled"
             }
             Command::Intervene { action } => {
                 self.timeline.apply(
@@ -311,6 +362,44 @@ impl Simulation {
         Ok(())
     }
 
+    pub(crate) fn record_equipment_work(
+        &mut self,
+        worked: BTreeSet<String>,
+    ) -> Result<(), &'static str> {
+        let Some(Command::Advance {
+            equipment: Some(minute),
+            ..
+        }) = self.commands.last_mut()
+        else {
+            return Err("ADVANCE_REQUIRED");
+        };
+        self.equipment
+            .as_mut()
+            .ok_or("EQUIPMENT_FACTS_REQUIRED")?
+            .record_work(&mut self.timeline, &worked)?;
+        minute.worked = worked;
+        Ok(())
+    }
+
+    pub(crate) fn record_equipment_states(
+        &mut self,
+        activity: BTreeMap<String, Activity>,
+    ) -> Result<(), &'static str> {
+        let Some(Command::Advance {
+            equipment: Some(minute),
+            ..
+        }) = self.commands.last_mut()
+        else {
+            return Err("ADVANCE_REQUIRED");
+        };
+        minute.current.activity = activity;
+        self.equipment
+            .as_mut()
+            .ok_or("EQUIPMENT_FACTS_REQUIRED")?
+            .record_states(&mut self.timeline, &minute.current)?;
+        Ok(())
+    }
+
     pub(crate) fn has_host_minute_history(&self) -> bool {
         (self.timeline.clock == 0 || self.host_history)
             && self.commands.iter().all(|command| {
@@ -322,6 +411,7 @@ impl Simulation {
                         event_budget: mom_des::MAX_STEP_EVENTS,
                         ..
                     } | Command::Intervene { .. }
+                        | Command::RepairEquipment { .. }
                 )
             })
     }
@@ -360,6 +450,10 @@ impl Simulation {
         model: &dyn Model,
     ) -> anyhow::Result<bool> {
         let mut replay = Self::new(seed, rules, model).map_err(anyhow::Error::msg)?;
+        replay.equipment = self
+            .equipment
+            .as_ref()
+            .map(|monitor| Monitor::new(monitor.config.clone()));
         for command in &self.commands {
             for _ in 0..command.repetitions() {
                 replay
@@ -367,28 +461,50 @@ impl Simulation {
                     .map_err(|reason| anyhow::anyhow!("{reason}"))?;
             }
         }
-        Ok(serde_json::to_value(replay.timeline)? == serde_json::to_value(&self.timeline)?)
+        Ok(
+            serde_json::to_value(replay.timeline)? == serde_json::to_value(&self.timeline)?
+                && serde_json::to_value(replay.equipment)?
+                    == serde_json::to_value(&self.equipment)?,
+        )
     }
 
-    pub fn page(&self, after: usize, limit: usize, control: bool) -> Value {
-        let events: Vec<_> = self
+    pub fn page(&self, after: usize, limit: usize, control: bool, bound: bool) -> Value {
+        let visible = |event: &mom_des::Event| {
+            control
+                || (!matches!(
+                    event.kind.as_str(),
+                    equipment_facts::STATE_CHANGES | equipment_facts::CALENDAR_BOUNDARIES
+                ) && (bound || !equipment_facts::is_component_event(event)))
+        };
+        let mut events = self
             .timeline
             .events
             .iter()
             .skip(after)
-            .take(limit)
+            .filter(|event| visible(event));
+        let page: Vec<_> = events.by_ref().take(limit).collect();
+        let next = events.next();
+        let cursor = next.map_or(self.timeline.events.len(), |event| event.cursor - 1);
+        let events: Vec<_> = page
+            .into_iter()
+            .map(|event| {
+                let kind = if control {
+                    event.kind.as_str()
+                } else {
+                    match event.kind.as_str() {
+                        "fixture_ready" => "station_ready",
+                        "fixture_observation" => "station_observation",
+                        kind => kind,
+                    }
+                };
+                let payload = if !control && equipment_facts::is_component_event(event) {
+                    equipment_facts::bound_component_payload(event)
+                } else {
+                    event.payload.clone()
+                };
+                json!({"cursor":event.cursor,"minute":event.minute,"kind":kind,"payload":payload})
+            })
             .collect();
-        let cursor = events.last().map_or(after, |event| event.cursor);
-        let events: Vec<_> = events.into_iter().map(|event| {
-            let kind = if control { event.kind.as_str() } else {
-                match event.kind.as_str() {
-                    "fixture_ready" => "station_ready",
-                    "fixture_observation" => "station_observation",
-                    kind => kind,
-                }
-            };
-            json!({"cursor":event.cursor,"minute":event.minute,"kind":kind,"payload":event.payload})
-        }).collect();
         json!({"ok":true,"clock":self.timeline.clock,"events":events,"event_cursor":cursor,
             "has_more":cursor < self.timeline.events.len()})
     }

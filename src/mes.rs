@@ -642,6 +642,8 @@ pub struct Setup {
     pub(crate) devices_by_center: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
     pub(crate) equipment_asset: Option<String>,
+    #[serde(skip)]
+    pub(crate) unavailable_devices: BTreeSet<String>,
     pub initial_stock: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival_lot_sizes: Vec<usize>,
@@ -919,6 +921,57 @@ fn store(tx: &Transaction<'_>, run: &str, state: &State) -> anyhow::Result<()> {
         params![run, serde_json::to_string(state)?],
     )?;
     Ok(())
+}
+
+#[derive(Serialize)]
+pub(crate) struct PreheatState {
+    pub(crate) raw_stock: usize,
+    work_in_process: usize,
+    waiting_orders: usize,
+    equipment_down: bool,
+    maintenance_pending: bool,
+    #[serde(skip)]
+    pub(crate) idle_without_material: bool,
+}
+
+pub(crate) fn preheat_state(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<PreheatState> {
+    let state = load(tx, run, setup, orders)?;
+    let waiting_orders = state
+        .orders
+        .values()
+        .filter(|order| {
+            matches!(
+                order.phase,
+                Phase::Planned | Phase::Ready | Phase::Dispatched
+            )
+        })
+        .count();
+    let work_in_process = state
+        .orders
+        .values()
+        .filter(|order| {
+            matches!(
+                order.phase,
+                Phase::Ready | Phase::Dispatched | Phase::Running | Phase::Paused
+            ) || (order.phase == Phase::Complete && order.inspection.as_deref() == Some("fail"))
+        })
+        .count();
+    Ok(PreheatState {
+        raw_stock: state.stock,
+        work_in_process,
+        waiting_orders,
+        equipment_down: state.equipment_down,
+        maintenance_pending: state.maintenance_pending,
+        idle_without_material: state.stock == 0
+            && state.machining_minutes_remaining.is_empty()
+            && state.assembly_minutes_remaining.is_empty()
+            && state.inspection_minutes_remaining.is_empty(),
+    })
 }
 
 fn arrival_sequence(id: &str) -> Option<u64> {
@@ -1210,7 +1263,10 @@ pub(crate) fn project_operation_completions(
     event_cursor: usize,
     operation: crate::simulation::TimedOperation,
     dispatch_rejection: &impl Fn(&Map<String, Value>) -> anyhow::Result<Option<Value>>,
-) -> anyhow::Result<Vec<crate::simulation::OperationCompletion>> {
+) -> anyhow::Result<(
+    Vec<crate::simulation::OperationCompletion>,
+    BTreeSet<String>,
+)> {
     use crate::simulation::TimedOperation;
     let step = match operation {
         TimedOperation::Machining => 0,
@@ -1235,7 +1291,7 @@ pub(crate) fn project_operation_completions(
     )?;
     let mut cursor = initial_cursor;
     let mut completions = Vec::new();
-    let mut worked = false;
+    let mut worked = BTreeSet::new();
     let timers = match operation {
         TimedOperation::Machining => &state.machining_minutes_remaining,
         TimedOperation::Assembly => &state.assembly_minutes_remaining,
@@ -1282,7 +1338,7 @@ pub(crate) fn project_operation_completions(
         {
             continue;
         }
-        worked = true;
+        worked.insert(device.clone());
         if let Some(activity) = state.equipment_activity.get_mut(device) {
             activity.record(minute as u64);
         }
@@ -1354,7 +1410,7 @@ pub(crate) fn project_operation_completions(
         }
         completions.push(completion);
     }
-    if worked || tracking_started {
+    if !worked.is_empty() || tracking_started {
         store(tx, run, &state)?;
     }
     if cursor != initial_cursor {
@@ -1363,7 +1419,7 @@ pub(crate) fn project_operation_completions(
             params![run, cursor],
         )?;
     }
-    Ok(completions)
+    Ok((completions, worked))
 }
 
 fn finish_automatic_inspection(
@@ -1441,6 +1497,99 @@ fn finish_automatic_inspection(
     Ok(cursor)
 }
 
+pub(crate) fn equipment_activity(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    config: &crate::equipment_facts::Config,
+) -> anyhow::Result<BTreeMap<String, crate::equipment_facts::Activity>> {
+    use crate::equipment_facts::Activity;
+    let state = load(tx, run, setup, orders)?;
+    let material_held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scenario_holds WHERE run=?1 AND batch=?2)",
+        params![run, LOT],
+        |row| row.get(0),
+    )?;
+    let mut active = BTreeMap::new();
+    let mut waiting = BTreeSet::new();
+    let mut blocked = BTreeSet::new();
+    for (id, order) in &state.orders {
+        if let (Phase::Running | Phase::Paused | Phase::Dispatched, Some(device)) =
+            (&order.phase, order.assigned_devices.get(&order.step))
+        {
+            if config.devices.contains_key(device) {
+                let activity = if material_held
+                    || order.phase == Phase::Paused
+                    || order.hold_reason.is_some()
+                    || crate::quality::blocking(tx, run, id)?.is_some()
+                {
+                    Activity::Blocked
+                } else if order.phase == Phase::Running {
+                    Activity::Running
+                } else {
+                    Activity::Idle
+                };
+                active.insert(device.as_str(), activity);
+            }
+        } else if order.phase == Phase::Planned
+            && arrival_sequence(id).is_some()
+            && let Some(center) = state
+                .work_centers
+                .as_ref()
+                .map(|centers| centers[0].as_str())
+        {
+            if material_held
+                || order.hold_reason.is_some()
+                || crate::quality::blocking(tx, run, id)?.is_some()
+            {
+                blocked.insert(center);
+                blocked.extend(
+                    setup
+                        .alternate_centers
+                        .get(center)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            } else if available_stock(&state, setup, id) < setup.order_quantity(id) {
+                waiting.insert(center);
+                waiting.extend(
+                    setup
+                        .alternate_centers
+                        .get(center)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+    }
+    Ok(config
+        .devices
+        .keys()
+        .map(|asset| {
+            let center = setup
+                .devices_by_center
+                .iter()
+                .find(|(_, devices)| devices.contains(asset))
+                .map(|(center, _)| center.as_str());
+            let activity = active.remove(asset.as_str()).unwrap_or_else(|| {
+                if center.is_some_and(|center| waiting.contains(center)) {
+                    Activity::WaitingMaterial {
+                        material: LOT.into(),
+                    }
+                } else if center.is_some_and(|center| blocked.contains(center)) {
+                    Activity::Blocked
+                } else {
+                    Activity::Idle
+                }
+            });
+            (asset.clone(), activity)
+        })
+        .collect())
+}
+
 pub fn project_receipts(
     tx: &Transaction<'_>,
     run: &str,
@@ -1480,20 +1629,25 @@ pub fn project_equipment(
     let mut state = load(tx, run, setup, orders)?;
     let after = state.equipment_event_cursor;
     let mut updates = 0;
-    for event in events
-        .iter()
-        .filter(|event| event.cursor > after && event.payload["asset"] == setup.equipment_asset())
-    {
-        match event.kind.as_str() {
-            "cnc_equipment_stopped" => state.equipment_down = true,
-            "cnc_repair_completed" => {
-                state.equipment_down = false;
-                state.maintenance_pending = false;
+    for event in events.iter().filter(|event| event.cursor > after) {
+        if crate::equipment_facts::is_component_event(event) {
+            if event.kind == crate::equipment_facts::REPAIR_STARTED {
+                continue;
             }
-            _ => continue,
+        } else if event.payload["asset"] == setup.equipment_asset() {
+            match event.kind.as_str() {
+                "cnc_equipment_stopped" => state.equipment_down = true,
+                "cnc_repair_completed" => {
+                    state.equipment_down = false;
+                    state.maintenance_pending = false;
+                }
+                _ => continue,
+            }
+        } else {
+            continue;
         }
         state.equipment_event_cursor = event.cursor;
-        state.ledger.push(json!({"kind":event.kind,"asset":setup.equipment_asset(),"event_cursor":event.cursor,"minute":event.minute}));
+        state.ledger.push(json!({"kind":event.kind,"asset":event.payload["asset"],"event_cursor":event.cursor,"minute":event.minute}));
         updates += 1;
     }
     if updates > 0 {
@@ -1577,6 +1731,18 @@ fn operation_center(order: &Order, step: usize) -> Option<&str> {
 }
 
 fn center_down(setup: &Setup, down: bool, center: Option<&str>) -> bool {
+    if center
+        .and_then(|center| setup.devices_by_center.get(center))
+        .is_some_and(|devices| {
+            !devices.is_empty()
+                && devices.iter().all(|device| {
+                    setup.unavailable_devices.contains(device)
+                        || (down && setup.equipment_asset.as_ref() == Some(device))
+                })
+        })
+    {
+        return true;
+    }
     if !down {
         return false;
     }
@@ -1592,6 +1758,13 @@ fn center_down(setup: &Setup, down: bool, center: Option<&str>) -> bool {
 }
 
 fn operation_down(setup: &Setup, down: bool, order: &Order, step: usize) -> bool {
+    if order
+        .assigned_devices
+        .get(&step)
+        .is_some_and(|device| setup.unavailable_devices.contains(device))
+    {
+        return true;
+    }
     if let (Some(asset), Some(assigned)) =
         (&setup.equipment_asset, order.assigned_devices.get(&step))
     {
@@ -1641,7 +1814,8 @@ fn device_assignment<'a>(
         return active.next().map_or(Ok(None), |(id, _)| Err(id));
     };
     let mut available = devices.iter().filter(|device| {
-        !(state.equipment_down && setup.equipment_asset.as_ref() == Some(*device))
+        !setup.unavailable_devices.contains(*device)
+            && !(state.equipment_down && setup.equipment_asset.as_ref() == Some(*device))
     });
     let Some((first, _)) = active.peek().copied() else {
         return Ok(available.next().map(String::as_str));

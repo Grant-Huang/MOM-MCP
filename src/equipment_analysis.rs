@@ -261,7 +261,10 @@ impl Segment<'_> {
                         "component_id": reason["component_id"].as_str(),
                         "fault_type": reason["fault_type"].as_str(),
                     })),
-                    "starved" => reason["material_id"].as_str().map(|value| json!({"material_id":value})),
+                    "starved" => reason["material_id"]
+                        .as_str()
+                        .or_else(|| reason["material"].as_str())
+                        .map(|value| json!({"material_id":value})),
                     "changeover" => Some(json!({
                         "from_part":reason["from_part"].as_str(),"to_part":reason["to_part"].as_str(),
                     })),
@@ -288,6 +291,7 @@ fn segments<'a>(
     activity: Option<&Activity>,
     maintenance: &Maintenance<'_>,
     events: &[&'a Event],
+    transitions: &[(u64, &'a Value)],
     clock: u64,
 ) -> Vec<Segment<'a>> {
     // Explicit status transitions, when available, take precedence over the
@@ -361,24 +365,26 @@ fn segments<'a>(
             },
         );
     }
-    for event in events
-        .iter()
-        .filter(|e| e.kind == "equipment_state_changed")
-    {
-        if let Some(state) = event.payload["state"]
-            .as_str()
-            .filter(|s| STATES.contains(s))
-        {
-            add(
-                repair_priority + 1,
-                event.minute,
-                None,
-                Status {
-                    state,
-                    reason: event.payload.get("reason").filter(|r| r.is_object()),
-                },
-            );
-        }
+    for &(minute, payload) in transitions {
+        let state = match payload["state"].as_str() {
+            Some("waiting_material") => "starved",
+            Some(state) if STATES.contains(&state) => state,
+            _ => continue,
+        };
+        add(
+            repair_priority + 1,
+            minute,
+            None,
+            Status {
+                state,
+                reason: Some(
+                    payload
+                        .get("reason")
+                        .filter(|r| r.is_object())
+                        .unwrap_or(payload),
+                ),
+            },
+        );
     }
     let mut active = BTreeMap::new();
     let mut segments: Vec<Segment<'a>> = Vec::new();
@@ -501,7 +507,7 @@ pub(crate) struct Run<'a> {
     pub events: &'a [Event],
     pub clock: u64,
     pub minute_history: bool,
-    pub fault_source: Option<&'a str>,
+    pub fault_sources: BTreeSet<&'a str>,
     pub evidence: Evidence,
 }
 
@@ -562,6 +568,7 @@ impl Run<'_> {
             return Ok(Err(reject("WORK_CENTER_NOT_FOUND", "work_center_id")));
         }
         let mut by_device: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
+        let mut transitions: BTreeMap<&str, Vec<(u64, &Value)>> = BTreeMap::new();
         let mut events = Vec::new();
         for event in self
             .events
@@ -570,6 +577,16 @@ impl Run<'_> {
             .filter(|e| e.minute <= clock)
         {
             events.push(event);
+            if event.kind == crate::equipment_facts::STATE_CHANGES {
+                for change in event.payload["changes"].as_array().into_iter().flatten() {
+                    if let Some(asset) = change["asset"].as_str() {
+                        transitions
+                            .entry(asset)
+                            .or_default()
+                            .push((event.minute, change));
+                    }
+                }
+            }
             if let Some(device) = event.payload["asset"]
                 .as_str()
                 .or_else(|| event.payload["equipment_id"].as_str())
@@ -619,6 +636,7 @@ impl Run<'_> {
                 activity,
                 service,
                 by_device.get(id).map_or(&[], Vec::as_slice),
+                transitions.get(id).map_or(&[], Vec::as_slice),
                 clock,
             );
             if name == INTERVALS {
@@ -783,7 +801,7 @@ impl Run<'_> {
             let completed = out.map_or(0, |out| out.completed);
             let during_peer_fault = out.map_or(0, |out| out.during_peer_fault);
             let fault_history_available =
-                self.fault_source == Some(id) || !service.faults.is_empty();
+                self.fault_sources.contains(id) || !service.faults.is_empty();
             let mtbf = divide(operating.map(|n| n as f64), Some(starts as f64));
             items.push(json!({"equipment_id":id,"equipment_type":device["equipment_type"],
                 "line_id":line,"work_center_id":center,"efficiency":oee.json(),
@@ -1017,23 +1035,19 @@ mod tests {
 
     #[test]
     fn equipment_state_uses_last_transition_at_each_minute() {
-        let event = |cursor, minute, state| Event {
-            cursor,
-            minute,
-            kind: "equipment_state_changed".into(),
-            payload: json!({"state":state,"reason":{"material_id":"PART-1","internal":"private"}}),
-        };
-        let events = [
-            event(1, 2, "running"),
-            event(2, 4, "idle"),
-            event(3, 4, "starved"),
+        let changes = [
+            (2, json!({"state":"running"})),
+            (4, json!({"state":"idle"})),
+            (
+                4,
+                json!({"state":"waiting_material","material":"PART-1","internal":"private"}),
+            ),
         ];
-        let segments = segments(
-            None,
-            &Maintenance::default(),
-            &events.iter().collect::<Vec<_>>(),
-            6,
-        );
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let segments = segments(None, &Maintenance::default(), &[], &transitions, 6);
         assert_eq!(segments.len(), 3);
         assert_eq!(
             segments[0].item("MILL", 6)["gap_reason"],
