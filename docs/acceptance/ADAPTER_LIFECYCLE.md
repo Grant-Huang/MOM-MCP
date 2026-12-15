@@ -2,7 +2,7 @@
 
 ## 创建工单会签草案
 
-对应差距清单第 09 项的第一笔操作 `create_work_order`。**Odoo 隔离首单的执行会签与复验已通过。** 已批准一种产品、一个取料范围和一张草稿制造单。放行和库存过账分别验收。 [#330 执行会签](https://github.com/Grant-Huang/MOM-MCP/issues/330#issuecomment-7717859586)
+对应差距清单第 09 项的第一笔操作 `create_work_order`。**Odoo 隔离首单的执行会签与复验已通过；#330 会签议题可关闭。** 已批准一种产品、一个取料范围和一张草稿制造单。放行和库存过账分别验收。 [#330 执行会签](https://github.com/Grant-Huang/MOM-MCP/issues/330#issuecomment-7717859586)
 
 | 审查事项 | 三源候选与本次 Odoo 执行口径 |
 | --- | --- |
