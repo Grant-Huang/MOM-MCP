@@ -81,7 +81,7 @@ pub(crate) struct SavedState {
 }
 
 // Older version-one snapshots predate the optional quality analysis evidence.
-const OPTIONAL_TABLES: &[&str] = &["quality_analysis_facts"];
+const OPTIONAL_TABLES: &[&str] = &["quality_analysis_facts", "planning_facts"];
 
 impl SavedState {
     pub(crate) fn matches_format(&self) -> bool {

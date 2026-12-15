@@ -199,3 +199,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 - 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
 - 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
 - `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读)
+
+## 受信计划运行查询
+
+对具有冻结站点设置和 `analysis_plan` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询已生效的版本。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)

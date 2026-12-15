@@ -1,0 +1,608 @@
+//! Planning reads over committed work orders and dispatch queues.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Transaction, params};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    catalog::{Spec, object, text},
+    mes::{self, PlanningOrder, Setup},
+    operations::{Operation, dispatch_order},
+    scenario::{Rejection, reject},
+    world_analysis::Plan,
+};
+
+pub(crate) const OVERVIEW: &str = "read_planning_overview";
+const ORDERS: &str = "read_planning_orders";
+const CHANGES: &str = "read_planning_changes";
+pub(crate) const TOOLS: [&str; 3] = [OVERVIEW, ORDERS, CHANGES];
+const WEEK: u64 = 7 * 1440;
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS planning_facts(
+    run TEXT NOT NULL, kind TEXT NOT NULL, work_order TEXT NOT NULL,
+    cursor INTEGER NOT NULL, minute INTEGER NOT NULL, detail TEXT,
+    PRIMARY KEY(run,kind,work_order,cursor)
+);";
+
+pub(crate) fn is_read(name: &str) -> bool {
+    TOOLS.contains(&name)
+}
+
+pub(crate) fn spec(name: &str) -> Spec {
+    let number = json!({"type":"integer","minimum":0,"maximum":i64::MAX});
+    let (name, description, mut fields, required) = match name {
+        ORDERS => (
+            ORDERS,
+            "Read due, overdue, urgent, blocked and backlogged work orders",
+            json!({"work_order":text(),"view":{"type":"string","enum":[
+                "due","overdue","urgent","start_blocked","backlog","missing_due","all"
+            ]}}),
+            vec![],
+        ),
+        CHANGES => (
+            CHANGES,
+            "Read commitment history and confirmed dispatch queue changes",
+            json!({"work_order":text(),"at_minute":number}),
+            vec!["work_order"],
+        ),
+        _ => (
+            OVERVIEW,
+            "Read on-time delivery, backlog and work-order throughput",
+            json!({"from_minute":number,"bucket_minutes":{"type":"integer","minimum":60,"maximum":10080}}),
+            vec![],
+        ),
+    };
+    if name != OVERVIEW {
+        fields["offset"] = number.clone();
+        fields["at_business_cursor"] = number.clone();
+        fields["at_committed_minute"] = number;
+        fields["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
+    }
+    Spec {
+        name,
+        description,
+        domain: "production",
+        effect: "read",
+        input: object(&required, fields),
+        output: json!({"type":"object"}),
+        preconditions: &["production_site_run"],
+        side_effect: "none",
+        errors: &[
+            "RUN_NOT_FOUND",
+            "WORK_ORDER_NOT_FOUND",
+            "INVALID_ARGUMENT",
+            "INVALID_CURSOR",
+            "PLANNING_UNAVAILABLE",
+        ],
+        visibility: "run",
+    }
+}
+
+pub(crate) fn record(
+    tx: &Transaction<'_>,
+    run: &str,
+    kind: &str,
+    work_order: &str,
+    cursor: i64,
+    minute: u64,
+    detail: Option<&Value>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO planning_facts VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            run,
+            kind,
+            work_order,
+            cursor,
+            minute as i64,
+            detail.map(Value::to_string)
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) struct Queue {
+    center: Option<String>,
+    pub(crate) priority: u64,
+    ranks: BTreeMap<String, usize>,
+}
+
+impl Queue {
+    pub(crate) fn for_order(mut operations: Vec<Operation>, id: &str, priority: u64) -> Self {
+        let center = operations
+            .iter()
+            .find(|op| op.work_order == id && op.status == "ready")
+            .and_then(|op| op.work_center.clone());
+        operations
+            .retain(|op| op.status == "ready" && center.is_some() && op.work_center == center);
+        operations.sort_by(dispatch_order);
+        let ranks = operations
+            .into_iter()
+            .enumerate()
+            .map(|(rank, op)| (op.work_order, rank + 1))
+            .collect();
+        Self {
+            center,
+            priority,
+            ranks,
+        }
+    }
+
+    pub(crate) fn change(&self, after: &Self, id: &str) -> Value {
+        let neighbors: Vec<_> = self
+            .ranks
+            .iter()
+            .filter_map(|(neighbor, before)| {
+                let after = after.ranks.get(neighbor)?;
+                (neighbor != id && before != after)
+                    .then(|| json!({"work_order":neighbor,"before_rank":before,"after_rank":after}))
+            })
+            .collect();
+        json!({"work_center":self.center,"previous_priority":self.priority,"priority":after.priority,
+            "before_rank":self.ranks.get(id),"after_rank":after.ranks.get(id),
+            "affected_orders":self.center.as_ref().map(|_| neighbors)})
+    }
+}
+
+#[derive(Default)]
+struct LifeCycle {
+    arrived: Option<u64>,
+    released: Option<u64>,
+    qualified: Option<u64>,
+    unqualified: Option<u64>,
+    cancelled: Option<u64>,
+}
+
+struct Row {
+    order: PlanningOrder,
+    lifecycle: LifeCycle,
+    due: Option<u64>,
+    urgent: bool,
+    operation: Option<&'static str>,
+    work_center: Option<String>,
+    queue_since: Option<u64>,
+    cause: Option<&'static str>,
+    blocking: Option<String>,
+    material: Option<Value>,
+    readiness_unknown: bool,
+    start_blocked: Option<bool>,
+}
+
+impl Row {
+    fn cancelled(&self) -> bool {
+        self.order.phase == "cancelled"
+    }
+
+    fn scrap(&self) -> bool {
+        self.order.inspection.as_deref() == Some("scrap")
+    }
+
+    fn finished(&self) -> bool {
+        !self.cancelled()
+            && (self.scrap() || self.order.inspection.as_deref() == Some("pass"))
+            && matches!(self.order.phase, "complete" | "closed")
+    }
+
+    fn open(&self) -> bool {
+        !self.cancelled() && !self.finished()
+    }
+
+    fn due_at(&self, clock: u64) -> bool {
+        !self.cancelled() && self.due.is_some_and(|due| due <= clock)
+    }
+
+    fn overdue(&self, clock: u64) -> bool {
+        self.open() && self.due.is_some_and(|due| due < clock)
+    }
+
+    fn outcome(&self, clock: u64) -> &'static str {
+        match (self.due, self.lifecycle.qualified) {
+            _ if self.cancelled() => "cancelled",
+            (None, _) => "missing_due",
+            (Some(due), Some(completed)) if completed <= due => "on_time",
+            (Some(_), Some(_)) => "completed_late",
+            (Some(_), None) if self.scrap() => "not_qualified",
+            (Some(_), None) if self.finished() => "completion_time_unknown",
+            (Some(due), None) if due < clock => "overdue_open",
+            (Some(due), None) if due == clock => "due_now",
+            _ => "not_due",
+        }
+    }
+
+    fn view(&self, clock: u64) -> Value {
+        let delay = self
+            .due
+            .and_then(|due| {
+                self.lifecycle
+                    .qualified
+                    .or_else(|| self.open().then_some(clock))
+                    .map(|minute| i128::from(minute) - i128::from(due))
+            })
+            .and_then(|value| i64::try_from(value).ok());
+        json!({"work_order":self.order.id,"phase":self.order.phase,"priority":self.order.priority,
+            "planned_quantity":self.order.quantity,"urgent":self.urgent,
+            "urgency_source":self.urgent.then_some("registered_plan"),"due_minute":self.due,
+            "arrived_minute":self.lifecycle.arrived,"released_minute":self.lifecycle.released,
+            "qualified_minute":self.lifecycle.qualified,"outcome":self.outcome(clock),
+            "deviation_minutes":delay,"delay_minutes":delay.map(|n| n.max(0)),
+            "operation":self.operation,"work_center":self.work_center,
+            "queue_age_minutes":self.queue_since.and_then(|minute| clock.checked_sub(minute)),
+            "blocking":self.blocking,"cause":self.cause,"start_blocked":self.start_blocked,
+            "material_requirements":self.material})
+    }
+}
+
+pub(crate) struct Run<'a> {
+    pub id: &'a str,
+    pub site: &'a str,
+    pub cursor: i64,
+    pub clock: u64,
+    pub plan: &'a Plan,
+    pub setup: &'a Setup,
+    pub initial_orders: &'a [String],
+    pub events: &'a [mom_des::Event],
+}
+
+impl Run<'_> {
+    fn rows(&self, tx: &Transaction<'_>) -> anyhow::Result<Vec<Row>> {
+        let mut created = tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
+        let mut orders = self.initial_orders.to_vec();
+        orders.extend(
+            created
+                .query_map([self.id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+        let mut lifecycle = BTreeMap::<String, LifeCycle>::new();
+        for event in self
+            .events
+            .iter()
+            .filter(|event| event.kind == "work_order_arrival")
+        {
+            let id = format!("{}{}", crate::scenario::ARRIVAL_ORDER_PREFIX, event.cursor);
+            lifecycle.entry(id).or_default().arrived = Some(event.minute);
+        }
+        let mut query = tx.prepare(
+            "SELECT kind,work_order,minute FROM planning_facts
+            WHERE run=?1 AND kind IN ('created','released','cancelled') ORDER BY cursor",
+        )?;
+        let mut facts = query.query([self.id])?;
+        while let Some(fact) = facts.next()? {
+            let times = lifecycle.entry(fact.get(1)?).or_default();
+            let minute = Some(fact.get::<_, i64>(2)? as u64);
+            match fact.get::<_, String>(0)?.as_str() {
+                "created" => times.arrived = minute,
+                "released" => times.released = times.released.or(minute),
+                "cancelled" => times.cancelled = minute,
+                _ => {}
+            }
+        }
+        let mut quality = tx.prepare(
+            "SELECT subject,minute,detail FROM quality_analysis_facts
+            WHERE run=?1 AND kind IN ('terminal_inspection','disposition') ORDER BY cursor",
+        )?;
+        let mut facts = quality.query([self.id])?;
+        while let Some(fact) = facts.next()? {
+            let times = lifecycle.entry(fact.get(0)?).or_default();
+            let minute = fact.get::<_, i64>(1)? as u64;
+            match fact.get::<_, Option<String>>(2)?.as_deref() {
+                Some("pass") => times.qualified = Some(minute),
+                Some("scrap") => times.unqualified = Some(minute),
+                _ => {}
+            }
+        }
+        let operations = mes::operations(tx, self.id, self.setup, &orders, None)?;
+        let mut active = BTreeMap::<&str, &Operation>::new();
+        for operation in &operations {
+            if operation.status != "completed" {
+                active.entry(&operation.work_order).or_insert(operation);
+            }
+        }
+        let mut rows = Vec::with_capacity(orders.len());
+        for order in mes::planning_orders(tx, self.id, self.setup, &orders)? {
+            let id = &order.id;
+            let mut times = lifecycle.remove(id).unwrap_or_default();
+            times.released = order.released_at.or(times.released);
+            times.qualified = order.qualified_at.or(times.qualified);
+            times.unqualified = order.unqualified_at.or(times.unqualified);
+            if order.inspection.as_deref() != Some("pass") {
+                times.qualified = None;
+            }
+            if order.inspection.as_deref() != Some("scrap") {
+                times.unqualified = None;
+            }
+            let operation = active.get(id.as_str());
+            let open = !matches!(order.phase, "cancelled" | "closed")
+                && !(order.phase == "complete"
+                    && matches!(order.inspection.as_deref(), Some("pass" | "scrap")));
+            let can_start = open
+                && matches!(order.phase, "planned" | "ready" | "dispatched")
+                && operation.is_some_and(|op| op.sequence == 1);
+            let material = if can_start {
+                crate::inventory::planning_requirements(tx, self.id, id, order.quantity as i64)?
+            } else {
+                None
+            };
+            let shortage = material
+                .as_ref()
+                .and_then(Value::as_array)
+                .and_then(|lines| {
+                    let gaps = lines
+                        .iter()
+                        .map(|line| line["shortage"].as_str().map(|n| n != "0"));
+                    if gaps.clone().any(|gap| gap == Some(true)) {
+                        Some(true)
+                    } else {
+                        gaps.collect::<Option<Vec<_>>>().map(|_| false)
+                    }
+                });
+            let mut blocking = if open {
+                crate::quality::blocking(tx, self.id, id)?
+                    .or_else(|| operation.and_then(|op| op.blocking).map(str::to_owned))
+            } else {
+                None
+            };
+            if shortage == Some(true)
+                && matches!(blocking.as_deref(), None | Some("ORDER_NOT_RELEASED"))
+            {
+                blocking = Some("MATERIAL_SHORTAGE".into());
+            }
+            let cause = match blocking.as_deref() {
+                Some("MATERIAL_SHORTAGE" | "MATERIAL_NOT_ISSUED") => Some("material_shortage"),
+                Some("RESOURCE_BUSY" | "EQUIPMENT_UNAVAILABLE" | "WORK_CENTER_NOT_AVAILABLE") => {
+                    Some("equipment_wait")
+                }
+                Some(
+                    "QUALITY_HOLD"
+                    | "QUALITY_SCRAPPED"
+                    | "MATERIAL_HELD"
+                    | "FIRST_ARTICLE_REQUIRED"
+                    | "FIRST_ARTICLE_FAILED",
+                ) => Some("quality"),
+                None if open && order.phase == "running" => Some("processing"),
+                _ => None,
+            };
+            let start_blocked = can_start
+                .then(|| {
+                    if matches!(
+                        cause,
+                        Some("material_shortage" | "equipment_wait" | "quality")
+                    ) || blocking.as_deref() == Some("WORK_ORDER_HELD")
+                    {
+                        Some(true)
+                    } else {
+                        shortage
+                    }
+                })
+                .flatten();
+            let queue_since = match order.phase {
+                "planned" => times
+                    .arrived
+                    .or_else(|| self.initial_orders.contains(id).then_some(0)),
+                "ready" if operation.is_some_and(|op| op.sequence == 1) => times.released,
+                _ => None,
+            };
+            rows.push(Row {
+                due: self.plan.due_at(id, self.clock),
+                urgent: self.plan.urgent_orders.contains(id),
+                operation: operation.map(|op| op.operation),
+                work_center: operation.and_then(|op| op.work_center.clone()),
+                queue_since,
+                order,
+                lifecycle: times,
+                cause,
+                blocking,
+                material,
+                readiness_unknown: can_start && shortage.is_none(),
+                start_blocked,
+            });
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn read(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> anyhow::Result<Result<Value, Rejection>> {
+        let rows = self.rows(tx)?;
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if offset > 0
+            && (args.get("at_business_cursor").and_then(Value::as_i64) != Some(self.cursor)
+                || args.get("at_committed_minute").and_then(Value::as_u64) != Some(self.clock))
+        {
+            return Ok(Err(reject("INVALID_CURSOR", "offset")));
+        }
+        let mut result = json!({"ok":true,"run_id":self.id,"site_id":self.site,
+            "business_cursor":self.cursor,"committed_minute":self.clock});
+        if name == OVERVIEW {
+            let from = args
+                .get("from_minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(self.clock.saturating_sub(WEEK));
+            if from > self.clock || self.clock - from > WEEK {
+                return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
+            }
+            let bucket = args
+                .get("bucket_minutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(480);
+            let due = rows.iter().filter(|row| row.due_at(self.clock)).count();
+            let on_time = rows
+                .iter()
+                .filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "on_time")
+                .count();
+            result["delivery"] = json!({"due_orders":due,"on_time_orders":on_time,
+                "on_time_rate":(due > 0).then(|| on_time as f64 / due as f64),
+                "due_open":rows.iter().filter(|row| row.due_at(self.clock) && row.open()).count(),
+                "missing_due":rows.iter().filter(|row| !row.cancelled() && row.due.is_none()).count(),
+                "completion_time_unknown":rows.iter().filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "completion_time_unknown").count()});
+            result["backlog"] = json!({
+                "overdue_open":rows.iter().filter(|row| row.overdue(self.clock)).count(),
+                "urgent_open":rows.iter().filter(|row| row.urgent && row.open()).count(),
+                "start_blocked":rows.iter().filter(|row| row.start_blocked == Some(true)).count(),
+                "readiness_unknown":rows.iter().filter(|row| row.readiness_unknown).count(),
+                "awaiting_release":rows.iter().filter(|row| row.order.phase == "planned").count(),
+                "awaiting_dispatch":rows.iter().filter(|row| row.order.phase == "ready").count(),
+                "work_in_process":rows.iter().filter(|row| row.open() && row.order.phase != "planned").count()
+            });
+            result["from_minute"] = json!(from);
+            result["bucket_minutes"] = json!(bucket);
+            result["buckets"] = json!(self.buckets(&rows, from, bucket));
+            return Ok(Ok(result));
+        }
+        let mut items = if name == CHANGES {
+            let id = args["work_order"].as_str().expect("validated work order");
+            let Some(row) = rows.iter().find(|row| row.order.id == id) else {
+                return Ok(Err(reject("WORK_ORDER_NOT_FOUND", "work_order")));
+            };
+            let at = args
+                .get("at_minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(self.clock);
+            if at > self.clock {
+                return Ok(Err(reject("INVALID_ARGUMENT", "at_minute")));
+            }
+            result["at_minute"] = json!(at);
+            result["due_at_minute"] = json!(self.plan.due_at(id, at));
+            result["current_due"] = json!(row.due);
+            self.changes(tx, id, at)?
+        } else {
+            let filter = args.get("work_order").and_then(Value::as_str);
+            let view = args.get("view").and_then(Value::as_str).unwrap_or("due");
+            let mut matching: Vec<_> = rows
+                .iter()
+                .filter(|row| {
+                    filter.is_none_or(|id| row.order.id == id)
+                        && match view {
+                            "due" => row.due_at(self.clock),
+                            "overdue" => row.overdue(self.clock),
+                            "urgent" => row.urgent && row.open(),
+                            "start_blocked" => row.start_blocked == Some(true),
+                            "backlog" => matches!(row.order.phase, "planned" | "ready"),
+                            "missing_due" => !row.cancelled() && row.due.is_none(),
+                            _ => true,
+                        }
+                })
+                .collect();
+            matching.sort_by_key(|row| {
+                (
+                    std::cmp::Reverse(row.order.priority),
+                    row.due.unwrap_or(u64::MAX),
+                    &row.order.id,
+                )
+            });
+            matching
+                .into_iter()
+                .map(|row| row.view(self.clock))
+                .collect()
+        };
+        if offset > items.len() {
+            return Ok(Err(reject("INVALID_CURSOR", "offset")));
+        }
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+        result["next_offset"] = json!((offset + limit < items.len()).then_some(offset + limit));
+        items = items.into_iter().skip(offset).take(limit).collect();
+        result["items"] = json!(items);
+        Ok(Ok(result))
+    }
+
+    fn changes(&self, tx: &Transaction<'_>, id: &str, at: u64) -> anyhow::Result<Vec<Value>> {
+        let mut changes = Vec::new();
+        let mut previous = None;
+        for due in self
+            .plan
+            .due_history(id)
+            .iter()
+            .take_while(|due| due.effective_minute <= at)
+        {
+            changes.push((due.effective_minute,0,json!({"kind":"due_revision","work_order":id,
+                "effective_minute":due.effective_minute,"previous_due_minute":previous,"due_minute":due.due_minute})));
+            previous = due.due_minute;
+        }
+        let mut query = tx.prepare(
+            "SELECT cursor,minute,detail,work_order FROM planning_facts f
+            WHERE run=?1 AND kind='priority' AND minute<=?3 AND (work_order=?2 OR EXISTS(
+                SELECT 1 FROM json_each(f.detail,'$.affected_orders') AS a
+                WHERE json_extract(a.value,'$.work_order')=?2)) ORDER BY cursor",
+        )?;
+        let mut facts = query.query(params![self.id, id, at as i64])?;
+        while let Some(fact) = facts.next()? {
+            let cursor = fact.get::<_, i64>(0)?;
+            let minute = fact.get::<_, i64>(1)? as u64;
+            changes.push((minute,cursor,json!({"kind":"priority_change","work_order":fact.get::<_,String>(3)?,
+                "effective_minute":minute,"business_cursor":cursor,"impact":serde_json::from_str::<Value>(&fact.get::<_,String>(2)?)?})));
+        }
+        changes.sort_by_key(|(minute, cursor, _)| (*minute, *cursor));
+        Ok(changes.into_iter().map(|(_, _, row)| row).collect())
+    }
+
+    fn buckets(&self, rows: &[Row], from: u64, bucket: u64) -> Vec<Value> {
+        let initial: BTreeSet<_> = self.initial_orders.iter().map(String::as_str).collect();
+        let mut output = Vec::new();
+        let mut start = from;
+        while start < self.clock {
+            let end = self.clock.min(start.saturating_add(bucket));
+            let contains = |minute: Option<u64>| {
+                minute.is_some_and(|minute| {
+                    (minute > start || (start == 0 && minute == 0)) && minute <= end
+                })
+            };
+            let mut work_in_process = Some(0_usize);
+            let mut overdue_open = Some(0_usize);
+            let mut awaiting_release = Some(0_usize);
+            for row in rows {
+                if end == self.clock {
+                    work_in_process = work_in_process
+                        .map(|n| n + usize::from(row.open() && row.order.phase != "planned"));
+                    overdue_open = overdue_open.map(|n| n + usize::from(row.overdue(end)));
+                    awaiting_release =
+                        awaiting_release.map(|n| n + usize::from(row.order.phase == "planned"));
+                    continue;
+                }
+                let arrived = if initial.contains(row.order.id.as_str()) {
+                    Some(0)
+                } else {
+                    row.lifecycle.arrived
+                };
+                let closed = row
+                    .lifecycle
+                    .qualified
+                    .or(row.lifecycle.unqualified)
+                    .or(row.lifecycle.cancelled);
+                let known = arrived.is_some()
+                    && (row.open() || closed.is_some())
+                    && (row.order.phase == "planned"
+                        || row.cancelled()
+                        || row.lifecycle.released.is_some());
+                let in_scope = arrived.is_some_and(|minute| minute <= end)
+                    && closed.is_none_or(|minute| minute > end);
+                let released = row.lifecycle.released.is_some_and(|minute| minute <= end);
+                work_in_process = work_in_process
+                    .filter(|_| known)
+                    .map(|n| n + usize::from(in_scope && released));
+                overdue_open = overdue_open.filter(|_| known).map(|n| {
+                    n + usize::from(
+                        in_scope
+                            && self
+                                .plan
+                                .due_at(&row.order.id, end)
+                                .is_some_and(|due| due < end),
+                    )
+                });
+                awaiting_release = awaiting_release
+                    .filter(|_| known)
+                    .map(|n| n + usize::from(in_scope && !released));
+            }
+            output.push(json!({"from_minute":start,"to_minute":end,
+                "arrivals":rows.iter().filter(|row| contains(row.lifecycle.arrived)).count(),
+                "qualified_completions":rows.iter().filter(|row| contains(row.lifecycle.qualified)).count(),
+                "due":rows.iter().filter(|row| !row.cancelled() && contains(row.due)).count(),
+                "work_in_process":work_in_process,"overdue_open":overdue_open,"awaiting_release":awaiting_release}));
+            start = end;
+        }
+        output
+    }
+}

@@ -19268,3 +19268,378 @@ async fn check_offline_warehouse_calendar(
     }
     assert_eq!(offline_facts, warehouse_facts(online_events));
 }
+
+#[tokio::test]
+async fn p25_44_planning_reconciles_due_orders_and_confirmed_queue_impact() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("planning.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-planning-acceptance");
+    definition["work_orders"] = json!(["WO-1", "WO-2", "WO-CANCEL"]);
+    definition["manufacturing"]["initial_stock"] = json!(10);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["capabilities"].as_array_mut().unwrap().extend([
+        json!("create_work_order"),
+        json!("update_draft_order"),
+        json!("cancel_work_order"),
+    ]);
+    definition["event_rules"] = json!([{"event":"work_order_arrival","repeat":false,
+        "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}]);
+    definition["analysis_plan"] = json!({
+        "urgent_orders":["ZZ-URGENT"],
+        "due":{
+            "WO-CANCEL":[{"effective_minute":0,"due_minute":1}],
+            "WO-1":[{"effective_minute":0,"due_minute":6},{"effective_minute":10,"due_minute":4}],
+            "ARRIVAL-1":[{"effective_minute":0,"due_minute":19}],
+            "ZZ-URGENT":[{"effective_minute":0,"due_minute":5}]
+        }
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let run = open(&host, "wa-planning-acceptance").await;
+    let request = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] =
+            call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        args["idempotency_key"] = json!(key);
+        json!({"run_id":run,"name":name,"arguments":args,"authorization_ref":key})
+    };
+    let apply = async |name: &str, key: &str, args: Value| {
+        let accepted = call(&host, "call_tool", request(name, key, args).await).await;
+        assert_eq!(accepted["ok"], true, "{name}: {accepted}");
+    };
+    let advance = async |minute| {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    };
+    let read = async |name: &str, mut args: Value| {
+        args["run_id"] = run.clone();
+        let result = call(&host, name, args).await;
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    };
+    advance(1).await;
+    apply(
+        "cancel_work_order",
+        "cancel-sample",
+        json!({"work_order":"WO-CANCEL","reason":"Customer withdrew"}),
+    )
+    .await;
+    apply("create_work_order","register-urgent",json!({
+        "work_order":"ZZ-URGENT","template_work_order":"WO-1","source_demand":"CUSTOMER-PRIORITY"
+    })).await;
+    apply(
+        "release_work_order",
+        "release-old",
+        json!({"work_order":"WO-1"}),
+    )
+    .await;
+    apply(
+        "release_work_order",
+        "release-urgent",
+        json!({"work_order":"ZZ-URGENT"}),
+    )
+    .await;
+    let priority = request(
+        "set_dispatch_priority",
+        "priority",
+        json!({"work_order":"ZZ-URGENT","priority":9}),
+    )
+    .await;
+    let picked = call(&host, "call_tool", priority.clone()).await;
+    assert_eq!(picked["ok"], true, "{picked}");
+    assert_eq!(call(&host, "call_tool", priority).await, picked);
+
+    for minute in 2..=20 {
+        advance(minute).await;
+    }
+    let summary = read(
+        "read_planning_overview",
+        json!({"from_minute":0,"bucket_minutes":60}),
+    )
+    .await;
+    assert_eq!(
+        summary["delivery"],
+        json!({
+            "due_orders":3,"on_time_orders":1,"on_time_rate":1.0/3.0,"due_open":2,
+            "missing_due":1,"completion_time_unknown":0
+        }),
+        "{summary}"
+    );
+    assert_eq!(summary["backlog"]["awaiting_release"], 1);
+    assert_eq!(summary["backlog"]["overdue_open"], 2);
+    assert_eq!(summary["buckets"][0]["arrivals"], 2);
+    assert_eq!(summary["buckets"][0]["qualified_completions"], 1);
+    let due = read("read_planning_orders", json!({"view":"due","limit":1})).await;
+    assert_eq!(due["items"][0]["work_order"], "ZZ-URGENT");
+    assert_eq!(due["items"][0]["deviation_minutes"], 15);
+    let page = read(
+        "read_planning_orders",
+        json!({"view":"due","offset":1,
+        "at_business_cursor":due["business_cursor"],"at_committed_minute":due["committed_minute"]}),
+    )
+    .await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        call(
+            &host,
+            "read_planning_orders",
+            json!({"run_id":run,"offset":1})
+        )
+        .await["code"],
+        "INVALID_CURSOR"
+    );
+
+    let urgent = read("read_planning_orders", json!({"view":"urgent"})).await;
+    assert_eq!(urgent["items"].as_array().unwrap().len(), 1);
+    assert_eq!(urgent["items"][0]["arrived_minute"], 1);
+    let impact = read("read_planning_changes", json!({"work_order":"ZZ-URGENT"})).await;
+    assert_eq!(impact["items"].as_array().unwrap().len(), 2);
+    assert_eq!(impact["items"][1]["impact"]["before_rank"], 2);
+    assert_eq!(impact["items"][1]["impact"]["after_rank"], 1);
+    assert_eq!(
+        impact["items"][1]["impact"]["affected_orders"],
+        json!([{"work_order":"WO-1","before_rank":1,"after_rank":2}])
+    );
+    let historical = read(
+        "read_planning_changes",
+        json!({"work_order":"WO-1","at_minute":9}),
+    )
+    .await;
+    assert_eq!(historical["due_at_minute"], 6);
+    assert_eq!(historical["current_due"], 4);
+    let revised = read("read_planning_changes", json!({"work_order":"WO-1"})).await;
+    assert!(
+        revised["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |change| change["kind"] == "priority_change" && change["work_order"] == "ZZ-URGENT"
+            )
+    );
+    let last_due = revised["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(last_due["effective_minute"], 10);
+    assert_eq!(last_due["previous_due_minute"], 6);
+
+    let tools = call(&host, "search_tools", json!({"run_id":run,"query":"准交"})).await;
+    assert!(
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "read_planning_overview")
+    );
+    let described = call(
+        &host,
+        "describe_tool",
+        json!({"run_id":run,"name":"read_planning_overview"}),
+    )
+    .await;
+    assert_eq!(described["tool"]["name"], "read_planning_overview");
+    assert_eq!(
+        call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"read_planning_overview",
+        "arguments":{"from_minute":0,"bucket_minutes":60}})
+        )
+        .await,
+        summary
+    );
+
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let snapshot = call(
+        &host,
+        "save_snapshot",
+        json!({"run_id":run,"expected_committed_minute":20,
+        "expected_business_cursor":status["cursor"],"expected_event_cursor":status["event_cursor"],
+        "idempotency_key":"planning-snapshot"}),
+    )
+    .await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":snapshot["snapshot_id"],"idempotency_key":"planning-fork"}),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let restored = call(
+        &host,
+        "read_planning_changes",
+        json!({"run_id":fork["run_id"],"work_order":"ZZ-URGENT"}),
+    )
+    .await;
+    assert_eq!(restored["items"], impact["items"]);
+    assert_eq!(call(&host, "get_run", json!({"run_id":run})).await, status);
+
+    let (reader, _reader) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-read-only",
+                "--world-read-run",
+                run.as_str().unwrap(),
+            ][..],
+            &scope,
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(
+        call(&reader, "read_planning_overview", json!({"run_id":run})).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    let tools = call(
+        &reader,
+        "search_tools",
+        json!({"run_id":run,"query":"准交"}),
+    )
+    .await;
+    assert!(tools["tools"].as_array().unwrap().is_empty());
+    let (other, _other) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    assert_eq!(
+        call(&other, "read_planning_overview", json!({"run_id":run})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+}
+
+#[tokio::test]
+async fn p25_45_planning_distinguishes_missing_evidence_from_material_shortage() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("planning-stock.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "MACH-02", "ASM-01", "QA-01"]).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-partial-lot-transfers.json")).unwrap();
+    definition["scenario_id"] = json!("cnc-planning-stock");
+    definition["version"] = json!(1);
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":0}]}});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let run = open(&host, "cnc-planning-stock").await;
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] =
+            call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        args["idempotency_key"] = json!(key);
+        let ack = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":name,"arguments":args,"authorization_ref":key}),
+        )
+        .await;
+        assert_eq!(ack["ok"], true, "{name}: {ack}");
+    };
+    for (index,(name,args)) in [
+        ("create_item",json!({"item_id":"FRAME","base_unit":"each"})),
+        ("create_item",json!({"item_id":"WIRE","base_unit":"m"})),
+        ("create_item_revision",json!({"item_id":"FRAME","revision":1,"name":"Frame"})),
+        ("create_item_revision",json!({"item_id":"WIRE","revision":1,"name":"Wire"})),
+        ("activate_revision",json!({"revision_type":"item","item_id":"FRAME","revision":1})),
+        ("activate_revision",json!({"revision_type":"item","item_id":"WIRE","revision":1})),
+        ("create_bom_revision",json!({"item_id":"FRAME","revision":1})),
+        ("set_bom_components",json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":2,"unit":"m"}}})),
+        ("activate_revision",json!({"revision_type":"bom","item_id":"FRAME","revision":1})),
+        ("create_route_revision",json!({"item_id":"FRAME","revision":1})),
+        ("set_route_operations",json!({"item_id":"FRAME","revision":1,"operations":{"machining":{"work_center":"MACH-01","predecessors":[]}}})),
+        ("activate_revision",json!({"revision_type":"route","item_id":"FRAME","revision":1})),
+        ("create_inspection_plan_revision",json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}})),
+        ("activate_inspection_plan_revision",json!({"plan_id":"QA","revision":1})),
+    ].into_iter().enumerate() {
+        apply(name,&format!("plan-input-{index}"),args).await;
+    }
+    let mut args = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let ready = business(&host, &run, "get_release_readiness", args.clone()).await;
+    assert_eq!(ready["ready"], true, "{ready}");
+    args["snapshot_fingerprint"] = ready["definition_snapshot"]["fingerprint"].clone();
+    apply("release_work_order", "release-frame", args).await;
+    let advance = call(&host, "advance_to", json!({"run_id":run,"target_minute":1})).await;
+    assert_eq!(advance["committed_minute"], 1, "{advance}");
+    let read = async |view| {
+        call(
+            &host,
+            "read_planning_orders",
+            json!({"run_id":run,"view":view,"work_order":"WO-1"}),
+        )
+        .await
+    };
+    let missing = read("overdue").await;
+    assert!(
+        missing["items"][0]["material_requirements"][0]["available"].is_null(),
+        "{missing}"
+    );
+    assert!(missing["items"][0]["start_blocked"].is_null(), "{missing}");
+    apply("create_receipt","receive-wire",json!({"receipt_id":"RC-PLAN","item_id":"WIRE","revision":1,"quantity":"3","requires_inspection":false})).await;
+    apply(
+        "assign_receipt_tracking",
+        "track-wire",
+        json!({"receipt_id":"RC-PLAN","lot_id":"WIRE-A","supplier_lot":"SUP","location":"RAW-01"}),
+    )
+    .await;
+    apply("post_receipt", "post-wire", json!({"receipt_id":"RC-PLAN"})).await;
+    let shortage = read("start_blocked").await;
+    assert_eq!(
+        shortage["items"][0]["material_requirements"][0]["available"], "3",
+        "{shortage}"
+    );
+    assert_eq!(
+        shortage["items"][0]["material_requirements"][0]["shortage"],
+        "17"
+    );
+    assert_eq!(
+        read("overdue").await["items"][0]["cause"],
+        "material_shortage"
+    );
+}

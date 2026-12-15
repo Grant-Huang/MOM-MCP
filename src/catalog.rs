@@ -196,6 +196,7 @@ impl Gateway {
     pub fn available(&self, access: ScenarioAccess, bound_read: bool) -> bool {
         if crate::equipment_analysis::is_read(self.name)
             || crate::quality_analysis::is_read(self.name)
+            || crate::planning::is_read(self.name)
         {
             return access == ScenarioAccess::Execute;
         }
@@ -1236,6 +1237,7 @@ pub fn search(
     include_trend: bool,
     include_equipment: bool,
     include_quality: bool,
+    include_planning: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1251,6 +1253,8 @@ pub fn search(
             .map(|name| (equipment_read_spec(name), &["设备", "维修", "停机", "equipment"][..])))
         .chain(crate::quality_analysis::TOOLS.into_iter().filter(|_| include_quality)
             .map(|name| (crate::quality_analysis::spec(name), &["质量", "检验", "quality"][..])))
+        .chain(crate::planning::TOOLS.into_iter().filter(|_| include_planning)
+            .map(|name| (crate::planning::spec(name), &["计划", "准交", "交期", "延误", "planning"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1279,7 +1283,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 26] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1296,6 +1300,9 @@ pub const NAMES: [&str; 23] = [
     crate::quality_analysis::OBSERVATION,
     crate::quality_analysis::QUEUE,
     crate::quality_analysis::BATCH,
+    crate::planning::TOOLS[0],
+    crate::planning::TOOLS[1],
+    crate::planning::TOOLS[2],
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1390,6 +1397,16 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             input["required"]
                 .as_array_mut()
                 .unwrap()
+                .push("run_id".into());
+            (spec.name, spec.description, true, input)
+        }
+        name if crate::planning::is_read(name) => {
+            let spec = crate::planning::spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"]
+                .as_array_mut()
+                .expect("tool fields")
                 .push("run_id".into());
             (spec.name, spec.description, true, input)
         }
