@@ -2176,3 +2176,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_45_planning_distinguishes_missing_evidence_from_material_shortage" }
+
+[[case]]
+id = "P25-46"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_46_bound_trend_exposes_wip_and_overdue_series" }

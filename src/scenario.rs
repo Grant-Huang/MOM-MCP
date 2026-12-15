@@ -2501,10 +2501,31 @@ impl Scenarios {
             let points = stored
                 .as_ref()
                 .map_or(Ok(Vec::new()), |state| state.good_output_points(after, end))?;
+            let mut series = vec![json!({"key":"good_output_cum","label":"累计合格产出","unit":"件",
+                "points":points})];
+            if let (Some(settings), Some(setup), Some(plan)) = (
+                &snapshot,
+                &definition.manufacturing,
+                &definition.analysis_plan,
+            ) {
+                series.extend(
+                    crate::planning::Run {
+                        id: run,
+                        site: settings.site(),
+                        cursor,
+                        clock,
+                        plan,
+                        setup,
+                        initial_orders: &definition.work_orders,
+                        events: stored
+                            .as_ref()
+                            .map_or(&[], |state| state.timeline.events.as_slice()),
+                    }
+                    .production_trend_series(&tx, after, end)?,
+                );
+            }
             return Ok(Ok(json!({"ok":true,"run_id":run,"committed_minute":clock,
-            "next_after_minute":end,"has_more":end < clock,"trend":{"series":[
-                {"key":"good_output_cum","label":"累计合格产出","unit":"件","points":points}
-            ]}})));
+            "next_after_minute":end,"has_more":end < clock,"trend":{"series":series}})));
         }
         let equipment_calendar = definition.equipment_calendar(
             snapshot.as_ref(),

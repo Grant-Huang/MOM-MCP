@@ -550,59 +550,104 @@ impl Run<'_> {
                     (minute > start || (start == 0 && minute == 0)) && minute <= end
                 })
             };
-            let mut work_in_process = Some(0_usize);
-            let mut overdue_open = Some(0_usize);
-            let mut awaiting_release = Some(0_usize);
-            for row in rows {
-                if end == self.clock {
-                    work_in_process = work_in_process
-                        .map(|n| n + usize::from(row.open() && row.order.phase != "planned"));
-                    overdue_open = overdue_open.map(|n| n + usize::from(row.overdue(end)));
-                    awaiting_release =
-                        awaiting_release.map(|n| n + usize::from(row.order.phase == "planned"));
-                    continue;
-                }
-                let arrived = if initial.contains(row.order.id.as_str()) {
-                    Some(0)
-                } else {
-                    row.lifecycle.arrived
-                };
-                let closed = row
-                    .lifecycle
-                    .qualified
-                    .or(row.lifecycle.unqualified)
-                    .or(row.lifecycle.cancelled);
-                let known = arrived.is_some()
-                    && (row.open() || closed.is_some())
-                    && (row.order.phase == "planned"
-                        || row.cancelled()
-                        || row.lifecycle.released.is_some());
-                let in_scope = arrived.is_some_and(|minute| minute <= end)
-                    && closed.is_none_or(|minute| minute > end);
-                let released = row.lifecycle.released.is_some_and(|minute| minute <= end);
-                work_in_process = work_in_process
-                    .filter(|_| known)
-                    .map(|n| n + usize::from(in_scope && released));
-                overdue_open = overdue_open.filter(|_| known).map(|n| {
-                    n + usize::from(
-                        in_scope
-                            && self
-                                .plan
-                                .due_at(&row.order.id, end)
-                                .is_some_and(|due| due < end),
-                    )
-                });
-                awaiting_release = awaiting_release
-                    .filter(|_| known)
-                    .map(|n| n + usize::from(in_scope && !released));
-            }
+            let snapshot = self.counts_at(rows, &initial, end);
             output.push(json!({"from_minute":start,"to_minute":end,
                 "arrivals":rows.iter().filter(|row| contains(row.lifecycle.arrived)).count(),
                 "qualified_completions":rows.iter().filter(|row| contains(row.lifecycle.qualified)).count(),
                 "due":rows.iter().filter(|row| !row.cancelled() && contains(row.due)).count(),
-                "work_in_process":work_in_process,"overdue_open":overdue_open,"awaiting_release":awaiting_release}));
+                "work_in_process":snapshot.work_in_process,"overdue_open":snapshot.overdue_open,
+                "awaiting_release":snapshot.awaiting_release}));
             start = end;
         }
         output
     }
+
+    fn counts_at(&self, rows: &[Row], initial: &BTreeSet<&str>, end: u64) -> Counts {
+        let mut work_in_process = Some(0_usize);
+        let mut overdue_open = Some(0_usize);
+        let mut missing_due = Some(0_usize);
+        let mut awaiting_release = Some(0_usize);
+        for row in rows {
+            if end == self.clock {
+                let started = row.open() && row.order.phase != "planned";
+                work_in_process = work_in_process.map(|n| n + usize::from(started));
+                overdue_open = overdue_open.map(|n| n + usize::from(row.overdue(end)));
+                missing_due = missing_due
+                    .map(|n| n + usize::from(started && row.due.is_none() && !row.cancelled()));
+                awaiting_release =
+                    awaiting_release.map(|n| n + usize::from(row.order.phase == "planned"));
+                continue;
+            }
+            let arrived = if initial.contains(row.order.id.as_str()) {
+                Some(0)
+            } else {
+                row.lifecycle.arrived
+            };
+            let closed = row
+                .lifecycle
+                .qualified
+                .or(row.lifecycle.unqualified)
+                .or(row.lifecycle.cancelled);
+            let known = arrived.is_some()
+                && (row.open() || closed.is_some())
+                && (row.order.phase == "planned"
+                    || row.cancelled()
+                    || row.lifecycle.released.is_some());
+            let in_scope = arrived.is_some_and(|minute| minute <= end)
+                && closed.is_none_or(|minute| minute > end);
+            let released = row.lifecycle.released.is_some_and(|minute| minute <= end);
+            let started = in_scope && released;
+            work_in_process = work_in_process
+                .filter(|_| known)
+                .map(|n| n + usize::from(started));
+            let due = self.plan.due_at(&row.order.id, end);
+            overdue_open = overdue_open
+                .filter(|_| known)
+                .map(|n| n + usize::from(started && due.is_some_and(|due| due < end)));
+            missing_due = missing_due
+                .filter(|_| known)
+                .map(|n| n + usize::from(started && due.is_none()));
+            awaiting_release = awaiting_release
+                .filter(|_| known)
+                .map(|n| n + usize::from(in_scope && !released));
+        }
+        Counts {
+            work_in_process,
+            overdue_open,
+            missing_due,
+            awaiting_release,
+        }
+    }
+
+    /// Minute series for bound `read_production_trend` (#257 / #323).
+    pub(crate) fn production_trend_series(
+        &self,
+        tx: &Transaction<'_>,
+        after: u64,
+        end: u64,
+    ) -> anyhow::Result<Vec<Value>> {
+        let rows = self.rows(tx)?;
+        let initial: BTreeSet<_> = self.initial_orders.iter().map(String::as_str).collect();
+        let mut wip = Vec::new();
+        let mut overdue = Vec::new();
+        let mut missing = Vec::new();
+        for minute in after + 1..=end {
+            let snapshot = self.counts_at(&rows, &initial, minute);
+            wip.push(json!([minute, snapshot.work_in_process]));
+            overdue.push(json!([minute, snapshot.overdue_open]));
+            missing.push(json!([minute, snapshot.missing_due]));
+        }
+        Ok(vec![
+            json!({"key":"wip_order_count","label":"在制工单数","unit":"单","points":wip}),
+            json!({"key":"overdue_open_order_count","label":"超期未完工单数","unit":"单","points":overdue}),
+            json!({"key":"missing_due_order_count","label":"缺交期在制单数","unit":"单","points":missing}),
+        ])
+    }
+}
+
+struct Counts {
+    work_in_process: Option<usize>,
+    overdue_open: Option<usize>,
+    missing_due: Option<usize>,
+    awaiting_release: Option<usize>,
 }
