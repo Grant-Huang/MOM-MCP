@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     catalog::{self, Action, PRODUCTION_TREND, ScenarioAccess},
     equipment_facts::{self, Calendar, Frame, Minute, Monitor},
+    planning_facts::{self, Fact, Intervention},
     production_settings::{self, RunSettings, Source},
     run_snapshots::{self, Watermarks},
     simulation::{self, Command, Simulation},
@@ -36,11 +37,15 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     analysis_plan: Option<crate::world_analysis::Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    warehouse_plan: Option<crate::warehouse::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     equipment_facts: Option<equipment_facts::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     warehouse_calendar: Option<crate::warehouse_calendar::Calendar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order_arrival_template: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    planning_interventions: bool,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
     #[serde(default)]
@@ -356,6 +361,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     if let Some(topology) = &definition.production_flow {
         topology.validate()?;
     }
+    if let Some(plan) = &definition.warehouse_plan {
+        plan.validate(definition.manufacturing.as_ref())?;
+    }
     if let Some(plan) = &definition.analysis_plan {
         plan.validate()?;
         crate::shift_capacity::Registration::validate_all(
@@ -442,6 +450,10 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             rule.event != crate::warehouse_calendar::EVENT,
             "event_rules[{index}].event is reserved for the warehouse calendar"
         );
+        anyhow::ensure!(
+            !planning_facts::EVENTS.contains(&rule.event.as_str()),
+            "event_rules[{index}].event is reserved for planning interventions"
+        );
         anyhow::ensure!(rule.delay.valid(), "invalid event_rules[{index}].delay");
     }
     let orders = &definition.work_orders;
@@ -484,6 +496,18 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             "order arrival requires one {ORDER_ARRIVAL_EVENT} rule"
         );
     }
+    anyhow::ensure!(
+        !definition.planning_interventions
+            || (definition.order_arrival_template.is_some()
+                && definition
+                    .manufacturing
+                    .as_ref()
+                    .is_some_and(|setup| setup.auto_start_arrivals)
+                && definition
+                    .capabilities
+                    .contains(&Action::SetDispatchPriority)),
+        "planning interventions require CNC automatic arrivals and dispatch priority"
+    );
     for (batch, order) in &definition.materials {
         anyhow::ensure!(identifier(batch), "invalid materials batch {batch}");
         anyhow::ensure!(
@@ -1337,6 +1361,7 @@ impl Scenarios {
         tx.execute_batch(run_snapshots::SCHEMA)?;
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         tx.execute_batch(crate::planning::SCHEMA)?;
+        tx.execute_batch(crate::warehouse::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -1522,6 +1547,19 @@ impl Scenarios {
         Ok(has_plan)
     }
 
+    pub(crate) fn has_planning_interventions(&self, run: &str) -> anyhow::Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_extract(d.definition, '$.planning_interventions') = 1
+            )",
+            [run],
+            |row| row.get(0),
+        )?)
+    }
+
     // A single read transaction supplies the frozen definition, settings and committed waterline.
     pub(crate) fn read_world_analysis(
         &self,
@@ -1587,8 +1625,19 @@ impl Scenarios {
                 let Some(setup) = definition.manufacturing.as_ref() else {
                     return Ok(None);
                 };
-                let Some(priority) =
-                    crate::mes::order_priority(&tx, run, setup, &definition.work_orders, &id)?
+                let orders = if definition.planning_interventions
+                    && !definition.work_orders.contains(&id)
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM scenario_created_orders WHERE run=?1 AND id=?2)",
+                        params![run, id],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    std::slice::from_ref(&id)
+                } else {
+                    definition.work_orders.as_slice()
+                };
+                let Some(priority) = crate::mes::order_priority(&tx, run, setup, orders, &id)?
                 else {
                     return Ok(None);
                 };
@@ -1596,7 +1645,21 @@ impl Scenarios {
                 if minute > clock {
                     return Ok(Some(json!({"error":"INVALID_ARGUMENT"})));
                 }
-                let due = plan.and_then(|plan| plan.due_at(&id, minute));
+                let events = simulation
+                    .as_ref()
+                    .filter(|_| definition.planning_interventions)
+                    .map_or(&[][..], |state| &state.timeline.events);
+                if let Some(position) = id
+                    .strip_prefix(ARRIVAL_ORDER_PREFIX)
+                    .and_then(|value| value.parse::<usize>().ok())
+                    && events
+                        .iter()
+                        .find(|event| event.cursor == position)
+                        .is_some_and(|event| event.minute > minute)
+                {
+                    return Ok(None);
+                }
+                let due = planning_facts::due_at(plan, events, &id, minute);
                 Some(
                     json!({"work_order":id,"planned_quantity":setup.order_quantity(&id),
                     "quantity_unit":"件","priority":priority,"due_minute":due}),
@@ -1679,13 +1742,20 @@ impl Scenarios {
         run: &str,
         after: u64,
         limit: u64,
+        planning_events: bool,
     ) -> anyhow::Result<Value> {
         let args = json!({"run_id": run, "after": after, "limit": limit})
             .as_object()
             .cloned()
             .unwrap_or_default();
         Ok(
-            match self.dispatch("read_events", &args, ScenarioAccess::ReadOnly, None)? {
+            match self.dispatch(
+                "read_events",
+                &args,
+                ScenarioAccess::ReadOnly,
+                None,
+                planning_events,
+            )? {
                 Ok(value) => value,
                 Err(rejection) => rejection.json(),
             },
@@ -1743,6 +1813,7 @@ impl Scenarios {
                 crate::equipment_analysis::is_read(name)
                     || crate::quality_analysis::is_read(name)
                     || crate::planning::is_read(name)
+                    || crate::warehouse::is_read(name)
             })
         {
             let mut parameters = args["arguments"]
@@ -1769,7 +1840,7 @@ impl Scenarios {
         } else {
             None
         };
-        match self.dispatch(name, &args, access, authorization)? {
+        match self.dispatch(name, &args, access, authorization, false)? {
             Ok(mut value) => {
                 if let Some(reference) = authorization
                     && value["ok"] == true
@@ -1788,6 +1859,7 @@ impl Scenarios {
         args: &Map<String, Value>,
         access: ScenarioAccess,
         authorization: Option<&str>,
+        planning_events: bool,
     ) -> anyhow::Result<Result<Value, Rejection>> {
         let control = access.control();
         let mut conn = self.connect()?;
@@ -1985,6 +2057,7 @@ impl Scenarios {
                 || crate::equipment_analysis::is_read(name)
                 || crate::quality_analysis::is_read(name)
                 || crate::planning::is_read(name)
+                || crate::warehouse::is_read(name)
             {
                 TransactionBehavior::Deferred
             } else {
@@ -2206,6 +2279,7 @@ impl Scenarios {
                         access == ScenarioAccess::ReadOnly
                             && self.read_only_run.as_deref() == Some(run)
                             && snapshot.is_some(),
+                        planning_events && !closed && snapshot.is_some(),
                     )
                 },
             )));
@@ -2219,7 +2293,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2260,8 +2334,60 @@ impl Scenarios {
                 clock,
                 cursor,
                 machining_inspections: setup.machining_inspections,
+                automatic_rework: setup
+                    .automatic_inspection
+                    .as_ref()
+                    .is_some_and(|inspection| inspection.quality_facts.is_some()),
             }
             .read(&tx, name, args);
+        }
+        let warehouse_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.warehouse_plan.is_some();
+        if name == "describe_tool"
+            && access == ScenarioAccess::Execute
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|name| crate::warehouse::is_read(name))
+        {
+            if !warehouse_reads {
+                return Ok(Err(reject("WAREHOUSE_ANALYSIS_UNAVAILABLE", "run_id")));
+            }
+            return Ok(Ok(
+                json!({"ok":true,"tool":catalog::warehouse_read_spec(action)}),
+            ));
+        }
+        if crate::warehouse::is_read(name) {
+            let (Some(config), Some(settings)) = (&definition.warehouse_plan, &snapshot) else {
+                return Ok(Err(reject("WAREHOUSE_ANALYSIS_UNAVAILABLE", "run_id")));
+            };
+            // Include committed arrival orders in addition to the scenario's initial references.
+            let mut orders = definition.work_orders.clone();
+            if definition.order_arrival_template.is_some() {
+                let mut query =
+                    tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
+                for id in query.query_map([run], |row| row.get::<_, String>(0))? {
+                    orders.push(id?);
+                }
+            }
+            let warehouse = crate::warehouse::Run {
+                id: run,
+                site: settings.site(),
+                clock,
+                business_cursor: cursor,
+                config,
+                setup: definition.manufacturing.as_ref(),
+                shared_smt: definition
+                    .smt
+                    .as_ref()
+                    .filter(|setup| setup.shared_material),
+                orders: &orders,
+                plan: definition.analysis_plan.as_ref(),
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |s| s.timeline.events.as_slice()),
+            };
+            return warehouse.read(&tx, name, args);
         }
         let planning_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2429,6 +2555,12 @@ impl Scenarios {
                 created.insert(id, (template, demand));
             }
         }
+        if name == "apply_planning_intervention" {
+            if !definition.planning_interventions || snapshot.is_none() {
+                return Ok(Err(reject("PLANNING_INTERVENTION_UNAVAILABLE", "run_id")));
+            }
+            return apply_planning_intervention(tx, run, &definition, args, stored, &seed, cursor);
+        }
         if matches!(
             name,
             "advance_to" | "advance_run" | "intervene_run" | "inspect_run"
@@ -2541,6 +2673,18 @@ impl Scenarios {
                     json!({"ok":false,"code":"ADVANCE_LIMIT_REACHED","field":"target_minute","stop":stop}),
                 ));
             }
+            if definition.warehouse_plan.is_some() {
+                crate::warehouse::begin_postings(&tx, run, state.timeline.clock)?;
+                crate::warehouse::project_events(
+                    &tx,
+                    run,
+                    &state.timeline.events[committed_events..],
+                    state.timeline.clock,
+                    snapshot
+                        .as_ref()
+                        .and_then(RunSettings::default_receipt_inspection),
+                )?;
+            }
             if let Some(template) = &definition.order_arrival_template {
                 project_order_arrivals(
                     &tx,
@@ -2581,14 +2725,13 @@ impl Scenarios {
             if let Some(setup) = &definition.assembly {
                 crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
             }
+            if definition.warehouse_plan.is_some() {
+                crate::warehouse::finish_postings(&tx, run)?;
+            }
             if target_minute.is_some() {
                 state.compact_host_minute();
             }
-            tx.execute(
-                "INSERT INTO des_runs (run,state) VALUES (?1,?2)
-                ON CONFLICT(run) DO UPDATE SET state=excluded.state",
-                params![run, serde_json::to_string(&state)?],
-            )?;
+            store_simulation(&tx, run, &state)?;
             let response = if let Some(target) = target_minute {
                 let business_cursor: i64 = tx.query_row(
                     "SELECT cursor FROM scenario_runs WHERE id=?1",
@@ -2621,7 +2764,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, planning_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, planning_reads, warehouse_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
@@ -3673,6 +3816,16 @@ impl Scenarios {
             } else {
                 None
             };
+            let priority_order = (definition.planning_interventions
+                && snapshot.is_some()
+                && action == Action::SetDispatchPriority)
+                .then(|| parameters["work_order"].as_str().unwrap());
+            let before = match priority_order {
+                Some(id) => {
+                    crate::mes::planning_position(&tx, run, setup, &definition.work_orders, id)?
+                }
+                None => None,
+            };
             let (mut response, changed) = crate::mes::invoke(
                 &tx,
                 run,
@@ -3724,6 +3877,36 @@ impl Scenarios {
                         Some(&prior.change(&after, id)),
                     )?;
                 }
+            }
+            if changed
+                && let Some(id) = priority_order
+                && let Some((previous, before)) = before
+                && let Some((priority, after)) =
+                    crate::mes::planning_position(&tx, run, setup, &definition.work_orders, id)?
+                && priority != previous
+            {
+                let model = definition.runtime_model()?;
+                let mut state =
+                    Simulation::restore_or_start(stored, &seed, &definition.event_rules, &model)?;
+                let fact = Fact::PriorityChanged {
+                    work_order: id.to_owned(),
+                    priority,
+                    due_minute: planning_facts::due_at(
+                        definition.analysis_plan.as_ref(),
+                        &state.timeline.events,
+                        id,
+                        clock,
+                    ),
+                    affected_work_orders: planning_facts::rank_changes(&before, &after),
+                };
+                if let Err(code) = state.execute(
+                    Command::ObservePlanning { fact },
+                    &definition.event_rules,
+                    &model,
+                ) {
+                    return Ok(Err(reject(code, "work_order")));
+                }
+                store_simulation(&tx, run, &state)?;
             }
             if changed && matches!(action, Action::InspectUnits | Action::Disposition) {
                 let kind = if action == Action::InspectUnits {
@@ -3968,6 +4151,150 @@ impl Scenarios {
         tx.commit()?;
         Ok(Ok(response))
     }
+}
+
+fn store_simulation(tx: &Transaction<'_>, run: &str, state: &Simulation) -> anyhow::Result<()> {
+    tx.execute(
+        "INSERT INTO des_runs (run,state) VALUES (?1,?2)
+        ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+        params![run, serde_json::to_string(state)?],
+    )?;
+    Ok(())
+}
+
+fn apply_planning_intervention(
+    tx: Transaction<'_>,
+    run: &str,
+    definition: &Definition,
+    args: &Map<String, Value>,
+    stored: Option<Simulation>,
+    seed: &str,
+    cursor: i64,
+) -> anyhow::Result<Result<Value, Rejection>> {
+    let key = args["idempotency_key"].as_str().unwrap();
+    if !identifier(key) {
+        return Ok(Err(Rejection::invalid("idempotency_key")));
+    }
+    let request = json!({"action":"apply_planning_intervention","arguments":args}).to_string();
+    let saved: Option<(String, String)> = tx
+        .query_row(
+            "SELECT request,response FROM scenario_requests WHERE run=?1 AND key=?2",
+            params![run, key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((original, response)) = saved {
+        return Ok(if original == request {
+            Ok(serde_json::from_str(&response)?)
+        } else {
+            Err(reject("IDEMPOTENCY_CONFLICT", "idempotency_key"))
+        });
+    }
+    if args["expected_cursor"].as_i64() != Some(cursor) {
+        return Ok(Err(reject("VERSION_CONFLICT", "expected_cursor")));
+    }
+    let Ok(intervention) = serde_json::from_value::<Intervention>(args["intervention"].clone())
+    else {
+        return Ok(Err(Rejection::invalid("intervention")));
+    };
+    let model = definition.runtime_model()?;
+    let mut state = Simulation::restore_or_start(stored, seed, &definition.event_rules, &model)?;
+    let minute = state.timeline.clock;
+    let setup = definition
+        .manufacturing
+        .as_ref()
+        .expect("validated planning setup");
+    let (work_order, fact) = match intervention {
+        Intervention::InsertUrgent {
+            priority,
+            due_minute,
+        } => {
+            if !(1..=9).contains(&priority) || due_minute > i64::MAX as u64 {
+                return Ok(Err(Rejection::invalid("intervention")));
+            }
+            let position = state.timeline.event_cursor() + 1;
+            let id = format!("{ARRIVAL_ORDER_PREFIX}{position}");
+            let affected_work_orders = crate::mes::insert_urgent_order(
+                &tx,
+                run,
+                setup,
+                &definition.work_orders,
+                &id,
+                priority,
+            )?;
+            let demand = format!("DEMAND-{position}");
+            tx.execute(
+                INSERT_CREATED_ORDER,
+                params![
+                    run,
+                    id,
+                    definition.order_arrival_template,
+                    demand,
+                    Option::<String>::None
+                ],
+            )?;
+            (
+                id.clone(),
+                Fact::Urgent {
+                    work_order: id,
+                    priority,
+                    due_minute,
+                    affected_work_orders,
+                },
+            )
+        }
+        Intervention::ChangeDue {
+            work_order,
+            due_minute,
+        } => {
+            if !identifier(&work_order) || due_minute > i64::MAX as u64 {
+                return Ok(Err(Rejection::invalid("intervention")));
+            }
+            if !definition.work_orders.contains(&work_order) {
+                return Ok(Err(reject("WORK_ORDER_NOT_FOUND", "intervention")));
+            }
+            let Some(priority) =
+                crate::mes::order_priority(&tx, run, setup, &definition.work_orders, &work_order)?
+            else {
+                return Ok(Err(reject("WORK_ORDER_NOT_FOUND", "intervention")));
+            };
+            let previous_due_minute = planning_facts::due_at(
+                definition.analysis_plan.as_ref(),
+                &state.timeline.events,
+                &work_order,
+                minute,
+            );
+            (
+                work_order.clone(),
+                Fact::DueChanged {
+                    work_order,
+                    priority,
+                    previous_due_minute,
+                    due_minute,
+                },
+            )
+        }
+    };
+    if let Err(code) = state.execute(
+        Command::ObservePlanning { fact },
+        &definition.event_rules,
+        &model,
+    ) {
+        return Ok(Err(reject(code, "intervention")));
+    }
+    store_simulation(&tx, run, &state)?;
+    tx.execute(
+        "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
+        [run],
+    )?;
+    let response = json!({"ok":true,"run_id":run,"work_order":work_order,"cursor":cursor+1,
+        "event_cursor":state.timeline.event_cursor(),"effective_minute":minute});
+    tx.execute(
+        "INSERT INTO scenario_requests VALUES (?1,?2,?3,?4)",
+        params![run, key, request, response.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(Ok(response))
 }
 
 fn project_order_arrivals(

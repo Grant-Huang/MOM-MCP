@@ -362,6 +362,17 @@ fn run_segment(
             state.timeline.clock
         );
         let events = &state.timeline.events[after..];
+        if definition.warehouse_plan.is_some() {
+            crate::warehouse::begin_postings(tx, run, minute)?;
+            crate::warehouse::project_events(
+                tx,
+                run,
+                events,
+                minute,
+                settings.default_receipt_inspection(),
+            )?;
+        }
+
         project_order_arrivals(tx, run, &template, &mut definition.work_orders, events)?;
         crate::mes::project_receipts(tx, run, &setup, &definition.work_orders, events)?;
         let repair = events
@@ -391,6 +402,9 @@ fn run_segment(
         }
         for event in state.timeline.events[after..].iter() {
             *good_parts += committed_good_quantity(event)?;
+        }
+        if definition.warehouse_plan.is_some() {
+            crate::warehouse::finish_postings(tx, run)?;
         }
         state.compact_host_minute();
         if repair && minute < profile.end {

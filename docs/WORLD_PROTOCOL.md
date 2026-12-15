@@ -73,6 +73,18 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例：
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
+### 绑定运行的计划事件
+
+当绑定运行的 W-A 版本启用 `planning_interventions` 时，`--world-analysis-reads` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)
+
+| 事件 | `payload` |
+| --- | --- |
+| `urgent_work_order_inserted` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
+| `work_order_due_changed` | `work_order`、`priority`、`due_minute`、`previous_due_minute`、`effective_minute` |
+| `work_order_priority_changed` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
+
+受影响项含 `work_order`、`previous_rank`、`new_rank`，顺位从 1 起算。未知交期返回 `null`。历史 `mes.work_order.read_plan` 选择请求分钟之前或当分钟最新生效的交期，未到达的急单在更早时刻不可见。基础订阅和常规生产网关保持原来的事件范围。 [验收](acceptance/P25.md#急单与交期变更)
+
 ### 绑定运行的设备清单
 
 在当前有站点绑定的 `mom-mcp stdio --world-protocol --world-run <运行ID>` 启动命令中加 `--world-equipment-list`。AgentPod 通过 v1.2 卡片发现 `mes.equipment.list`，使用 `world.query` 传 `{"operation":"mes.equipment.list","arguments":{}}`。站点与运行由受信启动方确定。
@@ -199,6 +211,16 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 - 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
 - 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
 - `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读)
+
+## 受信仓库运行查询
+
+带冻结站点设置且配置了 `warehouse_plan` 的运行，在受信执行连接中提供 `read_warehouse_overview`、`read_stock_position`、`read_inventory_window`、`read_material_readiness` 和 `read_inventory_cycle_count`。工具支持 `search_tools`、`describe_tool`、直接调用及 `call_tool`。嵌套查询沿用外层 `run_id`。绑定只读连接沿用既有字段清单。
+
+仓库余额和齐套以当前已提交业务水位为准。收发存按 `from_minute` 与 `to_minute` 裁切，最长七天。续页使用 `next_offset`，同时传入上一页返回的 `business_cursor` 和 `committed_minute`，分别作为 `at_business_cursor` 与 `at_committed_minute`。续页保持筛选条件和时间窗一致。站点、运行或水位不符时拒绝。数量以业务单位的十进制字符串表示，缺少相应证据时字段为空。 [仓库口径与查询说明](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md#mock-mes-投影与查询)
+
+## 质量返工汇总
+
+站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
 
 ## 受信计划运行查询
 

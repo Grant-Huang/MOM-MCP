@@ -1040,6 +1040,44 @@ pub(crate) fn material_demand(
     )
 }
 
+pub(crate) fn warehouse_requirements(
+    tx: &Transaction<'_>,
+    run: &str,
+    order: &str,
+    order_quantity: i64,
+    available: impl Fn(&str, i64, &str) -> Option<i64>,
+) -> anyhow::Result<Result<Value, Rejection>> {
+    let (snapshot, expansion) = match expanded_order(tx, run, order, order_quantity)? {
+        Ok(data) => data,
+        Err(error) => return Ok(Err(error)),
+    };
+    let mut requirements = Vec::new();
+    for ((item, revision, unit), required) in expansion.quantities {
+        let group = demand(&snapshot, &item, revision, required);
+        let mut free = Some(0);
+        let mut assigned = 0;
+        for (member, version) in &group.members {
+            free = free
+                .zip(available(member, *version, &unit))
+                .map(|(a, b)| a + b);
+            assigned += tx.query_row(
+                "SELECT COALESCE(SUM(r.quantity),0)
+                 FROM stock_reservations r JOIN stock_inspected_lots s ON s.run=r.run AND s.lot=r.lot
+                 WHERE r.run=?1 AND r.work_order=?2 AND s.item=?3 AND s.revision=?4 AND s.unit=?5
+                 AND r.status IN ('reserved','picked') AND NOT EXISTS(
+                    SELECT 1 FROM stock_effective_lot_holds h WHERE h.run=r.run AND h.batch=r.lot)",
+                params![run, order, member, version, unit], |row| row.get::<_, i64>(0),
+            )?;
+        }
+        let issued = group.committed(tx, run, order, true)?;
+        requirements.push(json!({"item_id":item,"revision":revision,"unit":unit,
+            "required":quantity(required),"available":free.map(quantity),
+            "reserved":quantity(assigned),"issued":quantity(issued),
+            "shortage":free.map(|free| quantity((required-assigned-issued-free.max(0)).max(0)))}));
+    }
+    Ok(Ok(json!({"requirements":requirements})))
+}
+
 pub(crate) fn requirements(
     tx: &Transaction<'_>,
     run: &str,

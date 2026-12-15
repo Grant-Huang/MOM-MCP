@@ -2106,6 +2106,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_35_quality_dashboard_tracks_first_article_gate_and_batch_scope" }
 
 [[case]]
+id = "P25-42"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F06", "F08", "F09", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_42_quality_dashboard_reconciles_automatic_rework" }
+
+[[case]]
 id = "P25-36"
 phase = "P25"
 spec = "acceptance/P25.md"
@@ -2128,6 +2136,30 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_38_warehouse_calendar_replays_receipts_and_due_replenishment" }
+
+[[case]]
+id = "P25-39"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F09", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_39_warehouse_reconciles_replenishment_with_committed_output" }
+
+[[case]]
+id = "P25-40"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F09", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_40_warehouse_calendar_posts_and_issues_only_released_stock" }
+
+[[case]]
+id = "P25-41"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F06", "F08", "F09", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_41_planning_interventions_preserve_history_and_queue_ranks" }
 
 [[case]]
 id = "P25-44"

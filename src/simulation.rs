@@ -136,6 +136,9 @@ pub enum Command {
     ObserveQuality {
         facts: Vec<crate::quality_facts::Fact>,
     },
+    ObservePlanning {
+        fact: crate::planning_facts::Fact,
+    },
 }
 
 const EVALUATION_COMMAND_LIMIT: usize = 10_000;
@@ -156,7 +159,8 @@ impl Command {
             Self::Intervene { .. }
             | Self::RepairEquipment { .. }
             | Self::FirstArticleFailure { .. }
-            | Self::ObserveQuality { .. } => 1,
+            | Self::ObserveQuality { .. }
+            | Self::ObservePlanning { .. } => 1,
         }
     }
 
@@ -339,6 +343,11 @@ impl Simulation {
             Command::ObserveQuality { facts } => {
                 self.apply_quality_facts(facts)?;
                 "quality_observed"
+            }
+            Command::ObservePlanning { fact } => {
+                let (kind, payload) = fact.observation(self.timeline.clock);
+                self.timeline.record_observation(kind, payload)?;
+                "planning_observed"
             }
             Command::RepairEquipment { asset } => {
                 self.equipment
@@ -529,7 +538,14 @@ impl Simulation {
         )
     }
 
-    pub fn page(&self, after: usize, limit: usize, control: bool, bound: bool) -> Value {
+    pub fn page(
+        &self,
+        after: usize,
+        limit: usize,
+        control: bool,
+        bound: bool,
+        planning: bool,
+    ) -> Value {
         let visible = |event: &mom_des::Event| {
             control
                 || (!crate::quality_facts::internal_event(&event.kind)
@@ -540,7 +556,8 @@ impl Simulation {
                             | equipment_facts::CALENDAR_BOUNDARIES
                             | crate::warehouse_calendar::EVENT
                     )
-                    && (bound || !equipment_facts::is_component_event(event)))
+                    && (bound || !equipment_facts::is_component_event(event))
+                    && (planning || !crate::planning_facts::EVENTS.contains(&event.kind.as_str())))
         };
         let mut events = self
             .timeline
@@ -621,10 +638,10 @@ mod quality_visibility {
             "operation":"machining","wip_batch_id":"WIP-1","failed_characteristics":["width"],
             "private_measurement":4
         })).unwrap();
-        let legacy = run.page(0, 1, false, false);
+        let legacy = run.page(0, 1, false, false, false);
         assert_eq!(legacy["events"], json!([]));
         assert_eq!(legacy["event_cursor"], 2);
-        let bound = run.page(0, 1, false, true);
+        let bound = run.page(0, 1, false, true, false);
         assert_eq!(bound["events"][0]["kind"], FIRST_ARTICLE_FAILED);
         assert_eq!(
             bound["events"][0]["payload"],
@@ -634,7 +651,7 @@ mod quality_visibility {
             })
         );
         assert_eq!(
-            run.page(0, 2, true, false)["events"]
+            run.page(0, 2, true, false, false)["events"]
                 .as_array()
                 .unwrap()
                 .len(),

@@ -889,10 +889,16 @@ impl State {
 // A legacy issue binds the batch without decrementing stock until reporting.
 // Keep unreported issues unavailable to other orders in automatic-start runs.
 fn available_stock(state: &State, setup: &Setup, order: &str) -> usize {
+    state
+        .stock
+        .saturating_sub(legacy_reserved_stock(state, setup, order))
+}
+
+fn legacy_reserved_stock(state: &State, setup: &Setup, order: &str) -> usize {
     if !setup.auto_start_arrivals {
-        return state.stock;
+        return 0;
     }
-    let reserved: usize = state
+    state
         .orders
         .iter()
         .filter(|(id, current)| {
@@ -903,8 +909,7 @@ fn available_stock(state: &State, setup: &Setup, order: &str) -> usize {
                 .order_quantity(id)
                 .saturating_sub(reported_quantity(&state.reports, id, 0))
         })
-        .sum();
-    state.stock.saturating_sub(reserved)
+        .sum()
 }
 
 fn load(
@@ -991,6 +996,71 @@ fn arrival_sequence(id: &str) -> Option<u64> {
     id.strip_prefix(crate::scenario::ARRIVAL_ORDER_PREFIX)?
         .parse()
         .ok()
+}
+
+fn planning_group<'a>(
+    state: &'a State,
+    id: &str,
+    order: &'a Order,
+) -> Option<(bool, usize, &'a str)> {
+    if order.hold_reason.is_some() {
+        return None;
+    }
+    match order.phase {
+        Phase::Planned if arrival_sequence(id).is_some() => {
+            Some((true, 0, state.work_centers.as_ref()?[0].as_str()))
+        }
+        Phase::Ready => Some((false, order.step, operation_center(order, order.step)?)),
+        _ => None,
+    }
+}
+
+fn planning_queue(state: &State, subject: &str, order: &Order) -> Vec<String> {
+    let Some(target) = planning_group(state, subject, order) else {
+        return Vec::new();
+    };
+    let mut queue: Vec<_> = state
+        .orders
+        .iter()
+        .filter(|(id, order)| planning_group(state, id, order) == Some(target))
+        .map(|(id, order)| (std::cmp::Reverse(order.priority), arrival_sequence(id), id))
+        .collect();
+    queue.sort_unstable();
+    queue.into_iter().map(|(_, _, id)| id.clone()).collect()
+}
+
+pub(crate) fn planning_position(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    id: &str,
+) -> anyhow::Result<Option<(u64, Vec<String>)>> {
+    let state = load(tx, run, setup, orders)?;
+    Ok(state
+        .orders
+        .get(id)
+        .map(|order| (order.priority, planning_queue(&state, id, order))))
+}
+
+pub(crate) fn insert_urgent_order(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    id: &str,
+    priority: u64,
+) -> anyhow::Result<Vec<crate::planning_facts::RankChange>> {
+    let mut state = load(tx, run, setup, orders)?;
+    let urgent = Order {
+        priority,
+        ..Order::default()
+    };
+    let before = planning_queue(&state, id, &urgent);
+    state.orders.insert(id.to_owned(), urgent);
+    let after = planning_queue(&state, id, &state.orders[id]);
+    store(tx, run, &state)?;
+    Ok(crate::planning_facts::rank_changes(&before, &after))
 }
 
 fn available_dispatch(
@@ -1758,7 +1828,7 @@ pub fn project_receipts(
         state.stock += QUANTITY;
         state.receipt_cursor = Some(event.cursor);
         state.ledger.push(
-            json!({"kind":"receipt","batch":LOT,"delta":QUANTITY,"event_cursor":event.cursor}),
+            json!({"kind":"receipt","batch":LOT,"delta":QUANTITY,"event_cursor":event.cursor,"minute":event.minute}),
         );
         store(tx, run, &state)?;
         tx.execute(
@@ -3493,7 +3563,7 @@ fn apply(
                 order.units.extend(report.serial_numbers.iter().cloned());
                 if !setup.issued_report_inputs {
                     state.stock -= quantity;
-                    state.ledger.push(json!({"kind":"consumption","report_id":report.id,"batch":LOT,"delta":-(quantity as i64)}));
+                    state.ledger.push(json!({"kind":"consumption","report_id":report.id,"batch":LOT,"delta":-(quantity as i64),"cursor":revision}));
                 }
             }
             let outstanding = remaining - quantity;
@@ -3607,7 +3677,7 @@ fn apply(
             state
                 .ledger
                 .push(json!({"kind":"reversal","report_id":report.id,
-                "reason":args["reason"],"batch":report.batch,"delta":delta}));
+                "reason":args["reason"],"batch":report.batch,"delta":delta,"cursor":revision}));
             report.reversed = true;
             order.step = report.step;
             order.phase = Phase::Running;
@@ -3646,6 +3716,107 @@ pub(crate) struct PlanningOrder {
     pub released_at: Option<u64>,
     pub qualified_at: Option<u64>,
     pub unqualified_at: Option<u64>,
+}
+
+pub(crate) struct WarehouseRaw {
+    pub on_hand: i64,
+    pub reserved: i64,
+    pub quality_held: i64,
+    pub held: bool,
+    pub ledger: Vec<Value>,
+}
+
+fn raw_held(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stock_effective_lot_holds WHERE run=?1 AND batch=?2)",
+        params![run, LOT],
+        |row| row.get(0),
+    )
+}
+
+pub(crate) fn warehouse_raw(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<WarehouseRaw> {
+    let state = load(tx, run, setup, orders)?;
+    let held = raw_held(tx, run)?;
+    let on_hand = state.stock as i64 * 1000;
+    let reserved = legacy_reserved_stock(&state, setup, "") as i64 * 1000;
+    Ok(WarehouseRaw {
+        on_hand,
+        reserved,
+        held,
+        quality_held: if held { (on_hand - reserved).max(0) } else { 0 },
+        ledger: state.ledger,
+    })
+}
+
+pub(crate) struct WarehouseReadiness {
+    pub issued: i64,
+    pub own_reserved: i64,
+    pub available: i64,
+    pub quality_held: i64,
+}
+
+pub(crate) struct WarehouseOrder {
+    pub id: String,
+    pub priority: u64,
+    pub planned: i64,
+    pub frozen: bool,
+    pub legacy: Option<WarehouseReadiness>,
+}
+
+pub(crate) fn warehouse_orders(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<Vec<WarehouseOrder>> {
+    let state = load(tx, run, setup, orders)?;
+    let mut frozen = BTreeSet::new();
+    let mut query = tx.prepare("SELECT work_order FROM order_definition_snapshots WHERE run=?1")?;
+    for id in query.query_map([run], |row| row.get::<_, String>(0))? {
+        frozen.insert(id?);
+    }
+    let held = raw_held(tx, run)?;
+    let on_hand = state.stock as i64 * 1000;
+    let reserved = legacy_reserved_stock(&state, setup, "") as i64 * 1000;
+    let quality_held = if held { (on_hand - reserved).max(0) } else { 0 };
+    let available = on_hand - reserved - quality_held;
+    let mut candidates = Vec::new();
+    for (id, order) in &state.orders {
+        if matches!(
+            order.phase,
+            Phase::Cancelled | Phase::Complete | Phase::Closed
+        ) {
+            continue;
+        }
+        let planned = setup.order_quantity(id) as i64;
+        let issued = reported_quantity(&state.reports, id, 0) as i64 * 1000;
+        let legacy = (setup.auto_start_arrivals
+            && arrival_sequence(id).is_some()
+            && order.step == 0)
+            .then(|| WarehouseReadiness {
+                issued,
+                own_reserved: if !held && order.batch.as_deref() == Some(LOT) {
+                    planned * 1000 - issued
+                } else {
+                    0
+                },
+                available,
+                quality_held,
+            });
+        candidates.push(WarehouseOrder {
+            id: id.clone(),
+            priority: order.priority,
+            planned,
+            frozen: frozen.contains(id),
+            legacy,
+        });
+    }
+    Ok(candidates)
 }
 
 pub(crate) fn planning_orders(

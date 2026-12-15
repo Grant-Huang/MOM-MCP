@@ -197,6 +197,7 @@ impl Gateway {
         if crate::equipment_analysis::is_read(self.name)
             || crate::quality_analysis::is_read(self.name)
             || crate::planning::is_read(self.name)
+            || crate::warehouse::is_read(self.name)
         {
             return access == ScenarioAccess::Execute;
         }
@@ -1231,6 +1232,62 @@ pub(crate) fn equipment_read_spec(name: &str) -> Spec {
     }
 }
 
+pub(crate) fn warehouse_read_spec(name: &str) -> Spec {
+    let (name, description) = match name {
+        "read_stock_position" => (
+            "read_stock_position",
+            "Read material balances by storage location and lot",
+        ),
+        "read_inventory_window" => (
+            "read_inventory_window",
+            "Reconcile stock movements and balances by storage location",
+        ),
+        "read_material_readiness" => (
+            "read_material_readiness",
+            "Read work order material requirements and shortages",
+        ),
+        "read_inventory_cycle_count" => (
+            "read_inventory_cycle_count",
+            "Compare cycle counts with the committed warehouse ledger",
+        ),
+        _ => (
+            "read_warehouse_overview",
+            "Read warehouse positions, stock movements, lot age and shortages",
+        ),
+    };
+    let number = json!({"type":"integer","minimum":0,"maximum":i64::MAX});
+    let mut properties = json!({
+      "from_minute":number,"to_minute":number,"item_id":text(),"location":text(),
+      "offset":number,"at_business_cursor":number,"at_committed_minute":number,
+      "limit":{"type":"integer","minimum":1,"maximum":100}
+    });
+    if name == "read_material_readiness" {
+        properties
+            .as_object_mut()
+            .expect("warehouse fields")
+            .remove("location");
+        properties["work_order"] = text();
+        properties["blocked_only"] = json!({"type":"boolean"});
+    }
+    Spec {
+        name,
+        description,
+        domain: "inventory",
+        effect: "read",
+        input: object(&[], properties),
+        output: json!({"type":"object"}),
+        preconditions: &["production_site_run"],
+        side_effect: "none",
+        errors: &[
+            "RUN_NOT_FOUND",
+            "INVALID_ARGUMENT",
+            "INVALID_CURSOR",
+            "WAREHOUSE_ANALYSIS_UNAVAILABLE",
+        ],
+        visibility: "run",
+    }
+}
+
 pub fn search(
     capabilities: impl Iterator<Item = Action>,
     args: &Map<String, Value>,
@@ -1238,6 +1295,7 @@ pub fn search(
     include_equipment: bool,
     include_quality: bool,
     include_planning: bool,
+    include_warehouse: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1255,6 +1313,8 @@ pub fn search(
             .map(|name| (crate::quality_analysis::spec(name), &["质量", "检验", "quality"][..])))
         .chain(crate::planning::TOOLS.into_iter().filter(|_| include_planning)
             .map(|name| (crate::planning::spec(name), &["计划", "准交", "交期", "延误", "planning"][..])))
+        .chain(crate::warehouse::NAMES.into_iter().filter(|_| include_warehouse).map(|name|
+            (warehouse_read_spec(name), &["仓库", "可发", "库存", "缺料", "warehouse"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1283,7 +1343,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 26] = [
+pub const NAMES: [&str; 32] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1303,12 +1363,18 @@ pub const NAMES: [&str; 26] = [
     crate::planning::TOOLS[0],
     crate::planning::TOOLS[1],
     crate::planning::TOOLS[2],
+    "read_warehouse_overview",
+    "read_stock_position",
+    "read_inventory_window",
+    "read_material_readiness",
+    "read_inventory_cycle_count",
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
     "open_from_base",
     "advance_run",
     "intervene_run",
+    "apply_planning_intervention",
     "inspect_run",
 ];
 
@@ -1410,6 +1476,13 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 .push("run_id".into());
             (spec.name, spec.description, true, input)
         }
+        name if crate::warehouse::is_read(name) => {
+            let spec = warehouse_read_spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"] = json!(["run_id"]);
+            (spec.name, spec.description, true, input)
+        }
         PRODUCTION_TREND => {
             let mut input = production_trend_input();
             input["properties"]["run_id"] = text();
@@ -1485,6 +1558,33 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 json!({"run_id":text(),"action":text()}),
             ),
         ),
+        "apply_planning_intervention" => (
+            "apply_planning_intervention",
+            "Insert an urgent work order or revise a work order commitment",
+            false,
+            object(
+                &[
+                    "run_id",
+                    "idempotency_key",
+                    "expected_cursor",
+                    "intervention",
+                ],
+                json!({"run_id":text(),"idempotency_key":text(),
+                "expected_cursor":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                "intervention":{"type":"object","oneOf":[
+                    object(&["action","priority","due_minute"], json!({
+                        "action":{"type":"string","const":"insert_urgent"},
+                        "priority":{"type":"integer","minimum":1,"maximum":9},
+                        "due_minute":{"type":"integer","minimum":0,"maximum":i64::MAX}
+                    })),
+                    object(&["action","work_order","due_minute"], json!({
+                        "action":{"type":"string","const":"change_due"},
+                        "work_order":text(),
+                        "due_minute":{"type":"integer","minimum":0,"maximum":i64::MAX}
+                    }))
+                ]}}),
+            ),
+        ),
         "inspect_run" => (
             "inspect_run",
             "Inspect hidden evaluation state and replay controls",
@@ -1498,7 +1598,10 @@ pub fn gateway(name: &str) -> Option<Gateway> {
         description,
         read_only,
         input,
-        control: matches!(name, "advance_run" | "intervene_run" | "inspect_run"),
+        control: matches!(
+            name,
+            "advance_run" | "intervene_run" | "apply_planning_intervention" | "inspect_run"
+        ),
     })
 }
 

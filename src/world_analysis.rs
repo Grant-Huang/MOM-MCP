@@ -22,6 +22,7 @@ pub(crate) struct Access {
     pub analysis: bool,
     pub equipment: bool,
     pub shift_capacity: bool,
+    pub planning_events: bool,
 }
 
 impl Access {
@@ -168,12 +169,16 @@ impl Plan {
     }
 
     pub(crate) fn due_at(&self, id: &str, minute: u64) -> Option<u64> {
+        self.due_revision_at(id, minute)?.1
+    }
+
+    pub(crate) fn due_revision_at(&self, id: &str, minute: u64) -> Option<(u64, Option<u64>)> {
         self.due
             .get(id)?
             .iter()
             .rev()
-            .find(|row| row.effective_minute <= minute)?
-            .due_minute
+            .find(|row| row.effective_minute <= minute)
+            .map(|row| (row.effective_minute, row.due_minute))
     }
 
     pub(crate) fn preventive_tasks(&self, device: &str) -> Option<&[PreventiveTask]> {
@@ -394,6 +399,11 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
         json!({"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"}),
         json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"}),
     ];
+    if access.planning_events {
+        let event_kinds = operations[2]["event_kinds"].as_array_mut().unwrap();
+        event_kinds.extend(crate::planning_facts::EVENTS.map(Value::from));
+        capabilities["event_kinds"] = json!(event_kinds);
+    }
     if access.shift_capacity {
         let mut capacity = operation(
             site,

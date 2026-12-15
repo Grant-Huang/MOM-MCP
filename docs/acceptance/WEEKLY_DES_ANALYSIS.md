@@ -119,6 +119,15 @@ python -B scripts/check_weekly_equipment_dashboard.py target/weekly-des/equipmen
 
 实动采用已提交的 Mock 工序计时。缺少连续的实动历史、节拍或质量记录的设备保留相应空值。缺少切换来源的状态区间继续展示证据缺口。公开设备看板的授权另见 [#270](https://github.com/Grant-Huang/MOM-MCP/issues/270)。
 
+## 仓库管理者七天对账
+
+使用现有 W-A 七天固定种子和补料场景，在受信端核对首班与 10,080 分钟窗口。原料在 RAW-01 期初 2,550 件，到货 10 件，领用 2,560 件，期末 0 件，覆盖天数为 0。成品在 RAW-02 入库并结存 2,440 件，两库位账面轧差均为 0。核对原料台账、成品到货分钟和快照恢复后的读数。隔离与日历补货另见 [P25-40](P25.md#仓库管理者看板)。
+
+```bash
+cargo build --locked --release --bin mom-mcp
+python3 -B scripts/check_weekly_warehouse.py target/weekly-des/warehouse --binary target/release/mom-mcp
+```
+
 ## 计划管理者七天对账
 
 固定种子 W-A 分别运行 480 分钟和 10,080 分钟。使用预先登记的承诺交期、实际订单和合格入库台账独立计算到期分母与准交分子。两窗包含仍未完工的到期订单。比较原运行和快照恢复后的到期列表、超期队列、分桶与积压，并核对合格入库数量。
