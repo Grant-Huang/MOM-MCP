@@ -258,6 +258,9 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
             include_str!("../docs/acceptance/WEEKLY_DES_ANALYSIS.md")
         }
         "acceptance/WORK_ORDER_DELAY.md" => include_str!("../docs/acceptance/WORK_ORDER_DELAY.md"),
+        "acceptance/ODOO_SALES_ORDER_RELATION.md" => {
+            include_str!("../docs/acceptance/ODOO_SALES_ORDER_RELATION.md")
+        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([("content-type", "text/plain; charset=utf-8")], text).into_response()

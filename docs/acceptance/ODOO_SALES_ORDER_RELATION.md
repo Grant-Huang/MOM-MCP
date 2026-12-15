@@ -30,7 +30,7 @@
 
 ## Odoo 本地 JSON-2 复核
 
-从仓库根目录运行 `bash docs/references/mcp/odoo-adapter-lifecycle-smoke.sh --sales-relation`，可在本地 Docker 中创建临时双公司样本并执行现有 Rust 真实来源测试。脚本使用关闭演示数据的 `sale_mrp` 数据库，生成各公司的直接关联以及仅填写 `origin` 的制造单。样本和临时 API 凭据只写进调用者可读的临时目录。测试结束时清理样本、容器和网络。 [样本脚本](../references/mcp/odoo-sales-relation-fixture.py)
+从仓库根目录运行 `bash docs/references/mcp/odoo-adapter-lifecycle-smoke.sh --sales-relation`，可在本地 Docker 中创建临时双公司样本并执行现有 Rust 真实来源测试。脚本使用关闭演示数据的 `sale_mrp` 数据库，生成各公司的直接关联以及仅填写 `origin` 的制造单。样本和临时 API 凭据只写进调用者可读的临时目录。测试结束时清理样本、容器和网络。 [样本脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-sales-relation-fixture.py)
 
 使用 Odoo Community 19.0 镜像 `odoo@sha256:03a47921f9eef2c225ded1167fe7828465d2b3177883f30d173bb1c3c792949b` 和 PostgreSQL 16，安装 `sale_mrp`，关闭演示数据。用合成数据在两个公司各准备一条直接关联链，再在第一家公司准备一张仅填写 `origin` 的制造单。给第一家公司专属的读取身份授予制造用户及本人销售订单的访问权限。
 
