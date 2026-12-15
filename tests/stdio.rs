@@ -18633,3 +18633,247 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
+    let folder = tempfile::tempdir().unwrap();
+    let original = folder.path().join("archive.sqlite3");
+    let branch = folder.path().join("restored.sqlite3");
+    let settings_db = folder.path().join("settings.sqlite3");
+    let settings = settings_db.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let scenario = "wa-archive-reads";
+    let registered = register_definition(&original, wa_device_fault_definition(scenario));
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let checkpoint = |db: &std::path::Path, from: u64, until: u64| {
+        let result = std::process::Command::new(acceptance_binary())
+            .args([
+                "offline-preheat",
+                "--db",
+                db.to_str().unwrap(),
+                "--scenario",
+                scenario,
+                "--seed",
+                "43",
+                "--end",
+                "180",
+                "--fine-after",
+                "60",
+                "--from",
+                &from.to_string(),
+                "--until",
+                &until.to_string(),
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let response: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(response["committed_minute"], until);
+    };
+    checkpoint(&original, 0, 65);
+    std::fs::copy(&original, &branch).unwrap();
+    checkpoint(&original, 65, 125);
+    checkpoint(&branch, 65, 100);
+    checkpoint(&branch, 100, 125);
+
+    let committed_hour: i64 = rusqlite::Connection::open(&original)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(p.value,'$.cumulative_good_parts')
+         FROM offline_preheat_segments s JOIN json_each(s.points) p
+         WHERE json_extract(p.value,'$.minute')=60",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let run: String = rusqlite::Connection::open(&original)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(state, '$.run') FROM offline_preheat_checkpoint",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let flags = [
+        "--world-protocol",
+        "--world-run",
+        run.as_str(),
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (old, _old) = connect_with_flags(&original, "0", &flags).await;
+    assert!(
+        old.peer()
+            .list_tools(None)
+            .await
+            .unwrap()
+            .tools
+            .iter()
+            .all(|tool| !matches!(
+                tool.name.as_ref(),
+                "world.query" | "read_production_archive"
+            ))
+    );
+    let archive_flags = [&flags[..], &["--world-archive-reads"]].concat();
+    let (reader, _reader) = connect_with_flags(&original, "0", &archive_flags).await;
+    let (restored, _restored) = connect_with_flags(&branch, "0", &archive_flags).await;
+    let card = call(&reader, "world.describe", json!({})).await;
+    assert_eq!(card["capabilities"]["access_mode"], "read_only");
+    assert_eq!(
+        card["capabilities"]["operations"][1]["tool"],
+        "read_production_archive"
+    );
+    let tools = reader.peer().list_tools(None).await.unwrap().tools;
+    assert_eq!(tools.len(), 4);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+    );
+
+    let read = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.production.read_archive_trend",
+            "arguments":arguments}),
+        )
+        .await
+    };
+    let args = json!({"from_minute":0,"to_minute":140,"limit":3});
+    let first = read(&reader, args.clone()).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 125);
+    assert_eq!(first["data"]["series"]["key"], "good_output_cum");
+    let first_segments = first["data"]["series"]["segments"].as_array().unwrap();
+    assert_eq!(
+        first_segments[0],
+        json!({"granularity":"hour","from_minute":0,"to_minute":61,"points":[[60,committed_hour]]})
+    );
+    assert_eq!(first_segments[1]["granularity"], "minute");
+    assert_eq!(
+        first_segments[1]["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|point| point[0].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [61, 62]
+    );
+    assert_eq!(read(&restored, args.clone()).await, first);
+    assert_eq!(
+        call(&reader, "read_production_archive", args.clone()).await,
+        first["data"]
+    );
+
+    let cursor = first["data"]["next_cursor"].clone();
+    let page = json!({"from_minute":0,"to_minute":140,"limit":1000,"cursor":cursor});
+    let expected = read(&restored, page.clone()).await;
+    assert_eq!(expected["data"]["to_minute"], 126);
+    let minutes: Vec<_> = expected["data"]["series"]["segments"][0]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point[0].as_u64().unwrap())
+        .collect();
+    assert_eq!(minutes, (63..=125).collect::<Vec<_>>());
+    assert_eq!(expected["data"]["has_more"], false);
+
+    checkpoint(&original, 125, 145);
+    assert_eq!(read(&reader, page).await, expected);
+    let latest = read(&reader, json!({"from_minute":139,"to_minute":143})).await;
+    assert_eq!(latest["data"]["committed_minute"], 145);
+    assert_eq!(
+        latest["data"]["series"]["segments"][0]["points"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let changed = read(
+        &reader,
+        json!({"from_minute":0,"to_minute":141,"cursor":cursor}),
+    )
+    .await;
+    assert_eq!(changed["code"], "INVALID_ARGUMENT");
+    let crossed = read(
+        &reader,
+        json!({"from_minute":0,"to_minute":140,"run_id":"foreign"}),
+    )
+    .await;
+    assert_eq!(crossed["code"], "INVALID_ARGUMENT");
+    let foreign = call(
+        &reader,
+        "world.observe",
+        json!({"selection":{"type":"production_archive","id":"foreign"}}),
+    )
+    .await;
+    assert_eq!(foreign["objects"], json!([]));
+    assert_eq!(
+        call(&reader, "advance_to", json!({"target_minute":146})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let reject_start = |site: &str, other: &str| {
+        std::process::Command::new(acceptance_binary())
+            .args([
+                "stdio",
+                "--db",
+                original.to_str().unwrap(),
+                "--world-protocol",
+                "--world-archive-reads",
+                "--world-run",
+                other,
+                "--production-site",
+                site,
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .unwrap()
+    };
+    for failure in [
+        reject_start("SITE-B", &run),
+        reject_start("SITE-A", "unknown-run"),
+    ] {
+        assert!(!failure.status.success());
+        assert!(
+            String::from_utf8_lossy(&failure.stderr)
+                .contains("Cannot bind to the requested production archive")
+        );
+    }
+    let missing = std::process::Command::new(acceptance_binary())
+        .args([
+            "stdio",
+            "--db",
+            original.to_str().unwrap(),
+            "--world-archive-reads",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(!first.to_string().contains("seed"));
+    assert!(!first.to_string().contains("equipment_wear"));
+    if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
+        std::fs::write(
+            std::path::Path::new(&folder).join("p25-37-archive-trend.json"),
+            serde_json::to_vec(&json!({"first":first,"resumed_page":expected,"latest":latest}))
+                .unwrap(),
+        )
+        .unwrap();
+    }
+}

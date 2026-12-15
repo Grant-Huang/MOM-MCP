@@ -1,3 +1,4 @@
+mod archive_world;
 mod assembly;
 mod bom;
 mod catalog;
@@ -85,6 +86,10 @@ enum Mode {
         /// Publish approved manufacturing analysis fields for a site-bound World Protocol run.
         #[arg(long, requires_all = ["world_protocol", "production_site"])]
         world_analysis_reads: bool,
+        /// Publish only the approved production archive for the bound run.
+        #[arg(long, requires_all = ["world_protocol", "production_site"],
+            conflicts_with_all = ["world_analysis_reads", "world_equipment_list"])]
+        world_archive_reads: bool,
         /// Publish the approved equipment list for a site-bound World Protocol run.
         #[arg(long, requires_all = ["world_protocol", "production_site"])]
         world_equipment_list: bool,
@@ -181,6 +186,7 @@ async fn main() -> anyhow::Result<()> {
             world_protocol,
             world_run,
             world_analysis_reads,
+            world_archive_reads,
             world_equipment_list,
             control_tools,
             production,
@@ -188,6 +194,20 @@ async fn main() -> anyhow::Result<()> {
             let production = production.source();
             if world_protocol {
                 let run = world_run.expect("clap requires --world-run with --world-protocol");
+                if world_archive_reads {
+                    let site = production
+                        .expect("archive reads require a site")
+                        .site
+                        .id()
+                        .to_owned();
+                    return archive_world::ArchiveWorld::bind(db, site, run)?
+                        .serve(rmcp::transport::stdio())
+                        .await?
+                        .waiting()
+                        .await
+                        .map(|_| ())
+                        .map_err(Into::into);
+                }
                 return probe::Probe::world(
                     db,
                     production,

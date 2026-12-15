@@ -47,7 +47,7 @@ impl ServerHandler for OdooWorld {
                 }
             }),
             DESCRIBE => fail("INVALID_ARGUMENT", "no arguments expected"),
-            OBSERVE => match world::observe_selection(&args) {
+            OBSERVE => match world::observe_selection(&args, world::OBJECT_WORK_ORDER) {
                 Ok((id, limit)) => self.observe(id, limit).await,
                 Err(error) => error,
             },

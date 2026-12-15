@@ -39,6 +39,8 @@ python3 scripts/start_mom_mcp.py \
 
 绑定分析连接可读取按产线、班次和日期登记的产能事实快照，供 AgentPod 试算。 [登记与读取](docs/WORLD_PROTOCOL.md#班次产能快照)
 
+离线生产归档可按获准的站点和运行绑定读取累计合格产出。跨小时档与分钟档的窗口保留各段采样颗粒度。 [归档读取](docs/WORLD_PROTOCOL.md#离线生产归档读取)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。
