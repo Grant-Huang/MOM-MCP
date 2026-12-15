@@ -151,7 +151,9 @@
 - 运行来自已开工的活动工序。空闲机床有待发的缺料订单时记录待料，质量扣留或工单暂停等有证据的阻塞记录为堵塞。受信场景以 `changeovers` 配置设备换型的半开分钟窗和前后零件号，窗内暂停该设备执行。进入与离开换型时分别提交 `cnc_changeover_started` / `cnc_changeover_completed`，共用 `changeover_id`，绑定只读公开 `equipment_id`、`from_part_number`、`to_part_number`（#258/#324）。
 - 计划停机读取 `analysis_plan.planned_stops`，非班次时间依据运行冻结的站点班表。两类进入和离开分别写入 `equipment_planned_stop_boundaries`。状态优先级为维修、故障、计划停机、换型、生产活动。日历事实独立，投影可保留与故障或维修的重叠分钟。
 - 故障及维修沿用已有 CNC 事件名称。通过现有批准维修入口请求纠正维修，下一提交分钟开始。维修编号在同一台设备上唯一并由起止事件共用。清零与完成事实在同一次分钟提交中生效。已接受的维修已固定到设备与周期，幂等重试沿用原回执；重复批准在已有维修时拒绝。受信运行快照包含设备状态及维修安排。
-- 状态变化与日历事实由受信控制入口读取。按站点和单次运行绑定的 `stdio --world-read-only` 连接可通过 `read_events` 读取 #270 白名单内的故障维修字段。预警与预防维修属于后续切片。
+- 配置了磨损寿命的部件在累计加工分钟首次使 `damage_ratio > 0.70` 时发布 `cnc_component_health_warning`（`asset`、`component_id`、`damage_ratio`）。同一维修周期只报一次；完成且清零后重新计次。绑定只读按 #363 白名单发布，不暴露寿命抽样或种子（#256）。
+
+- 状态变化与日历事实由受信控制入口读取。按站点和单次运行绑定的 `stdio --world-read-only` 连接可通过 `read_events` 读取 #270 故障维修字段与 #363 健康预警字段。预防维修对照仍属后续切片。
 
 [阶段验收 P25-30](acceptance/P25.md#八态切换与部件故障维修) · [设备区间口径 #252](https://github.com/Grant-Huang/MOM-MCP/issues/252) · [只读范围 #270](https://github.com/Grant-Huang/MOM-MCP/issues/270)
 

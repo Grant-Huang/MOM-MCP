@@ -17481,6 +17481,25 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
         assert_eq!(stopped["payload"]["fault_type"], fault_type);
         assert_eq!(stopped["payload"].as_object().unwrap().len(), 4);
     }
+    let warnings: Vec<_> = visible
+        .iter()
+        .filter(|event| event["kind"] == "cnc_component_health_warning")
+        .collect();
+    // One warning per wear cycle; repair completion resets the counter (#363).
+    assert_eq!(warnings.len(), 2, "{visible:?}");
+    for warning in &warnings {
+        assert_eq!(warning["payload"]["asset"], "VMC-01");
+        assert_eq!(warning["payload"]["component_id"], "SPINDLE-01");
+        assert!(
+            warning["payload"]["damage_ratio"].as_f64().unwrap() > 0.70,
+            "{warnings:?}"
+        );
+        assert_eq!(warning["payload"].as_object().unwrap().len(), 3);
+    }
+    assert!(
+        warnings[0]["minute"].as_u64().unwrap() < warnings[1]["minute"].as_u64().unwrap(),
+        "{warnings:?}"
+    );
     let started = visible
         .iter()
         .find(|event| event["kind"] == "cnc_repair_started")
@@ -17531,7 +17550,12 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
         let kind = event["kind"].as_str().unwrap();
         !kind.starts_with("equipment_")
             && event["payload"].get("component_id").is_none()
-            && !matches!(kind, "cnc_changeover_started" | "cnc_changeover_completed")
+            && !matches!(
+                kind,
+                "cnc_changeover_started"
+                    | "cnc_changeover_completed"
+                    | "cnc_component_health_warning"
+            )
     }));
     assert_eq!(read(&reader, fork).await["code"], "RUN_NOT_FOUND");
     assert_eq!(
