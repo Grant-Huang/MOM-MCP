@@ -194,7 +194,9 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn available(&self, access: ScenarioAccess, bound_read: bool) -> bool {
-        if crate::equipment_analysis::is_read(self.name) {
+        if crate::equipment_analysis::is_read(self.name)
+            || crate::quality_analysis::is_read(self.name)
+        {
             return access == ScenarioAccess::Execute;
         }
         if self.name == PRODUCTION_TREND {
@@ -1233,6 +1235,7 @@ pub fn search(
     args: &Map<String, Value>,
     include_trend: bool,
     include_equipment: bool,
+    include_quality: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1246,6 +1249,8 @@ pub fn search(
         .chain([crate::equipment_analysis::OVERVIEW, crate::equipment_analysis::INTERVALS]
             .into_iter().filter(|_| include_equipment)
             .map(|name| (equipment_read_spec(name), &["设备", "维修", "停机", "equipment"][..])))
+        .chain(crate::quality_analysis::TOOLS.into_iter().filter(|_| include_quality)
+            .map(|name| (crate::quality_analysis::spec(name), &["质量", "检验", "quality"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1274,7 +1279,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 18] = [
+pub const NAMES: [&str; 23] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1286,6 +1291,11 @@ pub const NAMES: [&str; 18] = [
     PRODUCTION_TREND,
     crate::equipment_analysis::OVERVIEW,
     crate::equipment_analysis::INTERVALS,
+    crate::quality_analysis::OVERVIEW,
+    crate::quality_analysis::COHORT,
+    crate::quality_analysis::OBSERVATION,
+    crate::quality_analysis::QUEUE,
+    crate::quality_analysis::BATCH,
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1371,6 +1381,16 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             let mut input = spec.input;
             input["properties"]["run_id"] = text();
             input["required"] = json!(["run_id", "from_minute"]);
+            (spec.name, spec.description, true, input)
+        }
+        name if crate::quality_analysis::is_read(name) => {
+            let spec = crate::quality_analysis::spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"]
+                .as_array_mut()
+                .unwrap()
+                .push("run_id".into());
             (spec.name, spec.description, true, input)
         }
         PRODUCTION_TREND => {
@@ -1465,12 +1485,13 @@ pub fn gateway(name: &str) -> Option<Gateway> {
     })
 }
 
-pub fn tools(access: ScenarioAccess, bound_read: bool) -> Vec<Tool> {
+pub fn tools(access: ScenarioAccess, bound_read: bool, quality_reads: bool) -> Vec<Tool> {
     NAMES
         .iter()
         .filter_map(|name| {
             let spec = gateway(name).filter(|spec| {
                 spec.available(access, bound_read)
+                    && (quality_reads || !crate::quality_analysis::is_read(spec.name))
                     && (access != ScenarioAccess::ReadOnly || spec.read_only(access))
             })?;
             let mut tool = Tool::new(

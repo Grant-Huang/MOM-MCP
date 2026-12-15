@@ -102,7 +102,7 @@ impl Source {
 pub(crate) struct WorkCenterShift<'a> {
     work_center: &'a str,
     active: bool,
-    shift_id: Option<&'a str>,
+    pub(crate) shift_id: Option<&'a str>,
     local_time: String,
 }
 
@@ -292,6 +292,10 @@ impl RunSettings {
             .work_centers
             .iter()
             .find(|configured| configured.work_center == center)
+    }
+
+    pub(crate) fn quality_day(&self, clock: u64) -> anyhow::Result<String> {
+        Ok(self.local_time(clock)?.date_naive().to_string())
     }
 
     fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<Tz>> {

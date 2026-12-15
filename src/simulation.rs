@@ -128,6 +128,9 @@ pub enum Command {
     RepairEquipment {
         asset: String,
     },
+    FirstArticleFailure {
+        payload: Value,
+    },
 }
 
 const EVALUATION_COMMAND_LIMIT: usize = 10_000;
@@ -145,7 +148,9 @@ impl Command {
     fn repetitions(&self) -> usize {
         match self {
             Self::Advance { repetitions, .. } => *repetitions,
-            Self::Intervene { .. } | Self::RepairEquipment { .. } => 1,
+            Self::Intervene { .. }
+            | Self::RepairEquipment { .. }
+            | Self::FirstArticleFailure { .. } => 1,
         }
     }
 
@@ -314,6 +319,11 @@ impl Simulation {
                 }
                 status
             }
+            Command::FirstArticleFailure { payload } => {
+                self.timeline
+                    .record_observation(crate::quality_analysis::FIRST_FAILURE, payload.clone())?;
+                "quality_observation_recorded"
+            }
             Command::RepairEquipment { asset } => {
                 self.equipment
                     .as_mut()
@@ -331,6 +341,16 @@ impl Simulation {
             }
         };
         Ok(status)
+    }
+
+    pub(crate) fn record_first_article_failure(
+        &mut self,
+        payload: Value,
+    ) -> Result<(), &'static str> {
+        self.timeline
+            .record_observation(crate::quality_analysis::FIRST_FAILURE, payload.clone())?;
+        self.commands.push(Command::FirstArticleFailure { payload });
+        Ok(())
     }
 
     pub(crate) fn record_operation_completions(
@@ -412,6 +432,7 @@ impl Simulation {
                         ..
                     } | Command::Intervene { .. }
                         | Command::RepairEquipment { .. }
+                        | Command::FirstArticleFailure { .. }
                 )
             })
     }
@@ -474,7 +495,9 @@ impl Simulation {
                 || (!matches!(
                     event.kind.as_str(),
                     equipment_facts::STATE_CHANGES | equipment_facts::CALENDAR_BOUNDARIES
-                ) && (bound || !equipment_facts::is_component_event(event)))
+                ) && (bound
+                    || (!equipment_facts::is_component_event(event)
+                        && event.kind != crate::quality_analysis::FIRST_FAILURE)))
         };
         let mut events = self
             .timeline
@@ -499,6 +522,8 @@ impl Simulation {
                 };
                 let payload = if !control && equipment_facts::is_component_event(event) {
                     equipment_facts::bound_component_payload(event)
+                } else if !control && event.kind == crate::quality_analysis::FIRST_FAILURE {
+                    crate::quality_analysis::first_failure_payload(&event.payload)
                 } else {
                     event.payload.clone()
                 };

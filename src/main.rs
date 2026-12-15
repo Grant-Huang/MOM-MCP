@@ -17,6 +17,7 @@ mod probe;
 mod production_flow;
 mod production_settings;
 mod quality;
+mod quality_analysis;
 mod receipt_reversals;
 mod reconciliation;
 mod reservations;
@@ -66,6 +67,9 @@ enum Mode {
         /// Serve the host's private Mock MES execution channel.
         #[arg(long, conflicts_with = "scenario_tools")]
         world_execute: bool,
+        /// Enable quality management reads on the trusted production execution channel.
+        #[arg(long, requires_all = ["world_execute", "production_site"])]
+        world_quality_analysis: bool,
         /// Serve the World Protocol (read-only): `world.describe`, `world.observe`, `world.subscribe`.
         #[arg(
             long,
@@ -171,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
             world_read_only,
             world_read_run,
             world_execute,
+            world_quality_analysis,
             world_protocol,
             world_run,
             world_analysis_reads,
@@ -211,11 +216,18 @@ async fn main() -> anyhow::Result<()> {
                 access.is_some() || production.is_none(),
                 "production settings require a scenario endpoint"
             );
-            probe::Probe::new(db, response_delay_ms, access, production, world_read_run)?
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+            probe::Probe::new(
+                db,
+                response_delay_ms,
+                access,
+                production,
+                world_read_run,
+                world_quality_analysis,
+            )?
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
         }
         Mode::OdooWorldStdio {
             url,

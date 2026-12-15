@@ -59,6 +59,7 @@ pub(crate) fn invoke(
     action: Action,
     args: &Map<String, Value>,
     cursor: i64,
+    clock: u64,
 ) -> anyhow::Result<Result<Value, Rejection>> {
     let id = args["hold_id"].as_str().unwrap();
     let reason = args["reason"].as_str().unwrap();
@@ -126,6 +127,15 @@ pub(crate) fn invoke(
             params![run,id,reason,cursor+1])?;
         lot
     };
+    crate::quality_analysis::record(
+        &tx,
+        run,
+        if hold { "lot_held" } else { "lot_released" },
+        id,
+        cursor + 1,
+        clock,
+        None,
+    )?;
     let effective = held(&tx, run, &lot)?;
     crate::reservations::finish_write(
         tx,
