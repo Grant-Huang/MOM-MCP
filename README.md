@@ -31,6 +31,7 @@ python3 scripts/start_mom_mcp.py \
 - 受信启动方可核对 OpenMES 生产质检及序列追溯、Carbon 作业与批号共同关联的不合格单，以及 Odoo、Carbon 的已过账领用。 [质量与追溯验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#质量检验与批次追溯)
 - 外部工单创建进入会签。首单草案覆盖草稿状态、同一请求重试及创建后读回。 [创建工单会签草案](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#创建工单会签草案)
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
+- 受信 CNC 场景可按设备重放八态切换、班次和计划停机边界，以及部件故障与纠正维修。绑定站点和单次运行的只读通道可读会签的故障维修字段。 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [480 分钟验收](docs/acceptance/P25.md#八态切换与部件故障维修)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
 ## 外部系统接入

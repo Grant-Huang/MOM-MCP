@@ -16910,3 +16910,346 @@ async fn p25_29_cnc_normal_fault_and_repair_delays_are_replayable() {
         true
     );
 }
+
+#[tokio::test]
+async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("equipment-facts.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-equipment-facts";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
+    let short_delay = json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,"repair_delay":short_delay}},
+        "VMC-02":{"component":{"id":"SPINDLE-02","random_failure_delay":short_delay,"repair_delay":short_delay}},
+        "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] =
+        json!({"planned_stops":{"VMC-01":[{"from_minute":15,"to_minute":19}]}});
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    definition["version"] = json!(2);
+    definition["equipment_facts"]["devices"]["MISSING"] = json!({});
+    assert!(!register_definition(&db, definition).status.success());
+
+    let host_flags = [
+        "--world-execute",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    let base = open(&host, scenario).await;
+    let seeded = async |key| {
+        let opened = call(
+            &host,
+            "open_from_base",
+            json!({
+                "run_id":base,"seed":43,"idempotency_key":key
+            }),
+        )
+        .await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        opened["run_id"].clone()
+    };
+    let run = seeded("equipment-seed-a").await;
+    let same_seed = seeded("equipment-seed-b").await;
+    let advance = async |host: &RunningService<RoleClient, ()>, run: &Value, minute| {
+        let receipt = call(
+            host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        receipt
+    };
+    for minute in 1..14 {
+        advance(&host, &run, minute).await;
+        advance(&host, &same_seed, minute).await;
+    }
+    let fault = advance(&host, &run, 14).await;
+    advance(&host, &same_seed, 14).await;
+    let (control, _control_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let inspect = async |id: &Value| {
+        let result = call(&control, "inspect_run", json!({"run_id":id})).await;
+        assert_eq!(result["replay_verified"], true, "{result}");
+        result
+    };
+    assert_eq!(
+        inspect(&run).await["replay"],
+        inspect(&same_seed).await["replay"]
+    );
+    let repair = json!({
+        "run_id":run,"name":"request_maintenance","authorization_ref":"approved-corrective-repair",
+        "arguments":{"asset":"VMC-01","expected_cursor":fault["business_cursor"],"idempotency_key":"spindle-repair"}
+    });
+    let approved = call(&host, "call_tool", repair.clone()).await;
+    assert_eq!(approved["status"], "maintenance_requested", "{approved}");
+    assert_eq!(call(&host, "call_tool", repair.clone()).await, approved);
+    let mut duplicate_approval = repair.clone();
+    duplicate_approval["arguments"]["idempotency_key"] = json!("another-approval");
+    duplicate_approval["arguments"]["expected_cursor"] = approved["cursor"].clone();
+    assert_eq!(
+        call(&host, "call_tool", duplicate_approval).await["code"],
+        "MAINTENANCE_PENDING"
+    );
+    let at_fifteen = advance(&host, &run, 15).await;
+    let snapshot = call(&host, "save_snapshot", json!({
+        "run_id":run,"expected_committed_minute":15,"expected_event_cursor":at_fifteen["event_cursor"],
+        "expected_business_cursor":at_fifteen["business_cursor"],"idempotency_key":"during-repair"
+    })).await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    host.cancel().await.unwrap();
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    assert_eq!(call(&host, "call_tool", repair).await, approved);
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":snapshot["snapshot_id"],"idempotency_key":"fork-during-repair"
+        }),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let fork = &fork["run_id"];
+
+    for minute in 16..=40 {
+        advance(&host, &run, minute).await;
+        advance(&host, fork, minute).await;
+    }
+    assert_eq!(inspect(&run).await["replay"], inspect(fork).await["replay"]);
+
+    let held = call(&host, "call_tool", json!({
+        "run_id":run,"name":"hold_material","authorization_ref":"approved-material-hold",
+        "arguments":{"batch":"LOT-1","reason":"quality review","idempotency_key":"hold-after-shortage"}
+    })).await;
+    assert_eq!(held["ok"], true, "{held}");
+    for minute in 41..=480 {
+        advance(&host, &run, minute).await;
+    }
+
+    let inspection = inspect(&run).await;
+    let events = inspection["replay"]["timeline"]["events"]
+        .as_array()
+        .unwrap();
+    let mut by_device = BTreeMap::<String, Vec<(u64, Value)>>::new();
+    let mut states = BTreeSet::new();
+    for event in events
+        .iter()
+        .filter(|event| event["kind"] == "equipment_state_changes")
+    {
+        let minute = event["minute"].as_u64().unwrap();
+        for change in event["payload"]["changes"].as_array().unwrap() {
+            let rows = by_device
+                .entry(change["asset"].as_str().unwrap().into())
+                .or_default();
+            assert!(
+                rows.last()
+                    .is_none_or(|(start, previous)| *start < minute && previous != change)
+            );
+            states.insert(change["state"].as_str().unwrap());
+            rows.push((minute, change.clone()));
+        }
+    }
+    assert_eq!(
+        states,
+        BTreeSet::from([
+            "running",
+            "idle",
+            "waiting_material",
+            "blocked",
+            "fault",
+            "repair",
+            "changeover",
+            "planned_stop",
+        ])
+    );
+    assert_eq!(by_device.len(), 3);
+    for rows in by_device.values() {
+        assert_eq!(rows[0].0, 0);
+        let intervals: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, (start, _))| {
+                let end = rows.get(index + 1).map(|(minute, _)| *minute);
+                (start, end, end.is_none())
+            })
+            .collect();
+        for pair in intervals.windows(2) {
+            assert_eq!(pair[0].1, Some(*pair[1].0));
+            assert!(!pair[0].2);
+        }
+        let (start, end, in_progress) = intervals.last().unwrap();
+        assert!(**start <= 480 && end.is_none() && *in_progress);
+    }
+    let vmc1 = &by_device["VMC-01"];
+    for (minute, state) in [
+        (14, "fault"),
+        (15, "repair"),
+        (17, "planned_stop"),
+        (19, "running"),
+    ] {
+        assert!(
+            vmc1.iter()
+                .any(|(at, change)| *at == minute && change["state"] == state),
+            "{vmc1:?}"
+        );
+    }
+    let vmc3 = &by_device["VMC-03"];
+    assert!(vmc3.iter().any(|(minute, change)| *minute == 4
+        && change["state"] == "changeover"
+        && change["from_part"] == "PART-A"
+        && change["to_part"] == "PART-B"));
+    assert!(vmc3.iter().any(|(_, change)| change["material"] == "LOT-1"));
+    let boundaries: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "equipment_planned_stop_boundaries")
+        .flat_map(|event| {
+            event["payload"]["boundaries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|boundary| boundary["asset"] == "VMC-01")
+                .map(move |boundary| {
+                    (
+                        event["minute"].as_u64().unwrap(),
+                        boundary["source"].as_str().unwrap(),
+                        boundary["entering"].as_bool().unwrap(),
+                    )
+                })
+        })
+        .collect();
+    assert_eq!(
+        boundaries,
+        vec![
+            (15, "planned_stop", true),
+            (19, "planned_stop", false),
+            (59, "off_shift", true),
+            (60, "off_shift", false)
+        ]
+    );
+
+    let (reader, _reader_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let (legacy, _legacy_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    for connection in [&reader, &legacy] {
+        let tools = connection.list_all_tools().await.unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "read_events"));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| matches!(tool.name.as_ref(), "inspect_run" | "intervene_run"))
+        );
+    }
+    let read = async |reader: &RunningService<RoleClient, ()>, id: &Value| {
+        call(reader, "read_events", json!({"run_id":id,"limit":100})).await
+    };
+    let page = read(&reader, &run).await;
+    let visible = page["events"].as_array().unwrap();
+    for (asset, fault_type) in [("VMC-01", "wear"), ("VMC-02", "random")] {
+        let stopped = visible
+            .iter()
+            .find(|event| {
+                event["kind"] == "cnc_equipment_stopped" && event["payload"]["asset"] == asset
+            })
+            .unwrap();
+        assert_eq!(stopped["payload"]["fault_type"], fault_type);
+        assert_eq!(stopped["payload"].as_object().unwrap().len(), 4);
+    }
+    let started = visible
+        .iter()
+        .find(|event| event["kind"] == "cnc_repair_started")
+        .unwrap();
+    let completed = visible
+        .iter()
+        .find(|event| event["kind"] == "cnc_repair_completed")
+        .unwrap();
+    assert_eq!(
+        started["payload"]["repair_id"],
+        completed["payload"]["repair_id"]
+    );
+    assert_eq!(started["payload"]["repair_type"], "corrective");
+    assert!(started["payload"].get("damage_reset").is_none());
+    assert_eq!(completed["payload"]["damage_reset"], true);
+    assert_eq!(completed["payload"]["damage_after_ratio"], 0);
+    assert!(
+        visible
+            .iter()
+            .all(|event| !event["kind"].as_str().unwrap().starts_with("equipment_"))
+    );
+    let old = read(&legacy, &run).await;
+    assert!(old["events"].as_array().unwrap().iter().all(|event| {
+        !event["kind"].as_str().unwrap().starts_with("equipment_")
+            && event["payload"].get("component_id").is_none()
+    }));
+    assert_eq!(read(&reader, fork).await["code"], "RUN_NOT_FOUND");
+    assert_eq!(
+        read(&reader, &json!("unknown")).await["code"],
+        "RUN_NOT_FOUND"
+    );
+    let (wrong_site, _wrong_site_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    assert_eq!(read(&wrong_site, &run).await["code"], "RUN_NOT_FOUND");
+}
