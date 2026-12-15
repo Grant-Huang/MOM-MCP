@@ -238,6 +238,12 @@ impl Timeline {
         Ok(())
     }
 
+    /// Sample a delay from the named model stream, preserving its draw count in snapshots.
+    pub fn sample_model_delay(&mut self, stream: &str, delay: &Delay) -> Result<u64, &'static str> {
+        let stream = format!("model:{stream}");
+        delay.sample(|| self.random(&stream))
+    }
+
     fn schedule_all(&mut self, candidates: Vec<Candidate>) -> Result<(), &'static str> {
         for item in candidates {
             match item {
@@ -248,8 +254,7 @@ impl Timeline {
                     delay,
                     payload,
                 } => {
-                    let stream = format!("model:{stream}");
-                    let minutes = delay.sample(|| self.random(&stream))?;
+                    let minutes = self.sample_model_delay(&stream, &delay)?;
                     self.push(minutes, kind, payload, None);
                 }
             }

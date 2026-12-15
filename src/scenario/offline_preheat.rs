@@ -109,6 +109,10 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         |row| row.get(0),
     )?;
     let mut definition: Definition = serde_json::from_str(&definition)?;
+    anyhow::ensure!(
+        definition.equipment_facts.is_none(),
+        "equipment facts require the committed minute workflow"
+    );
     let setup = definition
         .manufacturing
         .as_mut()
@@ -343,6 +347,7 @@ fn run_segment(
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    equipment: None,
                 },
                 &definition.event_rules,
                 model,
