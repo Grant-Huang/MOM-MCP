@@ -148,6 +148,8 @@ impl World {
         );
         query_access.shift_capacity =
             query_access.analysis && scenarios.has_shift_capacity(&run)?;
+        query_access.planning_events =
+            query_access.analysis && scenarios.has_planning_interventions(&run)?;
         let world = Self {
             scenarios,
             run,
@@ -304,7 +306,12 @@ impl World {
             return Ok(fail("CURSOR_EXPIRED", "cursor not recognised"));
         };
         // 经专用入口读取：不受公开网关 `after ≤ 10000` 的限制，长运行也能续读
-        let page = self.scenarios.world_read_events(&self.run, after, limit)?;
+        let page = self.scenarios.world_read_events(
+            &self.run,
+            after,
+            limit,
+            self.query_access.planning_events,
+        )?;
         if page["ok"] != true {
             return Ok(map_failure(&page));
         }

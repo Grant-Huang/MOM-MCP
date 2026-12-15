@@ -116,6 +116,14 @@
 4. 与既有 `work_order_arrival`、自动开工、仓库到货事件兼容。
 5. 不做排程求解；只产出事实与干预后重排的可重放结果。
 
+### 受信计划干预
+
+从 `fixtures/wa-cnc.json` 派生新场景版本，在顶层设置 `planning_interventions: true`，并用 `mom-mcp register-scenario --db <运行库> --file <定义>` 注册。该版本沿用原工单模板、自动开工和派工优先级。受信控制端在当前提交分钟调用 `apply_planning_intervention`，提交 `run_id`、当前业务 `expected_cursor`、`idempotency_key` 和 `intervention`。插入参数为 `{"action":"insert_urgent","priority":8,"due_minute":40}`，优先级支持 1 到 9。改期参数为 `{"action":"change_due","work_order":"ARRIVAL-7","due_minute":56}`。同运行内重试返回原回执，工单、排队证据和游标一起提交。
+
+影响集合只记录同工序和主工作中心内确实改变的 1 基顺位。首工序待自动开工的到达单按优先级和到达顺序排列。已就绪单按当前工序及工作中心分组，优先级相同时按到达顺序或工单号稳定排列。已开工、已派工或暂停的工单不计入等待集合。空集合表示没有已确认的变动。急单创建沿用原到达模板并参与下一次常规自动开工。调整优先级仍走 `set_dispatch_priority`，有实质修改才提交事件。
+
+冻结的 `analysis_plan.due` 与已提交的急单、改期事实按最近生效分钟读取。同分钟以最后一条已提交干预为准。关闭新场景版本的 `planning_interventions` 可停止产生新的计划事实。旧版本保持原契约，既有运行仍保留已提交的历史。 [P25-41](acceptance/P25.md#急单与交期变更)
+
 ### Mock MES 必达
 
 1. **到期集合与准交汇总**（可复用/衔接精益 #349，本桌面要计划视角列表与分桶）。

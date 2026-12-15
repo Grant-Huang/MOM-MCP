@@ -998,6 +998,71 @@ fn arrival_sequence(id: &str) -> Option<u64> {
         .ok()
 }
 
+fn planning_group<'a>(
+    state: &'a State,
+    id: &str,
+    order: &'a Order,
+) -> Option<(bool, usize, &'a str)> {
+    if order.hold_reason.is_some() {
+        return None;
+    }
+    match order.phase {
+        Phase::Planned if arrival_sequence(id).is_some() => {
+            Some((true, 0, state.work_centers.as_ref()?[0].as_str()))
+        }
+        Phase::Ready => Some((false, order.step, operation_center(order, order.step)?)),
+        _ => None,
+    }
+}
+
+fn planning_queue(state: &State, subject: &str, order: &Order) -> Vec<String> {
+    let Some(target) = planning_group(state, subject, order) else {
+        return Vec::new();
+    };
+    let mut queue: Vec<_> = state
+        .orders
+        .iter()
+        .filter(|(id, order)| planning_group(state, id, order) == Some(target))
+        .map(|(id, order)| (std::cmp::Reverse(order.priority), arrival_sequence(id), id))
+        .collect();
+    queue.sort_unstable();
+    queue.into_iter().map(|(_, _, id)| id.clone()).collect()
+}
+
+pub(crate) fn planning_position(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    id: &str,
+) -> anyhow::Result<Option<(u64, Vec<String>)>> {
+    let state = load(tx, run, setup, orders)?;
+    Ok(state
+        .orders
+        .get(id)
+        .map(|order| (order.priority, planning_queue(&state, id, order))))
+}
+
+pub(crate) fn insert_urgent_order(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+    id: &str,
+    priority: u64,
+) -> anyhow::Result<Vec<crate::planning_facts::RankChange>> {
+    let mut state = load(tx, run, setup, orders)?;
+    let urgent = Order {
+        priority,
+        ..Order::default()
+    };
+    let before = planning_queue(&state, id, &urgent);
+    state.orders.insert(id.to_owned(), urgent);
+    let after = planning_queue(&state, id, &state.orders[id]);
+    store(tx, run, &state)?;
+    Ok(crate::planning_facts::rank_changes(&before, &after))
+}
+
 fn available_dispatch(
     state: &State,
     setup: &Setup,

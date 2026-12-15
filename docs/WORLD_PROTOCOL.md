@@ -73,6 +73,18 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例：
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
+### 绑定运行的计划事件
+
+当绑定运行的 W-A 版本启用 `planning_interventions` 时，`--world-analysis-reads` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)
+
+| 事件 | `payload` |
+| --- | --- |
+| `urgent_work_order_inserted` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
+| `work_order_due_changed` | `work_order`、`priority`、`due_minute`、`previous_due_minute`、`effective_minute` |
+| `work_order_priority_changed` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
+
+受影响项含 `work_order`、`previous_rank`、`new_rank`，顺位从 1 起算。未知交期返回 `null`。历史 `mes.work_order.read_plan` 选择请求分钟之前或当分钟最新生效的交期，未到达的急单在更早时刻不可见。基础订阅和常规生产网关保持原来的事件范围。 [验收](acceptance/P25.md#急单与交期变更)
+
 ### 绑定运行的设备清单
 
 在当前有站点绑定的 `mom-mcp stdio --world-protocol --world-run <运行ID>` 启动命令中加 `--world-equipment-list`。AgentPod 通过 v1.2 卡片发现 `mes.equipment.list`，使用 `world.query` 传 `{"operation":"mes.equipment.list","arguments":{}}`。站点与运行由受信启动方确定。

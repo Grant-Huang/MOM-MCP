@@ -14,6 +14,7 @@ mod mes;
 mod odoo_world;
 mod operation_reversals;
 mod operations;
+mod planning_facts;
 mod probe;
 mod production_flow;
 mod production_settings;
@@ -218,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
                         analysis: world_analysis_reads,
                         equipment: world_equipment_list,
                         shift_capacity: false,
+                        planning_events: false,
                     },
                 )?
                 .serve(rmcp::transport::stdio())
