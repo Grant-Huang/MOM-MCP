@@ -397,7 +397,10 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
     let mut operations = vec![
         json!({"id":"mes.work_order.observe_get","label":"观察指定工单","kind":"observe","capability":"work_order","object_type":"work_order","mode":"get","status":"enabled"}),
         json!({"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"}),
-        json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":["work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed"],"status":"enabled"}),
+        json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":[
+            "work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed",
+            "cnc_changeover_started","cnc_changeover_completed"
+        ],"status":"enabled"}),
     ];
     if access.planning_events {
         let event_kinds = operations[2]["event_kinds"].as_array_mut().unwrap();

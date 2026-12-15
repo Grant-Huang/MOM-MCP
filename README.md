@@ -45,6 +45,8 @@ python3 scripts/start_mom_mcp.py \
 
 离线生产归档可按获准的站点和运行绑定读取累计合格产出。跨小时档与分钟档的窗口保留各段采样颗粒度。 [归档读取](docs/WORLD_PROTOCOL.md#离线生产归档读取)
 
+绑定运行的生产趋势在累计合格产出之外，可在冻结分析计划后同窗读取在制工单数与超期未完工数，缺交期在制以独立序列标缺口。 [趋势验收 P25-46](docs/acceptance/P25.md#有运行绑定的只读生产趋势)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。
@@ -264,6 +266,6 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 下一轮见 [五行业 MES 工具链扩展计划](docs/MES_EXPANSION_PLAN.md) 和 [P8 验收](docs/acceptance/P8.md)。
 
-质量桌面的 CNC 场景可启用首件失败和自动检验返工证据。P25-32 与 P25-33 验证首次检验、设备占用、复检入库或报废，以及快照重放。 [质量桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md)
+质量桌面的 CNC 场景可启用首件失败和自动检验返工证据。P25-32 与 P25-33 验证首次检验、设备占用、复检入库或报废，以及快照重放；配置型首件门禁与绑定失败字段由 P10-02/03、P25-33、P25-35 覆盖。 [质量桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md)
 
 质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-42 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)

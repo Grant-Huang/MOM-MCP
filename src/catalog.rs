@@ -1107,7 +1107,14 @@ impl Action {
 
 pub const PRODUCTION_TREND: &str = "read_production_trend";
 const PRODUCTION_TREND_DESCRIPTION: &str = "Read committed manufacturing trend points by minute";
-const PRODUCTION_TREND_KEYWORDS: &[&str] = &["趋势", "产出", "累计合格产出", "production trend"];
+const PRODUCTION_TREND_KEYWORDS: &[&str] = &[
+    "趋势",
+    "产出",
+    "累计合格产出",
+    "在制",
+    "超期",
+    "production trend",
+];
 
 fn production_trend_input() -> Value {
     object(
@@ -1121,14 +1128,19 @@ fn production_trend_input() -> Value {
 
 /// The business form uses the enclosing run; the direct gateway adds it to the same inputs.
 pub fn production_trend_spec() -> Spec {
+    let point = json!({"type":"array","minItems":2,"maxItems":2,"items":[
+        {"type":"integer","minimum":0},
+        {"type":["integer","null"],"minimum":0}
+    ]});
     let series = object(
         &["key", "label", "unit", "points"],
         json!({
-            "key":{"const":"good_output_cum"},
-            "label":{"const":"累计合格产出"},
-            "unit":{"const":"件"},
-            "points":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,
-                "items":{"type":"integer","minimum":0}}}
+            "key":{"enum":[
+                "good_output_cum","wip_order_count","overdue_open_order_count","missing_due_order_count"
+            ]},
+            "label":text(),
+            "unit":{"enum":["件","单"]},
+            "points":{"type":"array","items":point}
         }),
     );
     Spec {
@@ -1151,7 +1163,7 @@ pub fn production_trend_spec() -> Spec {
                 "committed_minute":{"type":"integer","minimum":0},
                 "next_after_minute":{"type":"integer","minimum":0},
                 "has_more":{"type":"boolean"},
-                "trend":object(&["series"],json!({"series":{"type":"array","minItems":1,"maxItems":1,"items":series}}))
+                "trend":object(&["series"],json!({"series":{"type":"array","minItems":1,"maxItems":4,"items":series}}))
             }),
         ), object(&["ok","code","field"],json!({"ok":{"const":false},"code":text(),"field":text()}))]}),
         preconditions: &["connection_bound_to_run"],
