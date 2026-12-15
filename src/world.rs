@@ -88,7 +88,10 @@ fn read_tool(name: &'static str, description: &'static str, schema: Value) -> To
     tool
 }
 
-pub(crate) fn observe_selection(args: &Map<String, Value>) -> Result<(Option<&str>, usize), Value> {
+pub(crate) fn observe_selection<'a>(
+    args: &'a Map<String, Value>,
+    object_type: &str,
+) -> Result<(Option<&'a str>, usize), Value> {
     if args.keys().any(|k| k != "selection" && k != "limit") {
         return Err(fail("INVALID_ARGUMENT", "unknown field"));
     }
@@ -124,7 +127,7 @@ pub(crate) fn observe_selection(args: &Map<String, Value>) -> Result<(Option<&st
             None => return Err(fail("INVALID_ARGUMENT", "limit out of range")),
         },
     };
-    if kind != OBJECT_WORK_ORDER {
+    if kind != object_type {
         return Err(fail("UNSUPPORTED_CAPABILITY", "object type is not offered"));
     }
 
@@ -225,7 +228,7 @@ impl World {
     }
 
     fn observe(&self, args: &Map<String, Value>) -> anyhow::Result<Value> {
-        let (id, limit) = match observe_selection(args) {
+        let (id, limit) = match observe_selection(args, OBJECT_WORK_ORDER) {
             Ok(selection) => selection,
             Err(error) => return Ok(error),
         };
