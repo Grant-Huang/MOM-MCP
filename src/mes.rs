@@ -3707,6 +3707,17 @@ fn shortage_for(required: usize, on_hand: usize) -> Value {
     json!({"ok":false,"code":"MATERIAL_SHORTAGE","batch":LOT,"missing":required-on_hand,"location":"RAW-01"})
 }
 
+pub(crate) struct PlanningOrder {
+    pub id: String,
+    pub priority: u64,
+    pub quantity: usize,
+    pub phase: &'static str,
+    pub inspection: Option<String>,
+    pub released_at: Option<u64>,
+    pub qualified_at: Option<u64>,
+    pub unqualified_at: Option<u64>,
+}
+
 pub(crate) struct WarehouseRaw {
     pub on_hand: i64,
     pub reserved: i64,
@@ -3806,4 +3817,60 @@ pub(crate) fn warehouse_orders(
         });
     }
     Ok(candidates)
+}
+
+pub(crate) fn planning_orders(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<Vec<PlanningOrder>> {
+    let state = load(tx, run, setup, orders)?;
+    let mut released = BTreeMap::new();
+    let mut qualified = BTreeMap::new();
+    let mut unqualified = BTreeMap::new();
+    for entry in &state.ledger {
+        let (Some(id), Some(minute)) = (entry["work_order"].as_str(), entry["minute"].as_u64())
+        else {
+            continue;
+        };
+        match entry["kind"].as_str() {
+            Some("work_order_release") => {
+                released.entry(id).or_insert(minute);
+            }
+            Some("finished_output_receipt") => {
+                qualified.entry(id).or_insert(minute);
+            }
+            Some("disposition") if entry["result"] == "scrap" => {
+                unqualified.entry(id).or_insert(minute);
+            }
+            _ => {}
+        }
+    }
+    Ok(state
+        .orders
+        .into_iter()
+        .map(|(id, order)| {
+            let phase = match order.phase {
+                Phase::Planned => "planned",
+                Phase::Ready => "ready",
+                Phase::Dispatched => "dispatched",
+                Phase::Running => "running",
+                Phase::Paused => "paused",
+                Phase::Complete => "complete",
+                Phase::Closed => "closed",
+                Phase::Cancelled => "cancelled",
+            };
+            PlanningOrder {
+                priority: order.priority,
+                quantity: setup.order_quantity(&id),
+                phase,
+                released_at: released.get(id.as_str()).copied(),
+                qualified_at: qualified.get(id.as_str()).copied(),
+                unqualified_at: unqualified.get(id.as_str()).copied(),
+                inspection: order.inspection,
+                id,
+            }
+        })
+        .collect())
 }

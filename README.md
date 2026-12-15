@@ -39,6 +39,7 @@ python3 scripts/start_mom_mcp.py \
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
 本地受信执行连接可读取设备总览和状态区间。启用设备事实的机床可按已提交的八态切换对账。 [设备管理者看板](docs/acceptance/P25.md#设备管理者看板)
+- 配置分析计划的受信运行可查看到期和准交、超期归因、急单影响、齐套缺口及进单与积压。 [计划管理者看板验收](docs/acceptance/P25.md#计划管理者看板)
 
 绑定分析连接可读取按产线、班次和日期登记的产能事实快照，供 AgentPod 试算。 [登记与读取](docs/WORLD_PROTOCOL.md#班次产能快照)
 
@@ -265,4 +266,4 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 质量桌面的 CNC 场景可启用首件失败和自动检验返工证据。P25-32 与 P25-33 验证首次检验、设备占用、复检入库或报废，以及快照重放。 [质量桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md)
 
-质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-41 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
+质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-42 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)

@@ -14,6 +14,7 @@ mod mes;
 mod odoo_world;
 mod operation_reversals;
 mod operations;
+mod planning;
 mod planning_facts;
 mod probe;
 mod production_flow;

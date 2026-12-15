@@ -36,6 +36,8 @@ impl Access {
 pub(crate) struct Plan {
     #[serde(default)]
     due: BTreeMap<String, Vec<Due>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) urgent_orders: BTreeSet<String>,
     #[serde(default)]
     standards: Vec<Standard>,
     #[serde(default)]
@@ -48,9 +50,9 @@ pub(crate) struct Plan {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Due {
-    effective_minute: u64,
-    due_minute: Option<u64>,
+pub(crate) struct Due {
+    pub(crate) effective_minute: u64,
+    pub(crate) due_minute: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -93,6 +95,10 @@ impl Plan {
                 "invalid work-order due revisions"
             );
         }
+        anyhow::ensure!(
+            self.urgent_orders.iter().all(|id| identifier(id)),
+            "invalid urgent work-order reference"
+        );
         let mut keys = BTreeSet::new();
         for row in &self.standards {
             anyhow::ensure!(
@@ -156,6 +162,10 @@ impl Plan {
             row.standard_cycle_seconds as f64 / row.cycle_quantity as f64,
             &row.standard_source_ref,
         ))
+    }
+
+    pub(crate) fn due_history(&self, id: &str) -> &[Due] {
+        self.due.get(id).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn due_at(&self, id: &str, minute: u64) -> Option<u64> {

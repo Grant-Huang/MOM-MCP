@@ -791,6 +791,18 @@ pub(crate) fn balance(
     location: Option<&str>,
     lot: Option<&str>,
 ) -> rusqlite::Result<(i64, i64, i64, i64)> {
+    stock_totals(tx, run, item, revision, location, lot, false)
+}
+
+fn stock_totals(
+    tx: &Transaction<'_>,
+    run: &str,
+    item: &str,
+    revision: Option<i64>,
+    location: Option<&str>,
+    lot: Option<&str>,
+    effective_holds: bool,
+) -> rusqlite::Result<(i64, i64, i64, i64)> {
     tx.query_row(
         "WITH positions AS (
             SELECT s.quantity-s.rejected-COALESCE((SELECT SUM(x.quantity-COALESCE(t.quantity,0)) FROM stock_reservations x
@@ -799,7 +811,8 @@ pub(crate) fn balance(
             s.pending,
             COALESCE((SELECT SUM(x.quantity) FROM stock_reservations x
              WHERE x.run=s.run AND x.lot=s.lot AND x.status IN ('reserved','picked')),0) AS reserved,
-            EXISTS(SELECT 1 FROM stock_scoped_lot_holds h WHERE h.run=s.run AND h.batch=s.lot) AS held
+            (EXISTS(SELECT 1 FROM stock_scoped_lot_holds h WHERE h.run=s.run AND h.batch=s.lot)
+             OR (?6 AND EXISTS(SELECT 1 FROM stock_lot_holds h WHERE h.run=s.run AND h.batch=s.lot))) AS held
             FROM stock_inspected_lots s
             WHERE s.run=?1 AND s.item=?2 AND s.posted_cursor IS NOT NULL
             AND (?3 IS NULL OR s.revision=?3) AND (?4 IS NULL OR s.location=?4)
@@ -807,7 +820,7 @@ pub(crate) fn balance(
          SELECT COALESCE(SUM(on_hand),0),COALESCE(SUM(pending),0),COALESCE(SUM(reserved),0),
             COALESCE(SUM(CASE WHEN held THEN MAX(0,on_hand-pending-reserved) ELSE 0 END),0)
          FROM positions",
-        params![run,item,revision,location,lot],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        params![run,item,revision,location,lot,effective_holds],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     )
 }
 
@@ -1071,6 +1084,27 @@ pub(crate) fn requirements(
     order: &str,
     order_quantity: i64,
 ) -> anyhow::Result<Result<Value, Rejection>> {
+    requirement_rows(tx, run, order, order_quantity, false)
+}
+
+pub(crate) fn planning_requirements(
+    tx: &Transaction<'_>,
+    run: &str,
+    order: &str,
+    order_quantity: i64,
+) -> anyhow::Result<Option<Value>> {
+    Ok(requirement_rows(tx, run, order, order_quantity, true)?
+        .ok()
+        .and_then(|mut value| value.as_object_mut()?.remove("requirements")))
+}
+
+fn requirement_rows(
+    tx: &Transaction<'_>,
+    run: &str,
+    order: &str,
+    order_quantity: i64,
+    require_evidence: bool,
+) -> anyhow::Result<Result<Value, Rejection>> {
     let (snapshot, expansion) = match expanded_order(tx, run, order, order_quantity)? {
         Ok(data) => data,
         Err(error) => return Ok(Err(error)),
@@ -1078,16 +1112,51 @@ pub(crate) fn requirements(
     let mut requirements = Vec::with_capacity(expansion.quantities.len());
     for ((item, revision, unit), required) in expansion.quantities {
         let group = demand(&snapshot, &item, revision, required);
-        let mut available = 0;
+        let mut available = Some(0);
+        let mut usable_reservations = 0;
         for (member, version) in &group.members {
-            let (on_hand, pending, reserved, held) =
-                balance(tx, run, member, Some(*version), None, None)?;
-            available += on_hand - pending - reserved - held;
+            let (on_hand, pending, reserved, held) = stock_totals(
+                tx,
+                run,
+                member,
+                Some(*version),
+                None,
+                None,
+                require_evidence,
+            )?;
+            let (known, own_reserved) = if require_evidence {
+                let known = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM stock_receipts
+                     WHERE run=?1 AND item=?2 AND revision=?3 AND unit=?4 AND posted_cursor IS NOT NULL)",
+                    params![run, member, version, unit], |row| row.get(0),
+                )?;
+                let own_reserved: i64 = tx.query_row(
+                    "SELECT COALESCE(SUM(r.quantity),0)
+                     FROM stock_reservations r JOIN stock_inspected_lots s ON r.run=s.run AND r.lot=s.lot
+                     WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4 AND r.work_order=?5
+                     AND r.status IN ('reserved','picked') AND NOT EXISTS(
+                        SELECT 1 FROM stock_effective_lot_holds h WHERE h.run=s.run AND h.batch=s.lot)",
+                    params![run, member, version, unit, order], |row| row.get(0),
+                )?;
+                (known, own_reserved)
+            } else {
+                (true, 0)
+            };
+            usable_reservations += own_reserved;
+            available = available
+                .filter(|_| known)
+                .map(|available| available + on_hand - pending - reserved - held);
         }
-        let assigned = group.committed(tx, run, order, false)?;
+        let assigned = if require_evidence {
+            usable_reservations
+        } else {
+            group.committed(tx, run, order, false)?
+        };
         let issued = group.committed(tx, run, order, true)?;
         let mut line = json!({"item_id":item,"revision":revision,"unit":unit,"required":quantity(required),
-            "available":quantity(available),"shortage":quantity((required-assigned-issued-available).max(0))});
+            "available":available.map(quantity),
+            "shortage":available.map(|available| quantity((required-assigned-issued-
+                if require_evidence { available.max(0) } else { available }).max(0)))});
         if group.members.len() > 1 {
             line["alternate"] = snapshot["bom"]["components"][&item]["alternate"].clone();
         }

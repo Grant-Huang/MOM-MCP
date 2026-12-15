@@ -12,3 +12,20 @@ pub struct Operation {
     #[serde(skip)]
     pub due: u64,
 }
+
+pub(crate) fn dispatch_order(a: &Operation, b: &Operation) -> std::cmp::Ordering {
+    (
+        a.status == "ready",
+        std::cmp::Reverse(a.priority),
+        a.due,
+        &a.work_order,
+        a.sequence,
+    )
+        .cmp(&(
+            b.status == "ready",
+            std::cmp::Reverse(b.priority),
+            b.due,
+            &b.work_order,
+            b.sequence,
+        ))
+}

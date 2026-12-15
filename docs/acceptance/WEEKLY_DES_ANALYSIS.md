@@ -127,3 +127,12 @@ python -B scripts/check_weekly_equipment_dashboard.py target/weekly-des/equipmen
 cargo build --locked --release --bin mom-mcp
 python3 -B scripts/check_weekly_warehouse.py target/weekly-des/warehouse --binary target/release/mom-mcp
 ```
+
+## 计划管理者七天对账
+
+固定种子 W-A 分别运行 480 分钟和 10,080 分钟。使用预先登记的承诺交期、实际订单和合格入库台账独立计算到期分母与准交分子。两窗包含仍未完工的到期订单。比较原运行和快照恢复后的到期列表、超期队列、分桶与积压，并核对合格入库数量。
+
+```bash
+cargo build --locked --release --bin mom-mcp
+python3 -B scripts/check_weekly_planning.py target/weekly-des/planning --binary target/release/mom-mcp
+```

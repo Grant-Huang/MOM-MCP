@@ -83,6 +83,7 @@ pub(crate) struct SavedState {
 // Older version-one snapshots may predate analysis tables.
 const OPTIONAL_TABLES: &[&str] = &[
     "quality_analysis_facts",
+    "planning_facts",
     "warehouse_commit_minutes",
     "warehouse_event_postings",
 ];

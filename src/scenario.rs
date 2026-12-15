@@ -1360,6 +1360,7 @@ impl Scenarios {
         )?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
+        tx.execute_batch(crate::planning::SCHEMA)?;
         tx.execute_batch(crate::warehouse::SCHEMA)?;
         for source in [
             include_str!("../fixtures/cnc.json"),
@@ -1811,6 +1812,7 @@ impl Scenarios {
             && let Some(action) = args["name"].as_str().filter(|name| {
                 crate::equipment_analysis::is_read(name)
                     || crate::quality_analysis::is_read(name)
+                    || crate::planning::is_read(name)
                     || crate::warehouse::is_read(name)
             })
         {
@@ -2054,6 +2056,7 @@ impl Scenarios {
                 || name == PRODUCTION_TREND
                 || crate::equipment_analysis::is_read(name)
                 || crate::quality_analysis::is_read(name)
+                || crate::planning::is_read(name)
                 || crate::warehouse::is_read(name)
             {
                 TransactionBehavior::Deferred
@@ -2290,7 +2293,7 @@ impl Scenarios {
         if include_trend && closed && name == "search_tools" {
             // Closed runs have no callable business actions apart from the retained trend.
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false)}),
+                json!({"ok":true,"tools":catalog::search(std::iter::empty(), args, true, false, false, false, false)}),
             ));
         }
         if closed && name != PRODUCTION_TREND {
@@ -2385,6 +2388,45 @@ impl Scenarios {
                     .map_or(&[], |s| s.timeline.events.as_slice()),
             };
             return warehouse.read(&tx, name, args);
+        }
+        let planning_reads = access == ScenarioAccess::Execute
+            && snapshot.is_some()
+            && definition.manufacturing.is_some()
+            && definition.analysis_plan.is_some();
+        if name == "describe_tool"
+            && let Some(action) = args["name"]
+                .as_str()
+                .filter(|action| crate::planning::is_read(action))
+        {
+            return Ok(if access != ScenarioAccess::Execute {
+                Err(reject("UNKNOWN_TOOL", "name"))
+            } else if !planning_reads {
+                Err(reject("PLANNING_UNAVAILABLE", "run_id"))
+            } else {
+                Ok(json!({"ok":true,"tool":crate::planning::spec(action)}))
+            });
+        }
+        if crate::planning::is_read(name) {
+            let (Some(settings), Some(setup), Some(plan)) = (
+                &snapshot,
+                &definition.manufacturing,
+                &definition.analysis_plan,
+            ) else {
+                return Ok(Err(reject("PLANNING_UNAVAILABLE", "run_id")));
+            };
+            return crate::planning::Run {
+                id: run,
+                site: settings.site(),
+                cursor,
+                clock,
+                plan,
+                setup,
+                initial_orders: &definition.work_orders,
+                events: stored
+                    .as_ref()
+                    .map_or(&[], |state| state.timeline.events.as_slice()),
+            }
+            .read(&tx, name, args);
         }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2722,7 +2764,7 @@ impl Scenarios {
             .filter(|action| access != ScenarioAccess::ReadOnly || action.spec().effect == "read");
         if name == "search_tools" {
             return Ok(Ok(
-                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, warehouse_reads)}),
+                json!({"ok":true,"tools":catalog::search(capabilities, args, include_trend, equipment_reads, quality_reads, planning_reads, warehouse_reads)}),
             ));
         }
         let action = args["name"].as_str().unwrap();
@@ -3434,6 +3476,9 @@ impl Scenarios {
                     INSERT_CREATED_ORDER,
                     params![run, id, template, demand, serial],
                 )?;
+                if definition.analysis_plan.is_some() && definition.manufacturing.is_some() {
+                    crate::planning::record(&tx, run, "created", id, cursor + 1, clock, None)?;
+                }
                 template
             } else {
                 let Some((template, _)) = created.get(id) else {
@@ -3537,6 +3582,18 @@ impl Scenarios {
                     let (response, changed) = apply_item(args.as_object().unwrap(), current)?;
                     if changed {
                         current += 1;
+                        if definition.analysis_plan.is_some() && definition.manufacturing.is_some()
+                        {
+                            crate::planning::record(
+                                &tx,
+                                run,
+                                "released",
+                                id.as_str().unwrap(),
+                                current,
+                                clock,
+                                None,
+                            )?;
+                        }
                     }
                     response
                 } else {
@@ -3744,6 +3801,21 @@ impl Scenarios {
             let Some(setup) = &definition.manufacturing else {
                 return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
             };
+            let priority_id = (action == Action::SetDispatchPriority
+                && definition.analysis_plan.is_some())
+            .then(|| parameters["work_order"].as_str().unwrap());
+            let prior_queue = if let Some(id) = priority_id
+                && let Some(priority) =
+                    crate::mes::order_priority(&tx, run, setup, &definition.work_orders, id)?
+            {
+                Some(crate::planning::Queue::for_order(
+                    crate::mes::operations(&tx, run, setup, &definition.work_orders, None)?,
+                    id,
+                    priority,
+                ))
+            } else {
+                None
+            };
             let priority_order = (definition.planning_interventions
                 && snapshot.is_some()
                 && action == Action::SetDispatchPriority)
@@ -3768,6 +3840,43 @@ impl Scenarios {
                     definition.dispatch_rejection(snapshot.as_ref(), action, parameters, clock)?
             {
                 return Ok(Ok(rejection));
+            }
+            if changed && definition.analysis_plan.is_some() {
+                let kind = match action {
+                    Action::ReleaseWorkOrder => Some("released"),
+                    Action::CancelWorkOrder => Some("cancelled"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    crate::planning::record(
+                        &tx,
+                        run,
+                        kind,
+                        parameters["work_order"].as_str().unwrap(),
+                        cursor + 1,
+                        clock,
+                        None,
+                    )?;
+                }
+                if let (Some(id), Some(prior)) = (priority_id, prior_queue)
+                    && let Some(priority) = response["priority"].as_u64()
+                    && priority != prior.priority
+                {
+                    let after = crate::planning::Queue::for_order(
+                        crate::mes::operations(&tx, run, setup, &definition.work_orders, None)?,
+                        id,
+                        priority,
+                    );
+                    crate::planning::record(
+                        &tx,
+                        run,
+                        "priority",
+                        id,
+                        cursor + 1,
+                        clock,
+                        Some(&prior.change(&after, id)),
+                    )?;
+                }
             }
             if changed
                 && let Some(id) = priority_order
@@ -3937,22 +4046,7 @@ impl Scenarios {
                 });
             }
             if matches!(action, Action::ListDispatchQueue | Action::ListShiftHandoff) {
-                rows.sort_by(|a, b| {
-                    (
-                        a.status == "ready",
-                        std::cmp::Reverse(a.priority),
-                        a.due,
-                        &a.work_order,
-                        a.sequence,
-                    )
-                        .cmp(&(
-                            b.status == "ready",
-                            std::cmp::Reverse(b.priority),
-                            b.due,
-                            &b.work_order,
-                            b.sequence,
-                        ))
-                });
+                rows.sort_by(crate::operations::dispatch_order);
             }
             let mut response = json!({"ok":true,"run_id":run,"operations":rows});
             if let Some((shift, version)) = handoff {

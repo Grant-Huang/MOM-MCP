@@ -176,4 +176,4 @@ W-A 场景可在 `manufacturing.automatic_inspection.quality_facts` 中配置返
 - `attempts` 按窗口内开始的返工计算。相同首检引用只计一次。`quantity` 按窗口内开始返工的工单全批件数去重。分组分别去重。
 - `outcomes.passed`、`failed` 和 `scrapped` 计入复检完成的期间。报废是复检失败的子集。`pending` 是窗口内开始而截至窗口末尚未结案的返工次数。
 - `coverage` 为 `AUTOMATIC_FINAL_INSPECTION` 时，上述数值来自启用返工证据的自动终检，配置存在且没有匹配记录时返回零。其他工序或未配置证据的运行用 `REWORK_FACTS_UNAVAILABLE` 和空值标出缺口。
-- 工单观察保留首检结果，并列出最终处置及复检证据。进行中显示待复检，结案后退出积压队列。读端沿用受信执行连接的权限，聚合及工单观察复用已提交事实。 [阶段验收 P25-41](acceptance/P25.md#质量返工汇总)
+- 工单观察保留首检结果，并列出最终处置及复检证据。进行中显示待复检，结案后退出积压队列。读端沿用受信执行连接的权限，聚合及工单观察复用已提交事实。 [阶段验收 P25-42](acceptance/P25.md#质量返工汇总)

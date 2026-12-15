@@ -221,3 +221,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 ## 质量返工汇总
 
 站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
+
+## 受信计划运行查询
+
+对具有冻结站点设置和 `analysis_plan` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询已生效的版本。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)

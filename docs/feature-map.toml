@@ -2106,12 +2106,12 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_35_quality_dashboard_tracks_first_article_gate_and_batch_scope" }
 
 [[case]]
-id = "P25-41"
+id = "P25-42"
 phase = "P25"
 spec = "acceptance/P25.md"
 features = ["F02", "F05", "F06", "F08", "F09", "F11", "F12"]
 layers = ["rust-integration"]
-tests = { rust-integration = "p25_41_quality_dashboard_reconciles_automatic_rework" }
+tests = { rust-integration = "p25_42_quality_dashboard_reconciles_automatic_rework" }
 
 [[case]]
 id = "P25-36"
@@ -2160,3 +2160,19 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F06", "F08", "F09", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_41_planning_interventions_preserve_history_and_queue_ranks" }
+
+[[case]]
+id = "P25-44"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_44_planning_reconciles_due_orders_and_confirmed_queue_impact" }
+
+[[case]]
+id = "P25-45"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_45_planning_distinguishes_missing_evidence_from_material_shortage" }
