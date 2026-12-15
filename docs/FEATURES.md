@@ -36,6 +36,7 @@ MOM-MCP 是供 AgentDeck 的 Agent 调用的离散制造 mock MCP 服务。项�
 | F05、F06、F09、F11、F12 | 检验区分首次与复检。质量事件提供返工设备占用和报废去向，受信端可重放，已会签的首件失败字段可经运行绑定读取 | P25-32、P25-33，见 [质量事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#检验与返工来源) |
 | F02、F05、F08、F09、F11、F12 | 按已提交的检验、处置和材料证据读双轨良率、处置队列及批次隔离影响。缺数量、时间或返工证据时显示缺口 | [P25-34/35](acceptance/P25.md#质量管理者汇总与处置) |
 | F05、F08、F10、F12 | 多物料到货按日历产生实际到货、取消与延迟证据，并提供定时补货到期事实。按实际到货分钟支持批次库龄与缺料对照 | [P25-38](acceptance/P25.md#到货日历与定时补货) |
+| F02、F05、F08、F09、F10、F12 | 受信仓库查询按物料和库位提供可发与收发存对账，下钻批号、隔离和齐套缺口。到货与定时补货和业务游标同事务提交，支持快照恢复 | P25-39、P25-40，见 [仓库管理者看板](acceptance/P25.md#仓库管理者看板) |
 
 MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次的配置读取、变更预览、版本启用及恢复。 [设置设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SETTINGS_DESIGN.md)
 

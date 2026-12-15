@@ -508,3 +508,65 @@ fn transferable_quantity(
     }
     Ok(Ok(amount))
 }
+
+pub(crate) fn post_scheduled(
+    tx: &Transaction<'_>,
+    run: &str,
+    reference: &str,
+    transfer: &crate::warehouse_calendar::Transfer,
+    posted_cursor: i64,
+) -> rusqlite::Result<bool> {
+    let source = transfer.from_location.as_str();
+    let destination = transfer.to_location.as_str();
+    let lot = transfer.lot_id.as_str();
+    if source == destination || !LOCATIONS.contains(&source) || !LOCATIONS.contains(&destination) {
+        return Ok(false);
+    }
+    let Some(requested) = parse_quantity(&transfer.quantity) else {
+        return Ok(false);
+    };
+    let evidence = tx
+        .query_row(
+            "SELECT s.quantity, s.parent_lot IS NOT NULL OR EXISTS(
+             SELECT 1 FROM stock_work_order_output o WHERE o.run=s.run AND o.receipt=s.receipt)
+         FROM stock_inspected_lots s WHERE s.run=?1 AND s.lot=?2 AND s.item=?3 AND s.unit=?4",
+            params![run, lot, transfer.item_id, transfer.unit],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    let Some((book, split_blocked)) = evidence else {
+        return Ok(false);
+    };
+    let partial = requested < book;
+    if requested > book || (partial && split_blocked) {
+        return Ok(false);
+    }
+    let Ok(amount) = transferable_quantity(tx, run, lot, source, partial.then_some(requested))?
+    else {
+        return Ok(false);
+    };
+    let child = format!("{reference}-LOT");
+    if partial
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM stock_receipts WHERE run=?1 AND lot=?2)
+         OR EXISTS(SELECT 1 FROM stock_lot_splits WHERE run=?1 AND child=?2)",
+            params![run, child],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(false);
+    }
+    let posted = tx.execute(
+        "INSERT INTO stock_transfers (run,transfer,lot,source,destination,reason,posted_cursor,quantity)
+         VALUES (?1,?2,?3,?4,?5,'Scheduled replenishment',?6,?7)
+         ON CONFLICT(run,transfer) DO NOTHING",
+        params![run,reference,lot,source,destination,posted_cursor,amount],
+    )? == 1;
+    if posted && partial {
+        tx.execute(
+            "INSERT INTO stock_lot_splits (run,transfer,child,amount) VALUES (?1,?2,?3,?4)",
+            params![run, reference, child, amount],
+        )?;
+    }
+    Ok(posted)
+}
