@@ -18,6 +18,7 @@ mod production_flow;
 mod production_settings;
 mod quality;
 mod quality_analysis;
+mod quality_facts;
 mod receipt_reversals;
 mod reconciliation;
 mod reservations;

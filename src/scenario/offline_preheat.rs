@@ -1,5 +1,5 @@
 use super::*;
-use crate::{mes, simulation::INSPECTION_COMPLETED_EVENT};
+use crate::{mes, simulation::committed_good_quantity};
 
 const HOUR: u64 = 60;
 const DAY: u64 = 24 * HOUR;
@@ -347,6 +347,7 @@ fn run_segment(
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    quality_facts: Vec::new(),
                     equipment: None,
                 },
                 &definition.event_rules,
@@ -386,19 +387,8 @@ fn run_segment(
                 .project_timed_operations(tx, run, Some(settings), minute as i64, state)?
                 .map_err(anyhow::Error::msg)?;
         }
-        for event in state.timeline.events[after..]
-            .iter()
-            .filter(|event| event.kind == INSPECTION_COMPLETED_EVENT)
-        {
-            *good_parts += event.payload["completions"]
-                .as_array()
-                .expect("inspection completions")
-                .iter()
-                .filter(|completion| {
-                    completion["result"] == "pass" && !completion["lot_id"].is_null()
-                })
-                .map(|completion| completion["quantity"].as_u64().expect("produced quantity"))
-                .sum::<u64>();
+        for event in state.timeline.events[after..].iter() {
+            *good_parts += committed_good_quantity(event)?;
         }
         state.compact_host_minute();
         if repair && minute < profile.end {

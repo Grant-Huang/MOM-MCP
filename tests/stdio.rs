@@ -4517,13 +4517,24 @@ fn run_assembly_material_scenario(version: u64) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn p9c_18_partial_lot_transfers() {
-    operation_issue_scenarios(&[
-        ("cnc", 34, "WO-1", "machining", "MACH-01"),
-        ("assembly", 28, "WO-E", "build", "CELL-A"),
-    ])
-    .await;
+#[test]
+fn p9c_18_partial_lot_transfers() {
+    // The shared inventory and quality flow composes large futures in debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(operation_issue_scenarios(&[
+                    ("cnc", 34, "WO-1", "machining", "MACH-01"),
+                    ("assembly", 28, "WO-E", "build", "CELL-A"),
+                ]));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 async fn partial_lot_transfer(
@@ -6512,6 +6523,7 @@ async fn cnc_machining_inspections(
     run: &Value,
     order: &str,
     recovery: bool,
+    quality_facts: bool,
     dashboard: Option<(
         &RunningService<RoleClient, ()>,
         &RunningService<RoleClient, ()>,
@@ -6564,15 +6576,28 @@ async fn cnc_machining_inspections(
             "value":value,"unit":"mm","lower_limit":1,"upper_limit":2}),
         )
         .await;
-        let result = apply(
-            "complete_inspection",
-            &format!("complete-{id}"),
-            json!({"inspection_id":id}),
-        )
-        .await;
+        let result = if quality_facts {
+            let request = json!({"inspection_id":id,"expected_cursor":cursor().await,
+                "idempotency_key":format!("complete-{id}")});
+            let receipt = invoke("complete_inspection", request.clone()).await;
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(invoke("complete_inspection", request).await, receipt);
+            receipt
+        } else {
+            apply(
+                "complete_inspection",
+                &format!("complete-{id}"),
+                json!({"inspection_id":id}),
+            )
+            .await
+        };
         (created, result)
     };
-    let initial = if dashboard.is_some() { 3.0 } else { 1.5 };
+    let initial = if dashboard.is_some() || quality_facts {
+        3.0
+    } else {
+        1.5
+    };
     let (created, result) = inspect("FIRST", first_id, initial, None).await;
     assert_eq!(created["machining_inspection"]["kind"], "first_article");
     if let Some((host, reader)) = dashboard {
@@ -6656,6 +6681,49 @@ async fn cnc_machining_inspections(
         assert_eq!(
             detail["items"][0]["reinspections"][0]["status"], "passed",
             "{detail}"
+        );
+    } else if quality_facts {
+        assert_eq!(result["inspection"]["status"], "failed");
+        assert_eq!(
+            write("post_operation_report", "failed-first", report(9, "1")).await["code"],
+            "QUALITY_HOLD"
+        );
+        let review = json!({"inspection_id":"FIRST","responsible":"QA-01",
+            "reason":"dimensional check","evidence":"QA-FIRST"});
+        apply("open_nonconformance", "first-open", review.clone()).await;
+        apply("place_quality_hold", "first-hold", review.clone()).await;
+        let (_, checked) = inspect("FIRST-RETEST", first_id, 1.5, Some("FIRST")).await;
+        assert_eq!(checked["inspection"]["status"], "passed");
+        let mut disposition = review.clone();
+        disposition["decision"] = json!("reinspection");
+        disposition["reinspection_id"] = json!("FIRST-RETEST");
+        apply(
+            "disposition_nonconformance",
+            "first-disposition",
+            disposition,
+        )
+        .await;
+        apply("release_quality_hold", "first-release", review).await;
+        let trace = call(client, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(trace["replay_verified"], true, "{trace}");
+        let events = trace["replay"]["timeline"]["events"].as_array().unwrap();
+        let first_failures: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "first_article_inspection_failed")
+            .collect();
+        assert_eq!(first_failures.len(), 1, "{events:?}");
+        assert_eq!(
+            first_failures[0]["payload"],
+            json!({"work_order":order,"operation":"machining",
+            "equipment_id":"MILL-2","wip_batch_id":first_id,"inspection_id":"FIRST","failed_characteristics":["width"]})
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["kind"] == "quality_inspection_completed"
+                    && e["payload"]["inspection_id"] == "FIRST-RETEST"
+                    && e["payload"]["reinspection_of"] == "FIRST"
+                    && e["payload"]["stage"] == "reinspection")
         );
     } else {
         assert_eq!(result["inspection"]["status"], "passed");
@@ -7017,6 +7085,30 @@ async fn operation_issue_scenarios_with_quality(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("inventory.sqlite3");
+    let quality_facts = scenarios
+        .iter()
+        .any(|(scenario, ..)| *scenario == "cnc-quality-facts");
+    if quality_facts {
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/cnc-machining-inspections.json"))
+                .unwrap();
+        definition["scenario_id"] = json!("cnc-quality-facts");
+        definition["manufacturing"]["first_article_facts"] = json!(true);
+        definition["production_flow"] = json!({
+            "workshops":["W-A"],
+            "work_centers":[{"id":"MACH-01","workshop":"W-A"},{"id":"MACH-02","workshop":"W-A"},
+                {"id":"COAT-01","workshop":"W-A"},{"id":"ASM-01","workshop":"W-A"},{"id":"QA-01","workshop":"W-A"}],
+            "devices":[{"id":"MILL-1","work_center":"MACH-01"},{"id":"MILL-2","work_center":"MACH-02"},
+                {"id":"COAT-DEVICE","work_center":"COAT-01"},{"id":"ASM-DEVICE","work_center":"ASM-01"},
+                {"id":"QA-DEVICE","work_center":"QA-01"}]
+        });
+        let registered = register_definition(&db, definition);
+        assert!(
+            registered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registered.stderr)
+        );
+    }
     let needs_clock_control = scenarios.iter().any(|(scenario, version, ..)| {
         (*scenario == "assembly" && *version == 29)
             || (*scenario == "cnc" && matches!(*version, 48 | 49))
@@ -7044,7 +7136,7 @@ async fn operation_issue_scenarios_with_quality(
             )
             .await
         } else {
-            connect_options(&db, "0", true, needs_clock_control).await
+            connect_options(&db, "0", true, needs_clock_control || quality_facts).await
         }
     })
     .await;
@@ -7322,9 +7414,11 @@ async fn operation_issue_scenarios_with_quality(
             assert_eq!(write("issue_material_to_operation","duplicate",issue).await["code"],"RESERVATION_STATE_INVALID");
             if matches!(version,47..=49) {
                 if quality_dashboard {
-                    Box::pin(inspect_quality_dashboard(&db,settings,&client,run,order)).await;
+                    Box::pin(inspect_quality_dashboard(
+                        &db, settings, &client, run, order, scenario == "cnc-quality-facts",
+                    )).await;
                 } else {
-                    Box::pin(cnc_machining_inspections(&client, run, order, version >= 48, None)).await;
+                    Box::pin(cnc_machining_inspections(&client, run, order, version >= 48, scenario == "cnc-quality-facts", None)).await;
                 }
                 if version == 49 {
                     Box::pin(close_with_operation_genealogy(&client,run,order)).await;
@@ -17720,7 +17814,259 @@ async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
 }
 
 #[tokio::test]
-async fn p25_32_quality_dashboard_reconciles_run_dispositions_and_read_scope() {
+async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-facts.sqlite");
+    let settings_db = directory.path().join("quality-settings.sqlite");
+    let settings = settings_db.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let scenario = "wa-quality-facts";
+    definition["scenario_id"] = json!(scenario);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(1);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(1);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["reject_every"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["quality_facts"] = json!({
+        "rework_minutes":3,"scrap_every":2,"failed_characteristics":["DIAMETER"]
+    });
+    definition["manufacturing"]["initial_stock"] = json!(50);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    definition["version"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]["quality_facts"]["rework_minutes"] =
+        json!(0);
+    assert!(!register_definition(&db, definition).status.success());
+
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host_child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let (control, _control_child) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let advance = async |run: &Value, minute| {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+        result
+    };
+    let mut rework = None;
+    for minute in 1..=20 {
+        let result = advance(&run, minute).await;
+        let events = call(&control, "read_events", json!({"run_id":run,"limit":100})).await;
+        if let Some(start) = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "quality_rework_started")
+        {
+            rework = Some((minute, result, start["payload"]["work_order"].clone()));
+            break;
+        }
+    }
+    let (minute, waterline, reworking_order) = rework.expect("a rejected order enters rework");
+    assert_eq!(advance(&run, minute).await, waterline);
+    let status = business(
+        &host,
+        &run,
+        "mes_status",
+        json!({"work_order":reworking_order}),
+    )
+    .await;
+    assert_eq!(status["state"]["inspection"], "fail");
+    assert!(
+        status["state"].get("automatic_rework").is_none(),
+        "{status}"
+    );
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id":run,"idempotency_key":"quality-snapshot",
+            "expected_committed_minute":minute,"expected_event_cursor":waterline["event_cursor"],
+            "expected_business_cursor":waterline["business_cursor"]
+        }),
+    )
+    .await;
+    let restored = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":saved["snapshot_id"],"idempotency_key":"quality-restore"
+        }),
+    )
+    .await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let fork = &restored["run_id"];
+    for minute in minute + 1..=35 {
+        advance(&run, minute).await;
+        advance(fork, minute).await;
+    }
+    let inspect = async |run: &Value| {
+        let result = call(&control, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(result["replay_verified"], true, "{result}");
+        result["replay"]["timeline"]["events"].clone()
+    };
+    let events = inspect(&run).await;
+    assert_eq!(inspect(fork).await, events);
+    let events = events.as_array().unwrap();
+    let inspections: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "quality_inspection_completed")
+        .collect();
+    assert_eq!(
+        inspections
+            .iter()
+            .filter(|e| e["payload"]["stage"] == "first")
+            .count(),
+        5
+    );
+    let mut rechecked = 0;
+    for inspection in inspections
+        .iter()
+        .filter(|event| event["payload"]["stage"] == "reinspection")
+    {
+        rechecked += 1;
+        let payload = &inspection["payload"];
+        let start = events
+            .iter()
+            .find(|e| {
+                e["kind"] == "quality_rework_started"
+                    && e["payload"]["first_inspection_id"] == payload["reinspection_of"]
+            })
+            .unwrap();
+        let first = inspections
+            .iter()
+            .find(|e| e["payload"]["inspection_id"] == payload["reinspection_of"])
+            .unwrap();
+        let end = events
+            .iter()
+            .find(|e| {
+                e["kind"] == "quality_rework_completed"
+                    && e["payload"]["inspection_id"] == payload["inspection_id"]
+            })
+            .unwrap();
+        assert_eq!(first["payload"]["result"], "fail");
+        assert_eq!(
+            first["payload"]["failed_characteristics"],
+            json!(["DIAMETER"])
+        );
+        assert_eq!(first["payload"]["equipment_id"], payload["equipment_id"]);
+        assert!(payload["equipment_id"].is_string());
+        assert_eq!(
+            end["minute"].as_u64().unwrap() - start["minute"].as_u64().unwrap(),
+            5
+        );
+        assert_eq!(end["minute"], inspection["minute"]);
+        for other in inspections
+            .iter()
+            .filter(|e| e["payload"]["equipment_id"] == payload["equipment_id"])
+        {
+            let time = other["minute"].as_u64().unwrap();
+            assert!(
+                !(start["minute"].as_u64().unwrap() < time
+                    && time < end["minute"].as_u64().unwrap())
+            );
+        }
+    }
+    assert_eq!(rechecked, 2);
+    let scrap: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "quality_output_scrapped")
+        .collect();
+    assert_eq!(scrap.len(), 1);
+    let scrap_order = &scrap[0]["payload"]["work_order"];
+    let fg = format!("FG-{}", scrap_order.as_str().unwrap());
+    let reader_flags = [
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run.as_str().unwrap(),
+        ][..],
+        &scope,
+    ]
+    .concat();
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &reader_flags).await;
+    let unposted = business(&reader, &run, "get_lot", json!({"lot_id":fg})).await;
+    assert_eq!(unposted["code"], "LOT_NOT_FOUND", "{unposted}");
+    let trend = call(
+        &reader,
+        "read_production_trend",
+        json!({"run_id":run,"after_minute":0}),
+    )
+    .await;
+    assert_eq!(
+        trend["trend"]["series"][0]["points"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!([35, 40])
+    );
+    let visible = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+    let visible = visible["events"].as_array().unwrap();
+    assert!(
+        visible
+            .iter()
+            .all(|e| !e["kind"].as_str().unwrap().starts_with("quality_"))
+    );
+    let original_completions: Vec<_> = visible
+        .iter()
+        .filter(|e| e["kind"] == "inspection_operations_completed")
+        .flat_map(|e| e["payload"]["completions"].as_array().unwrap())
+        .collect();
+    assert_eq!(original_completions.len(), 5);
+    assert_eq!(
+        original_completions
+            .iter()
+            .filter(|record| record["result"] == "pass")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn p25_33_first_article_failure_replays_from_measured_evidence() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(operation_issue_scenarios_with_quality(
+                    &[("cnc-quality-facts", 47, "WO-1", "machining", "MACH-01")],
+                    None,
+                    false,
+                ));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn p25_34_quality_dashboard_reconciles_run_dispositions_and_read_scope() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-dashboard.sqlite");
     let settings = directory.path().join("settings.sqlite");
@@ -17938,7 +18284,7 @@ async fn p25_32_quality_dashboard_reconciles_run_dispositions_and_read_scope() {
 }
 
 #[test]
-fn p25_33_quality_dashboard_tracks_first_article_gate_and_batch_scope() {
+fn p25_35_quality_dashboard_tracks_first_article_gate_and_batch_scope() {
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
@@ -17947,7 +18293,10 @@ fn p25_33_quality_dashboard_tracks_first_article_gate_and_batch_scope() {
                 .build()
                 .unwrap()
                 .block_on(operation_issue_scenarios_with_quality(
-                    &[("cnc", 47, "WO-1", "machining", "MACH-01")],
+                    &[
+                        ("cnc", 47, "WO-1", "machining", "MACH-01"),
+                        ("cnc-quality-facts", 47, "WO-1", "machining", "MACH-01"),
+                    ],
                     None,
                     true,
                 ));
@@ -17963,6 +18312,7 @@ async fn inspect_quality_dashboard(
     client: &RunningService<RoleClient, ()>,
     run: &Value,
     order: &str,
+    quality_facts: bool,
 ) {
     let (host, _host) = connect_with_flags(
         db,
@@ -17996,6 +18346,7 @@ async fn inspect_quality_dashboard(
         run,
         order,
         false,
+        quality_facts,
         Some((&host, &reader)),
     ))
     .await;

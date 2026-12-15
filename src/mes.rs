@@ -674,6 +674,8 @@ pub struct Setup {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machining_inspections: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_article_facts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub operation_genealogy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_centers: Option<[String; 3]>,
@@ -704,6 +706,8 @@ pub struct AutomaticInspection {
     pub duration_minutes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_every: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quality_facts: Option<crate::quality_facts::Config>,
     pub item_id: String,
     pub revision: i64,
     pub location: String,
@@ -834,9 +838,15 @@ struct State {
     inspection_minutes_remaining: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "priority_is_default")]
     automatic_inspections: u64,
+    #[serde(default, skip_serializing_if = "priority_is_default")]
+    automatic_reworks: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    automatic_rework: BTreeMap<String, crate::quality_facts::PendingRework>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     equipment_activity: BTreeMap<String, crate::equipment_analysis::Activity>,
     reports: Vec<Report>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    report_equipment: BTreeMap<String, String>,
     ledger: Vec<Value>,
     receipt_cursor: Option<usize>,
     #[serde(default)]
@@ -862,8 +872,11 @@ impl State {
             assembly_minutes_remaining: BTreeMap::new(),
             inspection_minutes_remaining: BTreeMap::new(),
             automatic_inspections: 0,
+            automatic_reworks: 0,
+            automatic_rework: BTreeMap::new(),
             equipment_activity: BTreeMap::new(),
             reports: vec![],
+            report_equipment: BTreeMap::new(),
             ledger: vec![],
             receipt_cursor: None,
             equipment_down: false,
@@ -1254,6 +1267,12 @@ pub(crate) fn equipment_evidence(
         }))
 }
 
+pub(crate) struct TimedCompletions {
+    pub completions: Vec<crate::simulation::OperationCompletion>,
+    pub worked: BTreeSet<String>,
+    pub quality: Vec<crate::quality_facts::Fact>,
+}
+
 pub(crate) fn project_operation_completions(
     tx: &Transaction<'_>,
     run: &str,
@@ -1263,10 +1282,7 @@ pub(crate) fn project_operation_completions(
     event_cursor: usize,
     operation: crate::simulation::TimedOperation,
     dispatch_rejection: &impl Fn(&Map<String, Value>) -> anyhow::Result<Option<Value>>,
-) -> anyhow::Result<(
-    Vec<crate::simulation::OperationCompletion>,
-    BTreeSet<String>,
-)> {
+) -> anyhow::Result<TimedCompletions> {
     use crate::simulation::TimedOperation;
     let step = match operation {
         TimedOperation::Machining => 0,
@@ -1291,6 +1307,8 @@ pub(crate) fn project_operation_completions(
     )?;
     let mut cursor = initial_cursor;
     let mut completions = Vec::new();
+    let mut quality = Vec::new();
+    let mut reinspection_ledger = Vec::new();
     let mut worked = BTreeSet::new();
     let timers = match operation {
         TimedOperation::Machining => &state.machining_minutes_remaining,
@@ -1366,9 +1384,19 @@ pub(crate) fn project_operation_completions(
             lot_id: None,
         };
         let ledger_start = state.ledger.len();
+        let reinspection =
+            operation == TimedOperation::Inspection && state.automatic_rework.contains_key(&id);
+        let fact_offset = quality.len();
         if operation == TimedOperation::Inspection {
-            cursor =
-                finish_automatic_inspection(tx, run, setup, &mut state, &mut completion, cursor)?;
+            cursor = finish_automatic_inspection(
+                tx,
+                run,
+                setup,
+                &mut state,
+                &mut completion,
+                cursor,
+                &mut quality,
+            )?;
         } else {
             if quantity != 0 {
                 let args = json!({"work_order":id,"operation":ROUTE[step],"quantity":quantity});
@@ -1408,7 +1436,17 @@ pub(crate) fn project_operation_completions(
             entry["minute"] = json!(minute);
             entry["event_cursor"] = json!(event_cursor);
         }
-        completions.push(completion);
+        if reinspection {
+            reinspection_ledger.push((ledger_start..state.ledger.len(), fact_offset));
+        } else {
+            completions.push(completion);
+        }
+    }
+    for (entries, fact_offset) in reinspection_ledger {
+        let cursor = event_cursor + usize::from(!completions.is_empty()) + fact_offset;
+        for entry in &mut state.ledger[entries] {
+            entry["event_cursor"] = json!(cursor);
+        }
     }
     if !worked.is_empty() || tracking_started {
         store(tx, run, &state)?;
@@ -1419,7 +1457,11 @@ pub(crate) fn project_operation_completions(
             params![run, cursor],
         )?;
     }
-    Ok((completions, worked))
+    Ok(TimedCompletions {
+        completions,
+        worked,
+        quality,
+    })
 }
 
 fn finish_automatic_inspection(
@@ -1429,7 +1471,9 @@ fn finish_automatic_inspection(
     state: &mut State,
     completion: &mut crate::simulation::OperationCompletion,
     mut cursor: i64,
+    facts: &mut Vec<crate::quality_facts::Fact>,
 ) -> anyhow::Result<i64> {
+    use crate::quality_facts::{Fact, Kind, PendingRework};
     let inspection = setup
         .automatic_inspection
         .as_ref()
@@ -1439,10 +1483,20 @@ fn finish_automatic_inspection(
         completion.quantity == setup.order_quantity(id),
         "inspected output is incomplete"
     );
-    state.automatic_inspections += 1;
-    let rejected = inspection
-        .reject_every
-        .is_some_and(|interval| state.automatic_inspections.is_multiple_of(interval));
+    let rework = state.automatic_rework.remove(id);
+    let material_batch = inspection
+        .quality_facts
+        .as_ref()
+        .and(state.orders[id].batch.as_ref())
+        .cloned();
+    let rejected = if let Some(rework) = &rework {
+        rework.scrap
+    } else {
+        state.automatic_inspections += 1;
+        inspection
+            .reject_every
+            .is_some_and(|interval| state.automatic_inspections.is_multiple_of(interval))
+    };
     let result = if rejected { "fail" } else { "pass" };
     let args = json!({"work_order":id,"result":result});
     let response = apply(
@@ -1460,41 +1514,140 @@ fn finish_automatic_inspection(
     cursor += 1;
     state.ledger.last_mut().expect("inspection ledger entry")["cursor"] = json!(cursor);
     completion.result = Some(result.into());
+    let inspection_id = cursor;
     if !rejected {
-        let args = json!({"work_order":id});
-        let response = apply(
-            state,
-            false,
-            setup,
-            Action::CompleteWorkOrder,
-            args.as_object().unwrap(),
-            cursor + 1,
-        );
-        anyhow::ensure!(
-            response["ok"] == true,
-            "automatic work-order completion rejected: {response}"
-        );
-        cursor += 1;
-        state
-            .ledger
-            .push(json!({"kind":"work_order_complete","work_order":id,"cursor":cursor}));
-        cursor += 1;
-        let (receipt, lot) = crate::finished_output::post_automatic(
-            tx,
-            run,
-            id,
-            inspection,
-            &state.orders[id].units,
-            cursor,
-            setup.order_quantity(id),
-        )?;
-        state
-            .ledger
-            .push(json!({"kind":"finished_output_receipt","work_order":id,
-            "receipt_id":receipt,"lot_id":lot,"quantity":completion.quantity,"cursor":cursor}));
+        let (posted_cursor, lot) =
+            post_inspected_output(tx, run, setup, state, inspection, completion, cursor)?;
+        cursor = posted_cursor;
         completion.lot_id = Some(lot);
     }
+
+    if let Some(config) = &inspection.quality_facts {
+        let inspection_id = format!("QI-{inspection_id}");
+        let context = json!({"work_order":id,"operation":ROUTE[2],
+            "work_center_id":completion.work_center,"equipment_id":completion.device,
+            "wip_batch_id":Value::Null,"material_batch_id":material_batch,"quantity":completion.quantity});
+        let mut evidence = context.clone();
+        evidence["inspection_id"] = json!(inspection_id);
+        evidence["stage"] = json!(if rework.is_some() {
+            "reinspection"
+        } else {
+            "first"
+        });
+        evidence["inspection_type"] = json!("final");
+        evidence["reinspection_of"] = json!(rework.as_ref().map(|r| &r.first_inspection_id));
+        evidence["result"] = json!(result);
+        evidence["failed_characteristics"] =
+            if rejected && !config.failed_characteristics.is_empty() {
+                json!(config.failed_characteristics)
+            } else {
+                Value::Null
+            };
+        evidence["lot_id"] = json!(completion.lot_id);
+        facts.push(Fact {
+            kind: Kind::Inspection,
+            payload: evidence,
+        });
+        if let Some(rework) = &rework {
+            let mut resolution = context;
+            resolution["first_inspection_id"] = json!(rework.first_inspection_id);
+            resolution["inspection_id"] = json!(inspection_id);
+            resolution["disposition"] = json!(if rejected { "scrap" } else { "pass" });
+            facts.push(Fact {
+                kind: Kind::ReworkCompleted,
+                payload: resolution.clone(),
+            });
+            if rejected {
+                let args = json!({"work_order":id,"result":"scrap","reason":"REINSPECTION_FAILED"});
+                let response = apply(
+                    state,
+                    false,
+                    setup,
+                    Action::Disposition,
+                    args.as_object().unwrap(),
+                    cursor + 1,
+                );
+                anyhow::ensure!(
+                    response["ok"] == true,
+                    "scheduled scrap rejected: {response}"
+                );
+                cursor += 1;
+                facts.push(Fact {
+                    kind: Kind::Scrapped,
+                    payload: resolution,
+                });
+            }
+        } else if rejected {
+            state.automatic_reworks += 1;
+            let order = state.orders.get_mut(id).expect("timed order");
+            // Keep the qualified inspection and rework station assigned until the final check.
+            order.phase = Phase::Dispatched;
+            state.automatic_rework.insert(
+                id.clone(),
+                PendingRework {
+                    first_inspection_id: inspection_id.clone(),
+                    scrap: config
+                        .scrap_every
+                        .is_some_and(|n| state.automatic_reworks.is_multiple_of(n.get())),
+                },
+            );
+            state.inspection_minutes_remaining.insert(
+                id.clone(),
+                config.rework_minutes + inspection.duration_minutes,
+            );
+            let mut started = context;
+            started["first_inspection_id"] = json!(inspection_id);
+            facts.push(Fact {
+                kind: Kind::ReworkStarted,
+                payload: started,
+            });
+        }
+    }
     Ok(cursor)
+}
+
+fn post_inspected_output(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    state: &mut State,
+    inspection: &AutomaticInspection,
+    completion: &crate::simulation::OperationCompletion,
+    mut cursor: i64,
+) -> anyhow::Result<(i64, String)> {
+    let id = &completion.work_order;
+    let args = json!({"work_order":id});
+    let response = apply(
+        state,
+        false,
+        setup,
+        Action::CompleteWorkOrder,
+        args.as_object().unwrap(),
+        cursor + 1,
+    );
+    anyhow::ensure!(
+        response["ok"] == true,
+        "automatic work-order completion rejected: {response}"
+    );
+    cursor += 1;
+    state
+        .ledger
+        .push(json!({"kind":"work_order_complete","work_order":id,"cursor":cursor}));
+    cursor += 1;
+    let (receipt, lot) = crate::finished_output::post_automatic(
+        tx,
+        run,
+        id,
+        inspection,
+        &state.orders[id].units,
+        cursor,
+        setup.order_quantity(id),
+    )?;
+    state
+        .ledger
+        .push(json!({"kind":"finished_output_receipt","work_order":id,
+        "receipt_id":receipt,"lot_id":lot,"quantity":completion.quantity,"cursor":cursor}));
+    Ok((cursor, lot))
 }
 
 pub(crate) fn equipment_activity(
@@ -2606,6 +2759,13 @@ pub fn invoke(
         }
         state.route_version = version.into();
         json!({"ok":true,"route_version":state.route_version})
+    } else if action == Action::InspectUnits
+        && setup
+            .automatic_inspection
+            .as_ref()
+            .is_some_and(|inspection| inspection.quality_facts.is_some())
+    {
+        return Ok((error("INSPECTION_SCHEDULED"), false));
     } else if action == Action::SetEquipment {
         state.equipment_down = args["equipment_state"] == "down";
         state
@@ -2839,6 +2999,43 @@ pub(crate) fn first_article_context(
     })
 }
 
+pub(crate) fn machining_quality_context(
+    tx: &Transaction<'_>,
+    run: &str,
+    order: &str,
+    report_id: &str,
+    wip_lots: bool,
+) -> anyhow::Result<Option<Value>> {
+    let saved: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    let state: State = serde_json::from_str(&saved)?;
+    let Some(report) = state
+        .reports
+        .iter()
+        .find(|report| report.order == order && report.id == report_id)
+    else {
+        return Ok(None);
+    };
+    let batch = wip_lots
+        .then(|| {
+            crate::wip::lots(&state.reports, order)
+                .find(|lot| lot.id() == report_id)
+                .map(|lot| lot.id())
+        })
+        .flatten();
+    Ok(Some(
+        json!({"work_order":order,"operation":ROUTE[0],"report_id":report_id,
+        "equipment_id":state.report_equipment.get(report_id),"wip_batch_id":batch,
+        "quantity":report.quantity}),
+    ))
+}
+
 pub(crate) fn machining_inspection_kind(
     tx: &Transaction<'_>,
     run: &str,
@@ -2926,6 +3123,11 @@ fn apply(
     let Some(order) = state.orders.get_mut(id) else {
         return error("WORK_ORDER_NOT_FOUND");
     };
+    if state.automatic_rework.contains_key(id)
+        && matches!(action, Action::ReassignOperation | Action::CancelWorkOrder)
+    {
+        return error("REWORK_IN_PROGRESS");
+    }
     if order.hold_reason.is_some()
         && !matches!(action, Action::ResumeWorkOrder | Action::CancelWorkOrder)
     {
@@ -3281,6 +3483,13 @@ fn apply(
                     .flatten(),
             };
             if order.step == 0 {
+                if setup.first_article_facts
+                    && let Some(device) = order.assigned_devices.get(&0)
+                {
+                    state
+                        .report_equipment
+                        .insert(report.id.clone(), device.clone());
+                }
                 order.units.extend(report.serial_numbers.iter().cloned());
                 if !setup.issued_report_inputs {
                     state.stock -= quantity;

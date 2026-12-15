@@ -159,7 +159,7 @@ impl Definition {
             if duration.is_none() {
                 continue;
             }
-            let (completions, worked) = crate::mes::project_operation_completions(
+            let projection = crate::mes::project_operation_completions(
                 tx,
                 run,
                 setup,
@@ -170,9 +170,12 @@ impl Definition {
                 &completion_rejection,
             )?;
             if operation == TimedOperation::Machining {
-                equipment_work = worked;
+                equipment_work = projection.worked;
             }
-            if let Err(code) = state.record_operation_completions(operation, completions) {
+            if let Err(code) = state
+                .record_operation_completions(operation, projection.completions)
+                .and_then(|()| state.record_quality_facts(projection.quality))
+            {
                 return Ok(Err(code));
             }
         }
@@ -415,10 +418,6 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                 ),
             "event_rules[{index}].event is reserved for equipment facts"
         );
-        anyhow::ensure!(
-            rule.event != crate::quality_analysis::FIRST_FAILURE,
-            "first article failure is reserved for committed inspections"
-        );
         anyhow::ensure!(rule.delay.valid(), "invalid event_rules[{index}].delay");
     }
     let orders = &definition.work_orders;
@@ -477,11 +476,25 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             == definition.capabilities.len(),
         "duplicate capabilities"
     );
+    anyhow::ensure!(
+        definition.event_rules.iter().all(|rule| {
+            !crate::quality_facts::internal_event(&rule.event)
+                && rule.event != crate::quality_facts::FIRST_ARTICLE_FAILED
+        }),
+        "quality observations are emitted by committed inspections"
+    );
     if let Some(setup) = &definition.manufacturing {
+        anyhow::ensure!(
+            !setup.first_article_facts || setup.machining_inspections,
+            "first article facts require machining inspections"
+        );
         if let Some(inspection) = &setup.automatic_inspection {
             anyhow::ensure!(
                 (1..=mom_des::MAX_STEP_MINUTES).contains(&inspection.duration_minutes)
                     && inspection.reject_every.is_none_or(|interval| interval > 0)
+                    && inspection.quality_facts.as_ref().is_none_or(|facts| {
+                        facts.valid(inspection.duration_minutes) && setup.auto_start_arrivals
+                    })
                     && identifier(&inspection.item_id)
                     && inspection.revision > 0
                     && crate::inventory::LOCATIONS.contains(&inspection.location.as_str())
@@ -2394,6 +2407,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    quality_facts: Vec::new(),
                     equipment,
                 }
             } else if name == "advance_run" {
@@ -2406,6 +2420,7 @@ impl Scenarios {
                     machining_completions: Vec::new(),
                     assembly_completions: Vec::new(),
                     inspection_completions: Vec::new(),
+                    quality_facts: Vec::new(),
                     equipment: None,
                 }
             } else {
@@ -2941,12 +2956,13 @@ impl Scenarios {
                 | Action::DispositionNonconformance
                 | Action::ReleaseQualityHold
         ) {
+            let mut stored = stored;
             let machining = definition
                 .manufacturing
                 .as_ref()
                 .filter(|setup| setup.machining_inspections);
             let simulation = if snapshot.is_some()
-                && machining.is_some()
+                && machining.is_some_and(|setup| !setup.first_article_facts)
                 && action == Action::CompleteInspection
             {
                 let model = simulation::load_model(
@@ -2956,7 +2972,7 @@ impl Scenarios {
                 )
                 .map_err(anyhow::Error::msg)?;
                 Some(Simulation::restore_or_start(
-                    stored,
+                    stored.take(),
                     &seed,
                     &definition.event_rules,
                     model.as_ref(),
@@ -2964,6 +2980,52 @@ impl Scenarios {
             } else {
                 None
             };
+            let publish_fact = definition
+                .manufacturing
+                .as_ref()
+                .filter(|setup| setup.first_article_facts)
+                .map(|_| {
+                    |tx: &Transaction<'_>, payload: Value| -> anyhow::Result<()> {
+                        use crate::quality_facts::{Fact, Kind};
+                        let model = simulation::load_model(
+                            &definition.model,
+                            definition.model_version,
+                            &definition.model_parameters,
+                        )
+                        .map_err(anyhow::Error::msg)?;
+                        let mut state = Simulation::restore_or_start(
+                            stored,
+                            &seed,
+                            &definition.event_rules,
+                            model.as_ref(),
+                        )?;
+                        let first_article_failed = payload["stage"] == "first"
+                            && payload["inspection_type"] == "first_article"
+                            && payload["result"] == "fail";
+                        let failure = first_article_failed.then(|| Fact {
+                            kind: Kind::FirstArticleFailed,
+                            payload: crate::quality_facts::bound_first_article(&payload),
+                        });
+                        let mut facts = vec![Fact {
+                            kind: Kind::Inspection,
+                            payload,
+                        }];
+                        facts.extend(failure);
+                        state
+                            .execute(
+                                Command::ObserveQuality { facts },
+                                &definition.event_rules,
+                                model.as_ref(),
+                            )
+                            .map_err(anyhow::Error::msg)?;
+                        tx.execute(
+                            "INSERT INTO des_runs (run,state) VALUES (?1,?2)
+                         ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+                            params![run, serde_json::to_string(&state)?],
+                        )?;
+                        Ok(())
+                    }
+                });
             return crate::quality::invoke(
                 tx,
                 run,
@@ -2974,6 +3036,11 @@ impl Scenarios {
                 definition
                     .capabilities
                     .contains(&Action::ActivateInspectionPlanRevision),
+                definition
+                    .manufacturing
+                    .as_ref()
+                    .is_some_and(|setup| setup.wip_movements),
+                publish_fact,
                 crate::quality::AnalysisContext {
                     clock,
                     manufacturing: machining,

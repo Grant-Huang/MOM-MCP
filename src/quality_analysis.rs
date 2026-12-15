@@ -19,16 +19,6 @@ pub(crate) const OBSERVATION: &str = "read_quality_observation";
 pub(crate) const QUEUE: &str = "read_quality_disposition_queue";
 pub(crate) const BATCH: &str = "read_batch_impact";
 pub(crate) const TOOLS: [&str; 5] = [OVERVIEW, COHORT, OBSERVATION, QUEUE, BATCH];
-pub(crate) const FIRST_FAILURE: &str = "first_article_inspection_failed";
-
-pub(crate) fn first_failure_payload(payload: &Value) -> Value {
-    json!({
-        "work_order":payload["work_order"], "operation":payload["operation"],
-        "equipment_id":payload["equipment_id"], "wip_batch_id":payload["wip_batch_id"],
-        "inspection_id":payload["inspection_id"], "failed_characteristics":payload["failed_characteristics"]
-    })
-}
-
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS quality_analysis_facts (
         run TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
@@ -366,7 +356,7 @@ impl Run<'_> {
         let event_assets: BTreeMap<_, _> = self
             .events
             .iter()
-            .filter(|event| event.kind == FIRST_FAILURE)
+            .filter(|event| event.kind == crate::quality_facts::FIRST_ARTICLE_FAILED)
             .filter_map(|event| Some((event.payload["inspection_id"].as_str()?, &event.payload)))
             .collect();
         while let Some(row) = rows.next()? {

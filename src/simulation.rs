@@ -119,6 +119,8 @@ pub enum Command {
         assembly_completions: Vec<OperationCompletion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         inspection_completions: Vec<OperationCompletion>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quality_facts: Vec<crate::quality_facts::Fact>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         equipment: Option<Minute>,
     },
@@ -130,6 +132,9 @@ pub enum Command {
     },
     FirstArticleFailure {
         payload: Value,
+    },
+    ObserveQuality {
+        facts: Vec<crate::quality_facts::Fact>,
     },
 }
 
@@ -150,7 +155,8 @@ impl Command {
             Self::Advance { repetitions, .. } => *repetitions,
             Self::Intervene { .. }
             | Self::RepairEquipment { .. }
-            | Self::FirstArticleFailure { .. } => 1,
+            | Self::FirstArticleFailure { .. }
+            | Self::ObserveQuality { .. } => 1,
         }
     }
 
@@ -164,10 +170,12 @@ impl Command {
                 machining_completions,
                 assembly_completions,
                 inspection_completions,
+                quality_facts,
                 equipment: None,
             } if machining_completions.is_empty()
                 && assembly_completions.is_empty()
-                && inspection_completions.is_empty() =>
+                && inspection_completions.is_empty()
+                && quality_facts.is_empty() =>
             {
                 Some(repetitions)
             }
@@ -266,6 +274,7 @@ impl Simulation {
                 machining_completions,
                 assembly_completions,
                 inspection_completions,
+                quality_facts,
                 equipment,
                 ..
             } => {
@@ -310,6 +319,7 @@ impl Simulation {
                         )?;
                     }
                 }
+                self.apply_quality_facts(quality_facts)?;
                 if let Some(minute) = equipment {
                     let monitor = self.equipment.as_mut().ok_or("EQUIPMENT_FACTS_REQUIRED")?;
                     monitor.record_work(&mut self.timeline, &minute.worked)?;
@@ -320,9 +330,15 @@ impl Simulation {
                 status
             }
             Command::FirstArticleFailure { payload } => {
-                self.timeline
-                    .record_observation(crate::quality_analysis::FIRST_FAILURE, payload.clone())?;
+                self.timeline.record_observation(
+                    crate::quality_facts::FIRST_ARTICLE_FAILED,
+                    payload.clone(),
+                )?;
                 "quality_observation_recorded"
+            }
+            Command::ObserveQuality { facts } => {
+                self.apply_quality_facts(facts)?;
+                "quality_observed"
             }
             Command::RepairEquipment { asset } => {
                 self.equipment
@@ -348,7 +364,7 @@ impl Simulation {
         payload: Value,
     ) -> Result<(), &'static str> {
         self.timeline
-            .record_observation(crate::quality_analysis::FIRST_FAILURE, payload.clone())?;
+            .record_observation(crate::quality_facts::FIRST_ARTICLE_FAILED, payload.clone())?;
         self.commands.push(Command::FirstArticleFailure { payload });
         Ok(())
     }
@@ -379,6 +395,32 @@ impl Simulation {
             TimedOperation::Assembly => assembly_completions,
             TimedOperation::Inspection => inspection_completions,
         } = completions;
+        Ok(())
+    }
+
+    fn apply_quality_facts(
+        &mut self,
+        facts: &[crate::quality_facts::Fact],
+    ) -> Result<(), &'static str> {
+        for fact in facts {
+            self.timeline
+                .record_observation(fact.kind.event(), fact.payload.clone())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_quality_facts(
+        &mut self,
+        facts: Vec<crate::quality_facts::Fact>,
+    ) -> Result<(), &'static str> {
+        if facts.is_empty() {
+            return Ok(());
+        }
+        self.apply_quality_facts(&facts)?;
+        let Some(Command::Advance { quality_facts, .. }) = self.commands.last_mut() else {
+            return Err("ADVANCE_REQUIRED");
+        };
+        quality_facts.extend(facts);
         Ok(())
     }
 
@@ -432,6 +474,7 @@ impl Simulation {
                         ..
                     } | Command::Intervene { .. }
                         | Command::RepairEquipment { .. }
+                        | Command::ObserveQuality { .. }
                         | Command::FirstArticleFailure { .. }
                 )
             })
@@ -442,22 +485,19 @@ impl Simulation {
             .timeline
             .events
             .iter()
-            .filter(|event| event.kind == INSPECTION_COMPLETED_EVENT)
+            .filter(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    INSPECTION_COMPLETED_EVENT | crate::quality_facts::INSPECTION
+                )
+            })
             .peekable();
         let mut count = 0;
         let mut points = Vec::new();
         for minute in after + 1..=end {
             while receipts.peek().is_some_and(|event| event.minute <= minute) {
                 let event = receipts.next().expect("peeked inspection event");
-                let completions: Vec<OperationCompletion> =
-                    serde_json::from_value(event.payload["completions"].clone())?;
-                count += completions
-                    .iter()
-                    .filter(|completion| {
-                        completion.result.as_deref() == Some("pass") && completion.lot_id.is_some()
-                    })
-                    .map(|completion| completion.quantity as u64)
-                    .sum::<u64>();
+                count += committed_good_quantity(event)?;
             }
             points.push([minute, count]);
         }
@@ -492,12 +532,13 @@ impl Simulation {
     pub fn page(&self, after: usize, limit: usize, control: bool, bound: bool) -> Value {
         let visible = |event: &mom_des::Event| {
             control
-                || (!matches!(
-                    event.kind.as_str(),
-                    equipment_facts::STATE_CHANGES | equipment_facts::CALENDAR_BOUNDARIES
-                ) && (bound
-                    || (!equipment_facts::is_component_event(event)
-                        && event.kind != crate::quality_analysis::FIRST_FAILURE)))
+                || (!crate::quality_facts::internal_event(&event.kind)
+                    && (event.kind != crate::quality_facts::FIRST_ARTICLE_FAILED || bound)
+                    && !matches!(
+                        event.kind.as_str(),
+                        equipment_facts::STATE_CHANGES | equipment_facts::CALENDAR_BOUNDARIES
+                    )
+                    && (bound || !equipment_facts::is_component_event(event)))
         };
         let mut events = self
             .timeline
@@ -520,17 +561,82 @@ impl Simulation {
                         kind => kind,
                     }
                 };
-                let payload = if !control && equipment_facts::is_component_event(event) {
-                    equipment_facts::bound_component_payload(event)
-                } else if !control && event.kind == crate::quality_analysis::FIRST_FAILURE {
-                    crate::quality_analysis::first_failure_payload(&event.payload)
-                } else {
-                    event.payload.clone()
-                };
+                let payload =
+                    if !control && event.kind == crate::quality_facts::FIRST_ARTICLE_FAILED {
+                        crate::quality_facts::bound_first_article(&event.payload)
+                    } else if !control && equipment_facts::is_component_event(event) {
+                        equipment_facts::bound_component_payload(event)
+                    } else {
+                        event.payload.clone()
+                    };
                 json!({"cursor":event.cursor,"minute":event.minute,"kind":kind,"payload":payload})
             })
             .collect();
         json!({"ok":true,"clock":self.timeline.clock,"events":events,"event_cursor":cursor,
             "has_more":cursor < self.timeline.events.len()})
+    }
+}
+
+pub(crate) fn committed_good_quantity(event: &mom_des::Event) -> anyhow::Result<u64> {
+    match event.kind.as_str() {
+        INSPECTION_COMPLETED_EVENT => {
+            let completions: Vec<OperationCompletion> =
+                serde_json::from_value(event.payload["completions"].clone())?;
+            Ok(completions
+                .iter()
+                .filter(|completion| {
+                    completion.result.as_deref() == Some("pass") && completion.lot_id.is_some()
+                })
+                .map(|completion| completion.quantity as u64)
+                .sum())
+        }
+        crate::quality_facts::INSPECTION
+            if event.payload["stage"] == "reinspection"
+                && event.payload["result"] == "pass"
+                && event.payload["lot_id"].is_string() =>
+        {
+            event.payload["quantity"]
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("invalid inspected output quantity"))
+        }
+        _ => Ok(0),
+    }
+}
+
+#[cfg(test)]
+mod quality_visibility {
+    use super::*;
+    use crate::quality_facts::{FIRST_ARTICLE_FAILED, INSPECTION};
+
+    #[test]
+    fn first_article_uses_only_the_bound_whitelist() {
+        let mut run = Simulation::new(43, &[], &mom_model_cnc::Cnc::default()).unwrap();
+        run.timeline
+            .record_observation(INSPECTION, json!({"stage":"first","quantity":1}))
+            .unwrap();
+        run.timeline.record_observation(FIRST_ARTICLE_FAILED, json!({
+            "inspection_id":"QA-1","equipment_id":"MILL-1","work_order":"WO-1",
+            "operation":"machining","wip_batch_id":"WIP-1","failed_characteristics":["width"],
+            "private_measurement":4
+        })).unwrap();
+        let legacy = run.page(0, 1, false, false);
+        assert_eq!(legacy["events"], json!([]));
+        assert_eq!(legacy["event_cursor"], 2);
+        let bound = run.page(0, 1, false, true);
+        assert_eq!(bound["events"][0]["kind"], FIRST_ARTICLE_FAILED);
+        assert_eq!(
+            bound["events"][0]["payload"],
+            json!({
+                "inspection_id":"QA-1","equipment_id":"MILL-1","work_order":"WO-1",
+                "operation":"machining","wip_batch_id":"WIP-1","failed_characteristics":["width"]
+            })
+        );
+        assert_eq!(
+            run.page(0, 2, true, false)["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }
