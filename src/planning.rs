@@ -9,6 +9,7 @@ use crate::{
     catalog::{Spec, object, text},
     mes::{self, PlanningOrder, Setup},
     operations::{Operation, dispatch_order},
+    planning_facts::{self, DUE_CHANGED, PRIORITY_CHANGED, URGENT},
     scenario::{Rejection, reject},
     world_analysis::Plan,
 };
@@ -159,7 +160,7 @@ struct Row {
     order: PlanningOrder,
     lifecycle: LifeCycle,
     due: Option<u64>,
-    urgent: bool,
+    urgency_source: Option<&'static str>,
     operation: Option<&'static str>,
     work_center: Option<String>,
     queue_since: Option<u64>,
@@ -222,8 +223,8 @@ impl Row {
             })
             .and_then(|value| i64::try_from(value).ok());
         json!({"work_order":self.order.id,"phase":self.order.phase,"priority":self.order.priority,
-            "planned_quantity":self.order.quantity,"urgent":self.urgent,
-            "urgency_source":self.urgent.then_some("registered_plan"),"due_minute":self.due,
+            "planned_quantity":self.order.quantity,"urgent":self.urgency_source.is_some(),
+            "urgency_source":self.urgency_source,"due_minute":self.due,
             "arrived_minute":self.lifecycle.arrived,"released_minute":self.lifecycle.released,
             "qualified_minute":self.lifecycle.qualified,"outcome":self.outcome(clock),
             "deviation_minutes":delay,"delay_minutes":delay.map(|n| n.max(0)),
@@ -239,13 +240,22 @@ pub(crate) struct Run<'a> {
     pub site: &'a str,
     pub cursor: i64,
     pub clock: u64,
-    pub plan: &'a Plan,
+    pub plan: Option<&'a Plan>,
+    pub interventions: bool,
     pub setup: &'a Setup,
     pub initial_orders: &'a [String],
     pub events: &'a [mom_des::Event],
 }
 
 impl Run<'_> {
+    fn due_at(&self, order: &str, minute: u64) -> Option<u64> {
+        if self.interventions {
+            planning_facts::due_at(self.plan, self.events, order, minute)
+        } else {
+            self.plan.and_then(|plan| plan.due_at(order, minute))
+        }
+    }
+
     fn rows(&self, tx: &Transaction<'_>) -> anyhow::Result<Vec<Row>> {
         let mut created = tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
         let mut orders = self.initial_orders.to_vec();
@@ -255,12 +265,21 @@ impl Run<'_> {
                 .collect::<rusqlite::Result<Vec<_>>>()?,
         );
         let mut lifecycle = BTreeMap::<String, LifeCycle>::new();
-        for event in self
-            .events
-            .iter()
-            .filter(|event| event.kind == "work_order_arrival")
-        {
-            let id = format!("{}{}", crate::scenario::ARRIVAL_ORDER_PREFIX, event.cursor);
+        let mut inserted_urgent = BTreeSet::new();
+        for event in self.events {
+            let id = match event.kind.as_str() {
+                "work_order_arrival" => {
+                    format!("{}{}", crate::scenario::ARRIVAL_ORDER_PREFIX, event.cursor)
+                }
+                URGENT => {
+                    let Some(id) = event.payload["work_order"].as_str() else {
+                        continue;
+                    };
+                    inserted_urgent.insert(id);
+                    id.to_owned()
+                }
+                _ => continue,
+            };
             lifecycle.entry(id).or_default().arrived = Some(event.minute);
         }
         let mut query = tx.prepare(
@@ -384,8 +403,14 @@ impl Run<'_> {
                 _ => None,
             };
             rows.push(Row {
-                due: self.plan.due_at(id, self.clock),
-                urgent: self.plan.urgent_orders.contains(id),
+                due: self.due_at(id, self.clock),
+                urgency_source: if inserted_urgent.contains(id.as_str()) {
+                    Some("urgent_inserted")
+                } else {
+                    self.plan
+                        .filter(|plan| plan.urgent_orders.contains(id))
+                        .map(|_| "registered_plan")
+                },
                 operation: operation.map(|op| op.operation),
                 work_center: operation.and_then(|op| op.work_center.clone()),
                 queue_since,
@@ -441,7 +466,7 @@ impl Run<'_> {
                 "completion_time_unknown":rows.iter().filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "completion_time_unknown").count()});
             result["backlog"] = json!({
                 "overdue_open":rows.iter().filter(|row| row.overdue(self.clock)).count(),
-                "urgent_open":rows.iter().filter(|row| row.urgent && row.open()).count(),
+                "urgent_open":rows.iter().filter(|row| row.urgency_source.is_some() && row.open()).count(),
                 "start_blocked":rows.iter().filter(|row| row.start_blocked == Some(true)).count(),
                 "readiness_unknown":rows.iter().filter(|row| row.readiness_unknown).count(),
                 "awaiting_release":rows.iter().filter(|row| row.order.phase == "planned").count(),
@@ -466,7 +491,7 @@ impl Run<'_> {
                 return Ok(Err(reject("INVALID_ARGUMENT", "at_minute")));
             }
             result["at_minute"] = json!(at);
-            result["due_at_minute"] = json!(self.plan.due_at(id, at));
+            result["due_at_minute"] = json!(self.due_at(id, at));
             result["current_due"] = json!(row.due);
             self.changes(tx, id, at)?
         } else {
@@ -479,7 +504,7 @@ impl Run<'_> {
                         && match view {
                             "due" => row.due_at(self.clock),
                             "overdue" => row.overdue(self.clock),
-                            "urgent" => row.urgent && row.open(),
+                            "urgent" => row.urgency_source.is_some() && row.open(),
                             "start_blocked" => row.start_blocked == Some(true),
                             "backlog" => matches!(row.order.phase, "planned" | "ready"),
                             "missing_due" => !row.cancelled() && row.due.is_none(),
@@ -511,17 +536,52 @@ impl Run<'_> {
 
     fn changes(&self, tx: &Transaction<'_>, id: &str, at: u64) -> anyhow::Result<Vec<Value>> {
         let mut changes = Vec::new();
-        let mut previous = None;
         for due in self
             .plan
-            .due_history(id)
+            .map_or(&[][..], |plan| plan.due_history(id))
             .iter()
             .take_while(|due| due.effective_minute <= at)
         {
-            changes.push((due.effective_minute,0,json!({"kind":"due_revision","work_order":id,
-                "effective_minute":due.effective_minute,"previous_due_minute":previous,"due_minute":due.due_minute})));
-            previous = due.due_minute;
+            changes.push((
+                due.effective_minute,
+                0,
+                json!({"kind":"due_revision","work_order":id,
+                "effective_minute":due.effective_minute,"due_minute":due.due_minute}),
+            ));
         }
+        if self.interventions {
+            changes.extend(
+                self.events
+                    .iter()
+                    .filter(|event| event.minute <= at)
+                    .filter_map(|event| {
+                        intervention_change(event, id)
+                            .map(|change| (event.minute, event.cursor as u64, change))
+                    }),
+            );
+        } else {
+            self.legacy_priority_changes(tx, id, at, &mut changes)?;
+        }
+        changes.sort_by_key(|(minute, cursor, _)| (*minute, *cursor));
+        let mut previous_due = Value::Null;
+        for (_, _, row) in &mut changes {
+            if row["kind"] == "due_revision" || row["kind"] == "urgent_inserted" {
+                if row.get("previous_due_minute").is_none() {
+                    row["previous_due_minute"] = previous_due;
+                }
+                previous_due = row["due_minute"].clone();
+            }
+        }
+        Ok(changes.into_iter().map(|(_, _, row)| row).collect())
+    }
+
+    fn legacy_priority_changes(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        at: u64,
+        changes: &mut Vec<(u64, u64, Value)>,
+    ) -> anyhow::Result<()> {
         let mut query = tx.prepare(
             "SELECT cursor,minute,detail,work_order FROM planning_facts f
             WHERE run=?1 AND kind='priority' AND minute<=?3 AND (work_order=?2 OR EXISTS(
@@ -532,11 +592,10 @@ impl Run<'_> {
         while let Some(fact) = facts.next()? {
             let cursor = fact.get::<_, i64>(0)?;
             let minute = fact.get::<_, i64>(1)? as u64;
-            changes.push((minute,cursor,json!({"kind":"priority_change","work_order":fact.get::<_,String>(3)?,
+            changes.push((minute,cursor as u64,json!({"kind":"priority_change","work_order":fact.get::<_,String>(3)?,
                 "effective_minute":minute,"business_cursor":cursor,"impact":serde_json::from_str::<Value>(&fact.get::<_,String>(2)?)?})));
         }
-        changes.sort_by_key(|(minute, cursor, _)| (*minute, *cursor));
-        Ok(changes.into_iter().map(|(_, _, row)| row).collect())
+        Ok(())
     }
 
     fn buckets(&self, rows: &[Row], from: u64, bucket: u64) -> Vec<Value> {
@@ -585,11 +644,7 @@ impl Run<'_> {
                     .map(|n| n + usize::from(in_scope && released));
                 overdue_open = overdue_open.filter(|_| known).map(|n| {
                     n + usize::from(
-                        in_scope
-                            && self
-                                .plan
-                                .due_at(&row.order.id, end)
-                                .is_some_and(|due| due < end),
+                        in_scope && self.due_at(&row.order.id, end).is_some_and(|due| due < end),
                     )
                 });
                 awaiting_release = awaiting_release
@@ -605,4 +660,42 @@ impl Run<'_> {
         }
         output
     }
+}
+
+fn intervention_change(event: &mom_des::Event, id: &str) -> Option<Value> {
+    let kind = match event.kind.as_str() {
+        URGENT => "urgent_inserted",
+        DUE_CHANGED => "due_revision",
+        PRIORITY_CHANGED => "priority_change",
+        _ => return None,
+    };
+    let payload = &event.payload;
+    let work_order = payload["work_order"].as_str()?;
+    let ranks = payload["affected_work_orders"].as_array();
+    if id != work_order && !ranks.is_some_and(|rows| rows.iter().any(|row| row["work_order"] == id))
+    {
+        return None;
+    }
+    let mut change = json!({"kind":kind,"work_order":work_order,
+        "effective_minute":event.minute,"event_cursor":event.cursor,
+        "priority":payload["priority"],"due_minute":payload["due_minute"]});
+    if kind == "due_revision" {
+        change["previous_due_minute"] = payload["previous_due_minute"].clone();
+    }
+    if let Some(ranks) = ranks {
+        let entry = ranks.iter().find(|row| row["work_order"] == work_order);
+        let affected: Vec<_> = ranks
+            .iter()
+            .filter(|row| row["work_order"] != work_order)
+            .map(|row| {
+                json!({"work_order":row["work_order"],
+                "before_rank":row["previous_rank"],"after_rank":row["new_rank"]})
+            })
+            .collect();
+        change["impact"] = json!({"affected_orders":affected,"priority":payload["priority"],
+            "before_rank":entry.map(|row| &row["previous_rank"]),
+            "after_rank":entry.map(|row| &row["new_rank"]),
+            "work_center":null,"previous_priority":null});
+    }
+    Some(change)
 }

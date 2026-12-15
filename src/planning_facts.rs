@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 
 use crate::world_analysis::Plan;
 
-const URGENT: &str = "urgent_work_order_inserted";
-const DUE_CHANGED: &str = "work_order_due_changed";
-const PRIORITY_CHANGED: &str = "work_order_priority_changed";
+pub(crate) const URGENT: &str = "urgent_work_order_inserted";
+pub(crate) const DUE_CHANGED: &str = "work_order_due_changed";
+pub(crate) const PRIORITY_CHANGED: &str = "work_order_priority_changed";
 pub(crate) const EVENTS: [&str; 3] = [URGENT, DUE_CHANGED, PRIORITY_CHANGED];
 
 #[derive(Deserialize)]
