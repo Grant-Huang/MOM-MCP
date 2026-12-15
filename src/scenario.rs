@@ -2389,10 +2389,12 @@ impl Scenarios {
             };
             return warehouse.read(&tx, name, args);
         }
+        let planning_enabled =
+            definition.analysis_plan.is_some() || definition.planning_interventions;
         let planning_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
             && definition.manufacturing.is_some()
-            && definition.analysis_plan.is_some();
+            && planning_enabled;
         if name == "describe_tool"
             && let Some(action) = args["name"]
                 .as_str()
@@ -2407,11 +2409,9 @@ impl Scenarios {
             });
         }
         if crate::planning::is_read(name) {
-            let (Some(settings), Some(setup), Some(plan)) = (
-                &snapshot,
-                &definition.manufacturing,
-                &definition.analysis_plan,
-            ) else {
+            let (Some(settings), Some(setup), true) =
+                (&snapshot, &definition.manufacturing, planning_reads)
+            else {
                 return Ok(Err(reject("PLANNING_UNAVAILABLE", "run_id")));
             };
             return crate::planning::Run {
@@ -2419,7 +2419,8 @@ impl Scenarios {
                 site: settings.site(),
                 cursor,
                 clock,
-                plan,
+                plan: definition.analysis_plan.as_ref(),
+                interventions: definition.planning_interventions,
                 setup,
                 initial_orders: &definition.work_orders,
                 events: stored
@@ -2516,7 +2517,8 @@ impl Scenarios {
                         site: settings.site(),
                         cursor,
                         clock,
-                        plan,
+                        plan: Some(plan),
+                        interventions: definition.planning_interventions,
                         setup,
                         initial_orders: &definition.work_orders,
                         events: stored
@@ -3499,7 +3501,7 @@ impl Scenarios {
                     INSERT_CREATED_ORDER,
                     params![run, id, template, demand, serial],
                 )?;
-                if definition.analysis_plan.is_some() && definition.manufacturing.is_some() {
+                if planning_enabled && definition.manufacturing.is_some() {
                     crate::planning::record(&tx, run, "created", id, cursor + 1, clock, None)?;
                 }
                 template
@@ -3605,8 +3607,7 @@ impl Scenarios {
                     let (response, changed) = apply_item(args.as_object().unwrap(), current)?;
                     if changed {
                         current += 1;
-                        if definition.analysis_plan.is_some() && definition.manufacturing.is_some()
-                        {
+                        if planning_enabled && definition.manufacturing.is_some() {
                             crate::planning::record(
                                 &tx,
                                 run,
@@ -3825,7 +3826,8 @@ impl Scenarios {
                 return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
             };
             let priority_id = (action == Action::SetDispatchPriority
-                && definition.analysis_plan.is_some())
+                && definition.analysis_plan.is_some()
+                && !(definition.planning_interventions && snapshot.is_some()))
             .then(|| parameters["work_order"].as_str().unwrap());
             let prior_queue = if let Some(id) = priority_id
                 && let Some(priority) =
@@ -3864,7 +3866,7 @@ impl Scenarios {
             {
                 return Ok(Ok(rejection));
             }
-            if changed && definition.analysis_plan.is_some() {
+            if changed && planning_enabled {
                 let kind = match action {
                     Action::ReleaseWorkOrder => Some("released"),
                     Action::CancelWorkOrder => Some("cancelled"),

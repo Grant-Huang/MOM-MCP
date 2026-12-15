@@ -20017,6 +20017,15 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         "event":"urgent_work_order_inserted","delay":{"distribution":"uniform","min_minutes":1,"max_minutes":2}
     }));
     assert!(!register_definition(&db, forged).status.success());
+    let mut event_only = definition.clone();
+    event_only["scenario_id"] = json!("wa-planning-interventions-only");
+    event_only.as_object_mut().unwrap().remove("analysis_plan");
+    let registered = register_definition(&db, event_only);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
     let registered = register_definition(&db, definition);
     assert!(
         registered.status.success(),
@@ -20139,7 +20148,7 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
     for (key, order, due) in [
         ("plan-due", urgent.clone(), 56),
         ("plan-baseline-due", json!("WO-1"), 90),
-        ("plan-unknown-due", json!(arrivals[1]), 140),
+        ("plan-unknown-due", json!(arrivals[1]), 24),
     ] {
         let changed = call(
             &control,
@@ -20201,6 +20210,74 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         ])
     );
 
+    let read_changes = async |target: &Value, order: &Value, at| {
+        call(
+            &host,
+            "read_planning_changes",
+            json!({"run_id":target,"work_order":order,"at_minute":at}),
+        )
+        .await
+    };
+    let read_overview = async |target: &Value| {
+        call(&host, "read_planning_overview", json!({"run_id":target})).await
+    };
+    let urgent_list = call(
+        &host,
+        "read_planning_orders",
+        json!({"run_id":run,"view":"urgent"}),
+    )
+    .await;
+    let urgent_rows = urgent_list["items"].as_array().unwrap();
+    assert_eq!(urgent_rows.len(), 1, "{urgent_list}");
+    assert_eq!(urgent_rows[0]["work_order"], *urgent);
+    assert_eq!(urgent_rows[0]["priority"], 8);
+    assert_eq!(urgent_rows[0]["arrived_minute"], 18);
+    assert_eq!(urgent_rows[0]["due_minute"], 56);
+    assert_eq!(urgent_rows[0]["urgency_source"], "urgent_inserted");
+    let overview = read_overview(run).await;
+    assert_eq!(overview["backlog"]["urgent_open"], 1, "{overview}");
+    assert_eq!(overview["buckets"][0]["arrivals"], 4, "{overview}");
+
+    let urgent_history = read_changes(run, urgent, 18).await;
+    assert_eq!(urgent_history["current_due"], 56);
+    assert_eq!(urgent_history["due_at_minute"], 56);
+    let history = urgent_history["items"].as_array().unwrap();
+    assert_eq!(history.len(), 2, "{urgent_history}");
+    assert_eq!(history[0]["kind"], "urgent_inserted");
+    assert_eq!(history[0]["due_minute"], 40);
+    assert_eq!(history[0]["event_cursor"], planning[0]["cursor"]);
+    assert_eq!(
+        history[0]["impact"]["affected_orders"],
+        json!([
+            {"work_order":arrivals[1],"before_rank":1,"after_rank":2},
+            {"work_order":arrivals[2],"before_rank":2,"after_rank":3}
+        ])
+    );
+    assert!(history[0]["impact"]["before_rank"].is_null());
+    assert_eq!(history[1]["previous_due_minute"], 40);
+    assert_eq!(history[1]["due_minute"], 56);
+    assert_eq!(history[1]["effective_minute"], 18);
+    assert_eq!(history[1]["event_cursor"], planning[1]["cursor"]);
+    let before_urgent = read_changes(run, urgent, 17).await;
+    assert!(before_urgent["due_at_minute"].is_null(), "{before_urgent}");
+    assert_eq!(before_urgent["items"], json!([]));
+    let neighbor = read_changes(run, &json!(arrivals[1]), 18).await;
+    assert_eq!(neighbor["current_due"], 24);
+    let changes = neighbor["items"].as_array().unwrap();
+    assert_eq!(changes.len(), 3, "{neighbor}");
+    assert_eq!(changes[0], history[0]);
+    assert_eq!(changes[1]["kind"], "due_revision");
+    assert_eq!(changes[2]["kind"], "priority_change");
+    assert_eq!(changes[2]["event_cursor"], planning[4]["cursor"]);
+    assert_eq!(changes[2]["impact"]["before_rank"], 3);
+    assert_eq!(changes[2]["impact"]["after_rank"], 2);
+    assert_eq!(
+        changes[2]["impact"]["affected_orders"],
+        json!([
+            {"work_order":arrivals[1],"before_rank":2,"after_rank":3}
+        ])
+    );
+
     let binding = [
         &["--world-protocol", "--world-run", run.as_str().unwrap()][..],
         &site,
@@ -20213,6 +20290,31 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         &[&binding[..], &["--world-analysis-reads"]].concat(),
     )
     .await;
+    for (connection, target) in [(&legacy, run), (&reader, run)] {
+        assert!(
+            !connection
+                .list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|spec| spec.name == "read_planning_changes"
+                    || spec.name == "read_planning_overview")
+        );
+        assert!(
+            connection
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new("read_planning_changes".to_owned()).with_arguments(
+                        json!({"run_id":target,"work_order":urgent})
+                            .as_object()
+                            .unwrap()
+                            .clone()
+                    ),
+                )
+                .await
+                .is_err()
+        );
+    }
     let denied = reader
         .peer()
         .call_tool(
@@ -20361,6 +20463,77 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         query(json!({"work_order":"WO-1","at_minute":20})).await["data"]["due_minute"],
         100
     );
+
+    let order = json!("WO-1");
+    assert_eq!(read_changes(run, &order, 17).await["due_at_minute"], 80);
+    assert_eq!(read_changes(run, &order, 18).await["due_at_minute"], 90);
+    let later = read_changes(run, &order, 20).await;
+    assert_eq!(later["due_at_minute"], 100);
+    assert_eq!(later["items"][2]["previous_due_minute"], 90);
+    assert_eq!(later["items"][2]["due_minute"], 100);
+    for target in [run, fork] {
+        let summary = read_overview(target).await;
+        assert_eq!(summary["delivery"]["due_orders"], 1, "{summary}");
+        assert_eq!(summary["delivery"]["due_open"], 1, "{summary}");
+        assert_eq!(summary["delivery"]["on_time_orders"], 0, "{summary}");
+        assert_eq!(summary["backlog"]["overdue_open"], 1, "{summary}");
+        let overdue = call(
+            &host,
+            "read_planning_orders",
+            json!({"run_id":target,"view":"overdue"}),
+        )
+        .await;
+        assert_eq!(overdue["items"].as_array().unwrap().len(), 1, "{overdue}");
+        assert_eq!(overdue["items"][0]["work_order"], arrivals[1]);
+        assert_eq!(overdue["items"][0]["delay_minutes"], 8);
+        assert_eq!(
+            read_changes(target, urgent, 18).await["items"],
+            urgent_history["items"]
+        );
+        assert_eq!(
+            read_changes(target, &json!(arrivals[1]), 18).await["items"],
+            neighbor["items"]
+        );
+    }
+
+    let event_only = open(&host, "wa-planning-interventions-only").await;
+    let inserted = call(&control, tool, json!({"run_id":event_only,"idempotency_key":"event-only",
+        "expected_cursor":0,"intervention":{"action":"insert_urgent","priority":8,"due_minute":40}})).await;
+    assert_eq!(inserted["ok"], true, "{inserted}");
+    let discovered = call(
+        &host,
+        "search_tools",
+        json!({"run_id":event_only,"query":"planning"}),
+    )
+    .await;
+    assert!(
+        discovered["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "read_planning_changes"),
+        "{discovered}"
+    );
+    let described = call(
+        &host,
+        "describe_tool",
+        json!({"run_id":event_only,"name":"read_planning_changes"}),
+    )
+    .await;
+    assert_eq!(
+        described["tool"]["name"], "read_planning_changes",
+        "{described}"
+    );
+    let nested = call(
+        &host,
+        "call_tool",
+        json!({"run_id":event_only,
+        "name":"read_planning_changes","arguments":{"work_order":inserted["work_order"]}}),
+    )
+    .await;
+    assert_eq!(nested["due_at_minute"], 40, "{nested}");
+    assert_eq!(nested["items"].as_array().unwrap().len(), 1, "{nested}");
+    assert_eq!(nested["items"][0]["kind"], "urgent_inserted");
 
     let disabled = call(
         &host,

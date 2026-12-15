@@ -224,4 +224,4 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 
 ## 受信计划运行查询
 
-对具有冻结站点设置和 `analysis_plan` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询已生效的版本。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)
+对具有冻结站点设置，并配置 `analysis_plan` 或启用 `planning_interventions` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询冻结版本和已提交的干预。同分钟先应用冻结版本，再按事件提交顺序应用干预。启用计划干预时，历史项目以 `event_cursor` 标识业务事件，包含 `urgent_inserted`、`due_revision` 或 `priority_change`。影响明细按 `impact.affected_orders` 返回已确认变化的邻居及前后顺位。事件未记录的原优先级、工位或顺位为 `null`。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)
