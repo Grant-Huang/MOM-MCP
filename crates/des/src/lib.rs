@@ -100,6 +100,12 @@ pub enum Candidate {
         kind: String,
         payload: Value,
     },
+    /// Schedule a fact at a deterministic offset from the current DES clock.
+    After {
+        kind: String,
+        minutes: u64,
+        payload: Value,
+    },
     Delayed {
         kind: String,
         stream: String,
@@ -248,6 +254,13 @@ impl Timeline {
         for item in candidates {
             match item {
                 Candidate::Immediate { kind, payload } => self.push(0, kind, payload, None),
+                Candidate::After {
+                    kind,
+                    minutes,
+                    payload,
+                } => {
+                    self.push(minutes, kind, payload, None);
+                }
                 Candidate::Delayed {
                     kind,
                     stream,

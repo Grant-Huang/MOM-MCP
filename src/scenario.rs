@@ -38,6 +38,8 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     equipment_facts: Option<equipment_facts::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    warehouse_calendar: Option<crate::warehouse_calendar::Calendar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     order_arrival_template: Option<String>,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
@@ -65,6 +67,17 @@ pub struct Definition {
 }
 
 impl Definition {
+    fn runtime_model(
+        &self,
+    ) -> anyhow::Result<crate::warehouse_calendar::Scheduled<Box<dyn mom_des::Model>>> {
+        let model = simulation::load_model(&self.model, self.model_version, &self.model_parameters)
+            .map_err(anyhow::Error::msg)?;
+        Ok(crate::warehouse_calendar::Scheduled::new(
+            model,
+            self.warehouse_calendar.clone(),
+        ))
+    }
+
     fn dispatch_rejection(
         &self,
         settings: Option<&RunSettings>,
@@ -404,6 +417,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             "CNC asset must identify an eligible machining device in an equipment-enabled topology"
         );
     }
+    if let Some(calendar) = &definition.warehouse_calendar {
+        calendar.validate()?;
+    }
     anyhow::ensure!(definition.event_rules.len() <= 64, "too many event_rules");
     for (index, rule) in definition.event_rules.iter().enumerate() {
         anyhow::ensure!(
@@ -421,6 +437,10 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                         | equipment_facts::REPAIR_COMPLETED
                 ),
             "event_rules[{index}].event is reserved for equipment facts"
+        );
+        anyhow::ensure!(
+            rule.event != crate::warehouse_calendar::EVENT,
+            "event_rules[{index}].event is reserved for the warehouse calendar"
         );
         anyhow::ensure!(rule.delay.valid(), "invalid event_rules[{index}].delay");
     }
@@ -2370,26 +2390,17 @@ impl Scenarios {
             name,
             "advance_to" | "advance_run" | "intervene_run" | "inspect_run"
         ) {
-            let model = simulation::load_model(
-                &definition.model,
-                definition.model_version,
-                &definition.model_parameters,
-            )
-            .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-            let mut state = Simulation::restore_or_start(
-                stored,
-                &seed,
-                &definition.event_rules,
-                model.as_ref(),
-            )?;
+            let model = definition.runtime_model()?;
+            let mut state =
+                Simulation::restore_or_start(stored, &seed, &definition.event_rules, &model)?;
             let committed_events = state.timeline.events.len();
             if name == "inspect_run" {
                 let replay_verified =
-                    state.verify_replay(seed.parse()?, &definition.event_rules, model.as_ref())?;
+                    state.verify_replay(seed.parse()?, &definition.event_rules, &model)?;
                 return Ok(Ok(
                     json!({"ok":true,"seed":seed,"definition":definition,"model":definition.model,
                     "model_version":definition.model_version,"engine_version":env!("CARGO_PKG_VERSION"),
-                    "diagnosis":model.diagnosis(),"replay_verified":replay_verified,"replay":state}),
+                    "diagnosis":model.base.diagnosis(),"replay_verified":replay_verified,"replay":state}),
                 ));
             }
 
@@ -2466,7 +2477,7 @@ impl Scenarios {
             {
                 return Ok(Err(reject("INTERVENTION_UNSUPPORTED", "action")));
             }
-            let stop = match state.execute(command, &definition.event_rules, model.as_ref()) {
+            let stop = match state.execute(command, &definition.event_rules, &model) {
                 Ok(stop) => stop,
                 Err(code) => {
                     return Ok(Err(reject(
@@ -2999,17 +3010,12 @@ impl Scenarios {
                 && machining.is_some_and(|setup| !setup.first_article_facts)
                 && action == Action::CompleteInspection
             {
-                let model = simulation::load_model(
-                    &definition.model,
-                    definition.model_version,
-                    &definition.model_parameters,
-                )
-                .map_err(anyhow::Error::msg)?;
+                let model = definition.runtime_model()?;
                 Some(Simulation::restore_or_start(
                     stored.take(),
                     &seed,
                     &definition.event_rules,
-                    model.as_ref(),
+                    &model,
                 )?)
             } else {
                 None
@@ -3021,17 +3027,12 @@ impl Scenarios {
                 .map(|_| {
                     |tx: &Transaction<'_>, payload: Value| -> anyhow::Result<()> {
                         use crate::quality_facts::{Fact, Kind};
-                        let model = simulation::load_model(
-                            &definition.model,
-                            definition.model_version,
-                            &definition.model_parameters,
-                        )
-                        .map_err(anyhow::Error::msg)?;
+                        let model = definition.runtime_model()?;
                         let mut state = Simulation::restore_or_start(
                             stored,
                             &seed,
                             &definition.event_rules,
-                            model.as_ref(),
+                            &model,
                         )?;
                         let first_article_failed = payload["stage"] == "first"
                             && payload["inspection_type"] == "first_article"
@@ -3049,7 +3050,7 @@ impl Scenarios {
                             .execute(
                                 Command::ObserveQuality { facts },
                                 &definition.event_rules,
-                                model.as_ref(),
+                                &model,
                             )
                             .map_err(anyhow::Error::msg)?;
                         tx.execute(
@@ -3150,18 +3151,9 @@ impl Scenarios {
             {
                 return Ok(Err(reject(code, "asset")));
             }
-            let model = simulation::load_model(
-                &definition.model,
-                definition.model_version,
-                &definition.model_parameters,
-            )
-            .map_err(anyhow::Error::msg)?;
-            let mut state = Simulation::restore_or_start(
-                stored,
-                &seed,
-                &definition.event_rules,
-                model.as_ref(),
-            )?;
+            let model = definition.runtime_model()?;
+            let mut state =
+                Simulation::restore_or_start(stored, &seed, &definition.event_rules, &model)?;
             if component_repair && state.equipment.is_none() {
                 return Ok(Err(reject("INVALID_STATE", "asset")));
             }
@@ -3174,7 +3166,7 @@ impl Scenarios {
                     action: "maintenance".into(),
                 }
             };
-            if let Err(code) = state.execute(command, &definition.event_rules, model.as_ref()) {
+            if let Err(code) = state.execute(command, &definition.event_rules, &model) {
                 return Ok(Err(reject(code, "asset")));
             }
             tx.execute("INSERT INTO des_runs (run,state) VALUES (?1,?2) ON CONFLICT(run) DO UPDATE SET state=excluded.state",
@@ -3350,18 +3342,9 @@ impl Scenarios {
             let mut apply_item: Box<
                 dyn FnMut(&Map<String, Value>, i64) -> anyhow::Result<(Value, bool)>,
             > = if let Some(setup) = &definition.assembly {
-                let model = simulation::load_model(
-                    &definition.model,
-                    definition.model_version,
-                    &definition.model_parameters,
-                )
-                .map_err(anyhow::Error::msg)?;
-                let mut simulation = Simulation::restore_or_start(
-                    stored,
-                    &seed,
-                    &definition.event_rules,
-                    model.as_ref(),
-                )?;
+                let model = definition.runtime_model()?;
+                let mut simulation =
+                    Simulation::restore_or_start(stored, &seed, &definition.event_rules, &model)?;
                 let tx = &tx;
                 let rules = &definition.event_rules;
                 Box::new(move |args, version| {
@@ -3375,7 +3358,7 @@ impl Scenarios {
                         true,
                         &mut simulation,
                         rules,
-                        model.as_ref(),
+                        &model,
                     )
                 })
             } else if let Some(setup) = &definition.manufacturing {
@@ -3508,18 +3491,9 @@ impl Scenarios {
             let Some(setup) = &definition.assembly else {
                 return Ok(Err(reject("TOOL_UNAVAILABLE", "name")));
             };
-            let model = simulation::load_model(
-                &definition.model,
-                definition.model_version,
-                &definition.model_parameters,
-            )
-            .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-            let mut simulation = Simulation::restore_or_start(
-                stored,
-                &seed,
-                &definition.event_rules,
-                model.as_ref(),
-            )?;
+            let model = definition.runtime_model()?;
+            let mut simulation =
+                Simulation::restore_or_start(stored, &seed, &definition.event_rules, &model)?;
             let (mut response, changed) = crate::assembly::invoke(
                 &tx,
                 run,
@@ -3530,7 +3504,7 @@ impl Scenarios {
                 definition.capabilities.contains(&Action::ReleaseWorkOrder),
                 &mut simulation,
                 &definition.event_rules,
-                model.as_ref(),
+                &model,
             )?;
             if changed {
                 if let Some(rejection) =

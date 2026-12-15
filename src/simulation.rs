@@ -536,7 +536,9 @@ impl Simulation {
                     && (event.kind != crate::quality_facts::FIRST_ARTICLE_FAILED || bound)
                     && !matches!(
                         event.kind.as_str(),
-                        equipment_facts::STATE_CHANGES | equipment_facts::CALENDAR_BOUNDARIES
+                        equipment_facts::STATE_CHANGES
+                            | equipment_facts::CALENDAR_BOUNDARIES
+                            | crate::warehouse_calendar::EVENT
                     )
                     && (bound || !equipment_facts::is_component_event(event)))
         };

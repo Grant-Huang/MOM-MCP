@@ -18877,3 +18877,394 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn p25_38_warehouse_calendar_replays_receipts_and_due_replenishment() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("warehouse-calendar.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-warehouse-calendar");
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["arrival_lot_sizes"] = json!([4, 6]);
+    definition["event_rules"] = json!([
+        {"event":"receipt_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}},
+        {"event":"work_order_arrival","delay":{"distribution":"uniform","min_minutes":600.1,"max_minutes":600.2}},
+    ]);
+    definition["warehouse_calendar"] = json!({
+        "receipts":{
+            "STEEL":{"item_id":"STEEL","quantity":"6","unit":"each","location":"RAW-01",
+                "first_day":0,"last_day":6,"minute_of_day":30,
+                "exceptions":{"2":{"action":"cancel"},"3":{"action":"delay","delay_minutes":1455}}},
+            "COOLANT":{"item_id":"COOLANT","quantity":"2.5","unit":"liter","location":"RAW-02",
+                "first_day":1,"last_day":5,"every_days":2,"minute_of_day":60}
+        },
+        "replenishments":{
+            "LINE-FILL-0":{"item_id":"STEEL","lot_id":"IN-STEEL-D0","quantity":"2","unit":"each",
+                "from_location":"RAW-01","to_location":"LINE-01","day":0,"minute_of_day":30},
+            "LINE-FILL-3":{"item_id":"STEEL","lot_id":"IN-STEEL-D3","quantity":"4","unit":"each",
+                "from_location":"RAW-01","to_location":"LINE-01","day":3,"minute_of_day":30}
+        }
+    });
+    for (field, value) in [
+        ("minute_of_day", json!(1440)),
+        ("every_days", json!(0)),
+        ("quantity", json!("0.5")),
+        (
+            "exceptions",
+            json!({"2":{"action":"delay","delay_minutes":0}}),
+        ),
+        ("exceptions", json!({"7":{"action":"cancel"}})),
+    ] {
+        let mut invalid = definition.clone();
+        invalid["warehouse_calendar"]["receipts"]["STEEL"][field] = value;
+        assert!(
+            !register_definition(&db, invalid).status.success(),
+            "{field}"
+        );
+    }
+    let mut invalid = definition.clone();
+    invalid["warehouse_calendar"]["replenishments"]["LINE-FILL-0"]["to_location"] = json!("RAW-01");
+    assert!(!register_definition(&db, invalid).status.success());
+    invalid = definition.clone();
+    invalid["event_rules"][0]["event"] = json!("warehouse_calendar_tick");
+    assert!(!register_definition(&db, invalid).status.success());
+
+    let calendar = definition["warehouse_calendar"].clone();
+    let rules = definition["event_rules"].clone();
+    let result = register_definition(&db, definition.clone());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    definition["version"] = json!(2);
+    definition["warehouse_calendar"]["receipts"]["STEEL"]["exceptions"] = json!({});
+    let result = register_definition(&db, definition);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let start = async |version, key| {
+        let base = call(
+            &host,
+            "open_scenario",
+            json!({"scenario_id":"wa-warehouse-calendar","version":version}),
+        )
+        .await;
+        assert_eq!(base["ok"], true, "{base}");
+        let seeded = call(
+            &host,
+            "open_from_base",
+            json!({"run_id":base["run_id"],"seed":43,"idempotency_key":key}),
+        )
+        .await;
+        assert_eq!(seeded["ok"], true, "{seeded}");
+        seeded["run_id"].clone()
+    };
+    let changed = start(1, "calendar-adjusted").await;
+    let normal = start(2, "calendar-normal").await;
+
+    for run in [&changed, &normal] {
+        for minute in 1..=30 {
+            let moved = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(moved["committed_minute"], minute, "{moved}");
+        }
+        let inventory = business(&host, run, "mes_status", json!({"work_order":"WO-1"})).await;
+        assert_eq!(inventory["on_hand"], 10, "{inventory}");
+    }
+
+    let advance_window = async |run: &Value, from: u64, to: u64| {
+        let result = call(
+            &control,
+            "advance_run",
+            json!({"run_id":run,"max_minutes":to-from,"max_events":100}),
+        )
+        .await;
+        assert_eq!(result["clock"], to, "{result}");
+    };
+    let checkpoint = 3 * 1440 + 30;
+    for run in [&changed, &normal] {
+        advance_window(run, 30, checkpoint).await;
+    }
+    let inspect = async |run: &Value| {
+        let info = call(&control, "inspect_run", json!({"run_id":run})).await;
+        assert_eq!(info["replay_verified"], true, "{info}");
+        info
+    };
+    let before = inspect(&changed).await;
+    let baseline = inspect(&normal).await;
+    let events = |result: &Value| {
+        result["replay"]["timeline"]["events"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let arrived_steel = |events: &[Value]| {
+        events
+            .iter()
+            .filter_map(|event| event["payload"]["receipts"].as_array())
+            .flatten()
+            .filter(|receipt| receipt["item_id"] == "STEEL")
+            .map(|receipt| {
+                receipt["quantity"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .sum::<u64>()
+    };
+    // The downstream projection can reconcile a 12-piece gap at the deadline.
+    // Only actual receipts contribute. The delay notice and due transfer add no stock.
+    assert_eq!(arrived_steel(&events(&before)), 12);
+    assert_eq!(arrived_steel(&events(&baseline)), 24);
+
+    let state = call(&host, "get_run", json!({"run_id":changed})).await;
+    let snapshot = call(
+        &host,
+        "save_snapshot",
+        json!({"run_id":changed,
+        "expected_committed_minute":checkpoint,"expected_event_cursor":state["event_cursor"],
+        "expected_business_cursor":state["cursor"],"idempotency_key":"pending-delayed-receipt"}),
+    )
+    .await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":snapshot["snapshot_id"],"idempotency_key":"calendar-fork"
+        }),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let fork = &fork["run_id"];
+    for run in [&changed, &normal, fork] {
+        advance_window(run, checkpoint, 10080).await;
+    }
+    let actual = inspect(&changed).await;
+    assert_eq!(actual["replay"], inspect(fork).await["replay"]);
+    let actual = events(&actual);
+    let baseline = events(&inspect(&normal).await);
+    assert_eq!(arrived_steel(&actual), 36);
+    assert_eq!(arrived_steel(&baseline), 42);
+    let older_rules = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event["kind"].as_str(),
+                    Some("receipt_arrival" | "work_order_arrival")
+                )
+            })
+            .map(|event| json!([event["kind"], event["minute"], event["payload"]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(older_rules(&actual), older_rules(&baseline));
+    assert_eq!(older_rules(&actual)[0], json!(["receipt_arrival", 7, null]));
+    let tick = |at| {
+        actual
+            .iter()
+            .find(|event| event["minute"] == at && event["kind"] == "warehouse_calendar_tick")
+            .unwrap()
+    };
+    assert_eq!(tick(30)["payload"]["receipts"][0]["lot_id"], "IN-STEEL-D0");
+    assert_eq!(
+        tick(30)["payload"]["replenishments"][0],
+        json!({
+            "transfer_id":"LINE-FILL-0","item_id":"STEEL","lot_id":"IN-STEEL-D0","quantity":"2",
+            "unit":"each","from_location":"RAW-01","to_location":"LINE-01"
+        })
+    );
+    assert_eq!(
+        tick(1500)["payload"]["receipts"][0],
+        json!({
+            "schedule_id":"COOLANT","item_id":"COOLANT","lot_id":"IN-COOLANT-D1","quantity":"2.5",
+            "unit":"liter","location":"RAW-02","planned_minute":1500
+        })
+    );
+    let cancelled = &tick(2910)["payload"]["receipt_adjustments"][0];
+    assert_eq!(cancelled["action"], "cancelled");
+    assert!(cancelled["revised_minute"].is_null());
+    assert!(tick(2910)["payload"].get("receipts").is_none());
+    let delayed = &tick(checkpoint)["payload"]["receipt_adjustments"][0];
+    assert_eq!(delayed["action"], "delayed");
+    assert_eq!(delayed["revised_minute"], 5805);
+    assert_eq!(
+        tick(checkpoint)["payload"]["replenishments"][0]["lot_id"],
+        "IN-STEEL-D3"
+    );
+    assert_eq!(
+        tick(5805)["payload"]["receipts"][0]["lot_id"],
+        "IN-STEEL-D3"
+    );
+    assert_eq!(
+        tick(5805)["payload"]["receipts"][0]["planned_minute"],
+        checkpoint
+    );
+
+    let (reader, _reader) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            changed.as_str().unwrap(),
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    assert!(
+        !reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "inspect_run")
+    );
+    assert_eq!(
+        call(&reader, "inspect_run", json!({"run_id":changed})).await["code"],
+        "UNKNOWN_TOOL"
+    );
+    for connection in [&host, &reader] {
+        let visible = call(
+            connection,
+            "read_events",
+            json!({"run_id":changed,"limit":100}),
+        )
+        .await;
+        let visible = visible["events"].as_array().unwrap();
+        assert!(
+            visible
+                .iter()
+                .any(|event| event["kind"] == "receipt_arrival")
+        );
+        assert!(
+            visible
+                .iter()
+                .all(|event| event["kind"] != "warehouse_calendar_tick")
+        );
+    }
+    assert_eq!(
+        call(&reader, "read_events", json!({"run_id":normal})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+    Box::pin(check_offline_warehouse_calendar(
+        &directory.path().join("offline-warehouse.sqlite"),
+        settings,
+        calendar,
+        rules,
+        &actual,
+    ))
+    .await;
+}
+
+async fn check_offline_warehouse_calendar(
+    db: &Path,
+    settings: &str,
+    calendar: Value,
+    rules: Value,
+    online_events: &[Value],
+) {
+    let mut definition = wa_device_fault_definition("wa-warehouse-offline");
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["warehouse_calendar"] = calendar;
+    definition["event_rules"] = rules;
+    let result = register_definition(db, definition);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (from, until) in [("0", "4350"), ("4350", "10080")] {
+        let result = Command::new(acceptance_binary())
+            .args(["offline-preheat", "--db"])
+            .arg(db)
+            .args([
+                "--scenario",
+                "wa-warehouse-offline",
+                "--seed",
+                "43",
+                "--end",
+                "10080",
+                "--fine-after",
+                "8640",
+                "--from",
+                from,
+                "--until",
+                until,
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let db = rusqlite::Connection::open(db).unwrap();
+    let mut query = db
+        .prepare("SELECT events FROM offline_preheat_segments ORDER BY start")
+        .unwrap();
+    let segments = query.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let warehouse_facts = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| event["kind"] == "warehouse_calendar_tick")
+            .map(|event| json!([event["minute"], event["payload"]]))
+            .collect::<Vec<_>>()
+    };
+    let mut offline_facts = Vec::new();
+    for segment in segments {
+        let events: Vec<Value> = serde_json::from_str(&segment.unwrap()).unwrap();
+        offline_facts.extend(warehouse_facts(&events));
+    }
+    assert_eq!(offline_facts, warehouse_facts(online_events));
+}
