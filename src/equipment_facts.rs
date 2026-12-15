@@ -45,6 +45,13 @@ pub(crate) struct Changeover {
 }
 
 impl Config {
+    pub(crate) fn fault_sources(&self) -> impl Iterator<Item = &str> {
+        self.devices
+            .iter()
+            .filter(|(_, device)| device.component.is_some())
+            .map(|(asset, _)| asset.as_str())
+    }
+
     pub fn validate(&self, eligible: &BTreeSet<&str>) -> anyhow::Result<()> {
         use crate::scenario::identifier;
         anyhow::ensure!(

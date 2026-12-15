@@ -194,6 +194,9 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn available(&self, access: ScenarioAccess, bound_read: bool) -> bool {
+        if crate::equipment_analysis::is_read(self.name) {
+            return access == ScenarioAccess::Execute;
+        }
         if self.name == PRODUCTION_TREND {
             return access == ScenarioAccess::Execute
                 || (access == ScenarioAccess::ReadOnly && bound_read);
@@ -1159,10 +1162,77 @@ pub fn production_trend_spec() -> Spec {
     }
 }
 
+pub(crate) fn equipment_read_spec(name: &str) -> Spec {
+    use crate::equipment_analysis::{INTERVALS, OVERVIEW};
+    let (name, description) = if name == INTERVALS {
+        (
+            INTERVALS,
+            "Read equipment state intervals and evidence gaps",
+        )
+    } else {
+        (
+            OVERVIEW,
+            "Read equipment efficiency, reliability, maintenance and work center output",
+        )
+    };
+    let minute = json!({"type":"integer","minimum":0,"maximum":i64::MAX});
+    let mut properties = json!({
+        "from_minute":minute,"to_minute":minute,
+        "equipment_id":text(),"work_center_id":text(),"line_id":text(),
+        "cursor":{"type":"string","maxLength":512},
+        "limit":{"type":"integer","minimum":1,"maximum":100}
+    });
+    if name == INTERVALS {
+        properties.as_object_mut().unwrap().remove("work_center_id");
+        properties.as_object_mut().unwrap().remove("line_id");
+    }
+    let mut output = json!({
+        "ok":{"const":true},"run_id":text(),"committed_minute":minute,"event_cursor":minute,
+        "from_minute":minute,"to_minute":minute,"next_cursor":{"type":["string","null"]},
+        "items":{"type":"array","items":{"type":"object"}}
+    });
+    let mut required = vec![
+        "ok",
+        "run_id",
+        "committed_minute",
+        "event_cursor",
+        "from_minute",
+        "to_minute",
+        "next_cursor",
+        "items",
+    ];
+    if name == OVERVIEW {
+        output["site_id"] = text();
+        output["groups"] = json!({"type":"array","items":{"type":"object"}});
+        required.extend(["site_id", "groups"]);
+    }
+    Spec {
+        name,
+        description,
+        domain: "production",
+        effect: "read",
+        input: object(&["from_minute"], properties),
+        output: json!({"oneOf":[object(&required, output),
+            object(&["ok","code","field"],json!({"ok":{"const":false},"code":text(),"field":text()}))]}),
+        preconditions: &["production_site_run"],
+        side_effect: "none",
+        errors: &[
+            "RUN_NOT_FOUND",
+            "INVALID_ARGUMENT",
+            "INVALID_CURSOR",
+            "EQUIPMENT_NOT_FOUND",
+            "WORK_CENTER_NOT_FOUND",
+            "EQUIPMENT_ANALYSIS_UNAVAILABLE",
+        ],
+        visibility: "run",
+    }
+}
+
 pub fn search(
     capabilities: impl Iterator<Item = Action>,
     args: &Map<String, Value>,
     include_trend: bool,
+    include_equipment: bool,
 ) -> Vec<Value> {
     let query = args
         .get("query")
@@ -1173,6 +1243,9 @@ pub fn search(
     let mut results: Vec<_> = capabilities
         .map(|action| (action.spec(), action.keywords()))
         .chain(include_trend.then(|| (production_trend_spec(), PRODUCTION_TREND_KEYWORDS)))
+        .chain([crate::equipment_analysis::OVERVIEW, crate::equipment_analysis::INTERVALS]
+            .into_iter().filter(|_| include_equipment)
+            .map(|name| (equipment_read_spec(name), &["设备", "维修", "停机", "equipment"][..])))
         .filter_map(|(spec, keywords)| {
             if args.get("domain").is_some_and(|value| value != spec.domain)
                 || args.get("effect").is_some_and(|value| value != spec.effect)
@@ -1201,7 +1274,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 16] = [
+pub const NAMES: [&str; 18] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1211,6 +1284,8 @@ pub const NAMES: [&str; 16] = [
     "call_tool",
     "read_events",
     PRODUCTION_TREND,
+    crate::equipment_analysis::OVERVIEW,
+    crate::equipment_analysis::INTERVALS,
     "advance_to",
     "save_snapshot",
     "open_from_snapshot",
@@ -1291,6 +1366,13 @@ pub fn gateway(name: &str) -> Option<Gateway> {
                 }),
             ),
         ),
+        crate::equipment_analysis::OVERVIEW | crate::equipment_analysis::INTERVALS => {
+            let spec = equipment_read_spec(name);
+            let mut input = spec.input;
+            input["properties"]["run_id"] = text();
+            input["required"] = json!(["run_id", "from_minute"]);
+            (spec.name, spec.description, true, input)
+        }
         PRODUCTION_TREND => {
             let mut input = production_trend_input();
             input["properties"]["run_id"] = text();

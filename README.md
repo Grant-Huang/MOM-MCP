@@ -34,6 +34,8 @@ python3 scripts/start_mom_mcp.py \
 - 受信 CNC 场景可按设备重放八态切换、班次和计划停机边界，以及部件故障与纠正维修。绑定站点和单次运行的只读通道可读会签的故障维修字段。 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [480 分钟验收](docs/acceptance/P25.md#八态切换与部件故障维修)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
+本地受信执行连接可读取设备总览和状态区间。启用设备事实的机床可按已提交的八态切换对账。 [设备管理者看板](docs/acceptance/P25.md#设备管理者看板)
+
 ## 外部系统接入
 
 **接入路径为 `/MCP`，小写 `/mcp` 也可使用。** 这是采用 Streamable HTTP 的只读 MCP（模型上下文协议）端点。本地验收已通过，外部 HTTPS 域名和部署目标尚未配置。

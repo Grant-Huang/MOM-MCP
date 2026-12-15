@@ -106,3 +106,15 @@ python -B scripts/check_weekly_maintenance.py target/weekly-des/maintenance
 | 库存与产出 | 期初 2,550 件、补料 10 件、耗用 430 件、期末 2,130 件，差额零。合格入库 410 件。 |
 
 复跑证据校验值（SHA-256）为 `91228f4b2d89f3f1860e86c57afeb81603b3d153f1ec4fdef6095ceffc6e2c12`。
+
+## 设备管理者看板对账
+
+```sh
+cargo build --locked --bin mom-mcp
+python -B scripts/check_weekly_equipment_dashboard.py target/weekly-des/equipment-dashboard
+python -B scripts/check_weekly_equipment_dashboard.py target/weekly-des/equipment-facts --equipment-facts
+```
+
+使用种子 43 推进多设备 W-A 独立库，核对首班与七天窗口。将状态区间和缺口逐分钟对齐，将故障覆盖、恢复、计划重叠及他机完工与已提交事件对账。保养样本使用冻结计划。检验按工单回查，验证可计算设备的 OEE 三因子。快照恢复后再次读回两个窗口，并核对受信重放。使用 `--equipment-facts` 时，另外逐区间对账三台机床的 DES 切换批次。运行级绑定的越权调用拒绝、固定水位分页及维修幂等由 P25-30 和 P25-31 验证。
+
+实动采用已提交的 Mock 工序计时。缺少连续的实动历史、节拍或质量记录的设备保留相应空值。缺少切换来源的状态区间继续展示证据缺口。公开设备看板的授权另见 [#270](https://github.com/Grant-Huang/MOM-MCP/issues/270)。

@@ -198,6 +198,18 @@ impl RunSettings {
         }))
     }
 
+    pub(crate) fn staffed_minute(&self, center: &str, clock: u64) -> anyhow::Result<Option<bool>> {
+        let Some(configured) = self.work_center(center) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            configured.active
+                && self
+                    .active_shift(center, &self.local_time(clock)?)?
+                    .is_some(),
+        ))
+    }
+
     pub(crate) fn analysis_calendar(
         &self,
         equipment: &str,

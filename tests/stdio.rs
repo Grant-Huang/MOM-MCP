@@ -17094,22 +17094,54 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
         ])
     );
     assert_eq!(by_device.len(), 3);
-    for rows in by_device.values() {
+    for (device, rows) in &by_device {
         assert_eq!(rows[0].0, 0);
-        let intervals: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, (start, _))| {
-                let end = rows.get(index + 1).map(|(minute, _)| *minute);
-                (start, end, end.is_none())
-            })
-            .collect();
-        for pair in intervals.windows(2) {
-            assert_eq!(pair[0].1, Some(*pair[1].0));
-            assert!(!pair[0].2);
+        let query =
+            json!({"run_id":run,"equipment_id":device,"from_minute":0,"to_minute":480,"limit":100});
+        let dashboard = call(&host, "read_equipment_state_intervals", query.clone()).await;
+        assert_eq!(dashboard["committed_minute"], 480, "{dashboard}");
+        assert!(dashboard["next_cursor"].is_null(), "{dashboard}");
+        let items = dashboard["items"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            rows.iter().filter(|(start, _)| *start < 480).count()
+        );
+        let overview = call(&host, "read_equipment_overview", query).await;
+        let summary = &overview["items"][0]["states"];
+        let mut minutes = BTreeMap::new();
+        for (index, item) in items.iter().enumerate() {
+            let (start, change) = &rows[index];
+            let end = rows.get(index + 1).map(|(minute, _)| *minute);
+            let (state, reason) = match change["state"].as_str().unwrap() {
+                "waiting_material" => ("starved", json!({"material_id":change["material"]})),
+                "fault" => (
+                    "fault",
+                    json!({"component_id":change["component_id"],"fault_type":change["fault_type"]}),
+                ),
+                "changeover" => (
+                    "changeover",
+                    json!({"from_part":change["from_part"],"to_part":change["to_part"]}),
+                ),
+                state => (state, Value::Null),
+            };
+            assert_eq!(
+                item,
+                &json!({"equipment_id":device,"state":state,
+                "start_minute":start,"end_minute":end,"ongoing":end.is_none(),
+                "reason":reason,"reason_missing":false}),
+                "{change}"
+            );
+            *minutes.entry(state).or_insert(0) += end.unwrap_or(480) - start;
         }
-        let (start, end, in_progress) = intervals.last().unwrap();
-        assert!(**start <= 480 && end.is_none() && *in_progress);
+        assert_eq!(summary["unobserved_minutes"], 0, "{overview}");
+        for (state, count) in summary["minutes"].as_object().unwrap() {
+            assert_eq!(
+                *count,
+                minutes.get(state.as_str()).copied().unwrap_or(0),
+                "{overview}"
+            );
+        }
+        assert_eq!(minutes.values().sum::<u64>(), 480);
     }
     let vmc1 = &by_device["VMC-01"];
     for (minute, state) in [
@@ -17252,4 +17284,306 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
     )
     .await;
     assert_eq!(read(&wrong_site, &run).await["code"], "RUN_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
+    const OVERVIEW: &str = "read_equipment_overview";
+    const INTERVALS: &str = "read_equipment_state_intervals";
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("equipment-dashboard.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-equipment-dashboard";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["production_flow"]["lines"] = json!([{"id":"VMC-LINE","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("VMC-LINE");
+    for item in definition["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if item["work_center"] == "WA-VMC" {
+            item["equipment_type"] = json!("vertical_mill");
+        }
+    }
+    definition["analysis_plan"] = json!({
+        "planned_stops":{"VMC-01":[{"from_minute":7,"to_minute":8}]},
+        "preventive_tasks":{"VMC-01":[{"task_id":"SPINDLE-CHECK","due_minute":4}]},
+        "standards":[{"equipment_class":"vertical_mill","operation":"machining","route_version":"route-1",
+            "standard_cycle_seconds":240,"cycle_quantity":10,"quantity_unit":"件","standard_source_ref":"VMC-STD"}]
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let run_id = run.as_str().unwrap();
+    let (bound, _bound_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--world-read-run",
+            run_id,
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    for tool in [OVERVIEW, INTERVALS] {
+        assert!(
+            host.list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|item| item.name == tool)
+        );
+        assert!(
+            bound
+                .list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .all(|item| item.name != tool)
+        );
+        assert_eq!(
+            call(&bound, tool, json!({"run_id":run,"from_minute":0})).await["code"],
+            "UNKNOWN_TOOL"
+        );
+        assert_eq!(
+            call(&bound, "describe_tool", json!({"run_id":run,"name":tool})).await["code"],
+            "UNKNOWN_TOOL"
+        );
+        assert_eq!(
+            call(
+                &bound,
+                "call_tool",
+                json!({"run_id":run,"name":tool,"arguments":{"from_minute":0}})
+            )
+            .await["code"],
+            "UNKNOWN_TOOL"
+        );
+    }
+    let (other_site, _other_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    assert_eq!(
+        call(&other_site, OVERVIEW, json!({"run_id":run,"from_minute":0})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+    let search = json!({"run_id":run,"query":"设备"});
+    let discovered = call(&host, "search_tools", search.clone()).await;
+    assert!(
+        discovered["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == OVERVIEW)
+    );
+    let hidden = call(&bound, "search_tools", search).await;
+    assert!(
+        hidden["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"] != OVERVIEW)
+    );
+    assert_eq!(
+        call(&host, OVERVIEW, json!({"run_id":"unknown","from_minute":0})).await["code"],
+        "RUN_NOT_FOUND"
+    );
+
+    let advance = async |minute| {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        receipt
+    };
+    for minute in 1..=8 {
+        advance(minute).await;
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let filter = json!({"run_id":run,"equipment_id":"VMC-01","from_minute":0});
+    let at_eight = call(&host, INTERVALS, filter.clone()).await;
+    assert_eq!(at_eight["committed_minute"], 8, "{at_eight}");
+    let page = call(
+        &host,
+        INTERVALS,
+        json!({
+            "run_id":run,"equipment_id":"VMC-01","from_minute":0,"limit":1
+        }),
+    )
+    .await;
+    let ongoing = at_eight["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(ongoing["state"], "fault", "{at_eight}");
+    assert_eq!(ongoing["ongoing"], true, "{ongoing}");
+    assert!(ongoing["end_minute"].is_null());
+    assert_eq!(call(&host, "get_run", json!({"run_id":run})).await, before);
+
+    let repair = json!({"run_id":run,"name":"request_maintenance","authorization_ref":"approved",
+        "arguments":{"asset":"VMC-01","expected_cursor":before["cursor"],"idempotency_key":"once"}});
+    let accepted = call(&host, "call_tool", repair.clone()).await;
+    assert_eq!(accepted["status"], "maintenance_requested");
+    assert_eq!(call(&host, "call_tool", repair).await, accepted);
+    for minute in 9..=13 {
+        advance(minute).await;
+    }
+    let continued = call(
+        &host,
+        INTERVALS,
+        json!({
+            "run_id":run,"equipment_id":"VMC-01","from_minute":0,"cursor":page["next_cursor"]
+        }),
+    )
+    .await;
+    assert_eq!(continued["committed_minute"], 8, "{continued}");
+    assert_eq!(
+        continued["items"],
+        json!(at_eight["items"].as_array().unwrap()[1..])
+    );
+    assert_eq!(
+        call(
+            &host,
+            INTERVALS,
+            json!({
+                "run_id":run,"equipment_id":"VMC-02","from_minute":0,"cursor":page["next_cursor"]
+            })
+        )
+        .await["code"],
+        "INVALID_CURSOR"
+    );
+
+    let query = json!({"run_id":run,"work_center_id":"WA-VMC","from_minute":0});
+    let overview = call(&host, OVERVIEW, query.clone()).await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    let line = call(
+        &host,
+        OVERVIEW,
+        json!({
+            "run_id":run,"line_id":"VMC-LINE","from_minute":0
+        }),
+    )
+    .await;
+    assert_eq!(line["items"], overview["items"]);
+    assert_eq!(line["groups"][1]["line_id"], "VMC-LINE");
+    assert!(line["groups"][1]["work_center_id"].is_null());
+    let nested = call(
+        &host,
+        "call_tool",
+        json!({
+            "run_id":run,"name":OVERVIEW,"arguments":{"work_center_id":"WA-VMC","from_minute":0}
+        }),
+    )
+    .await;
+    assert_eq!(nested, overview);
+    let rows = overview["items"].as_array().unwrap();
+    let failed = rows
+        .iter()
+        .find(|row| row["equipment_id"] == "VMC-01")
+        .unwrap();
+    let healthy = rows
+        .iter()
+        .find(|row| row["equipment_id"] == "VMC-02")
+        .unwrap();
+    let events = call(&bound, "read_events", json!({"run_id":run,"limit":100})).await;
+    let event_minute = |kind| {
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == kind)
+            .unwrap()["minute"]
+            .as_u64()
+            .unwrap()
+    };
+    let stop = event_minute("cnc_equipment_stopped");
+    let restored = event_minute("cnc_repair_completed");
+    assert_eq!(
+        failed["reliability"]["fault_minutes"],
+        restored - stop,
+        "{failed}"
+    );
+    assert_eq!(
+        failed["reliability"]["mttr_minutes"],
+        json!((restored - stop) as f64)
+    );
+    assert_eq!(failed["reliability"]["planned_fault_overlap_minutes"], 1);
+    assert_eq!(failed["maintenance"]["repair_starts_by_type"]["unknown"], 1);
+    assert_eq!(
+        failed["maintenance"]["preventive_backlog"][0]["task_id"],
+        "SPINDLE-CHECK"
+    );
+    assert_eq!(
+        failed["maintenance"]["preventive_backlog"][0]["overdue_minutes"],
+        9
+    );
+    assert!(healthy["maintenance"]["preventive_backlog"].is_null());
+    assert!(healthy["reliability"]["mtbf_minutes"].is_null());
+    assert!(
+        healthy["output"]["quantity_during_peer_fault"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{healthy}"
+    );
+    assert!(
+        healthy["efficiency"]["performance"].as_f64().unwrap() > 0.0,
+        "{healthy}"
+    );
+
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let snapshot = call(&host, "save_snapshot", json!({
+        "run_id":run,"expected_committed_minute":status["clock"],"expected_event_cursor":status["event_cursor"],
+        "expected_business_cursor":status["cursor"],"idempotency_key":"dashboard"
+    })).await;
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":snapshot["snapshot_id"],"idempotency_key":"dashboard-fork"
+        }),
+    )
+    .await;
+    let reloaded = call(
+        &host,
+        OVERVIEW,
+        json!({
+            "run_id":fork["run_id"],"work_center_id":"WA-VMC","from_minute":0
+        }),
+    )
+    .await;
+    for key in ["items", "groups", "event_cursor", "committed_minute"] {
+        assert_eq!(reloaded[key], overview[key], "{key}: {reloaded}");
+    }
 }

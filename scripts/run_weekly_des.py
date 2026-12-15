@@ -141,7 +141,7 @@ def read_events(call, run, after, through):
     return records
 
 
-def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None):
+def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, event_call=None):
     with mcp(binary, "stdio", "--db", str(database), "--world-execute", *scope) as (call, _):
         base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
         run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
@@ -154,7 +154,7 @@ def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None):
             result = successful(call, "advance_to", run_id=run, target_minute=minute)
             require(result["committed_minute"] == minute, result)
             cursor = result["business_cursor"]
-            for event in read_events(call, run, after, result["event_cursor"]):
+            for event in read_events(event_call or call, run, after, result["event_cursor"]):
                 if event["kind"] == "cnc_equipment_stopped" and minute < end:
                     asset = event["payload"]["asset"]
                     repair = successful(

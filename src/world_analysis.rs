@@ -38,6 +38,8 @@ pub(crate) struct Plan {
     standards: Vec<Standard>,
     #[serde(default)]
     planned_stops: BTreeMap<String, Vec<Window>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preventive_tasks: BTreeMap<String, Vec<PreventiveTask>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,6 +59,13 @@ struct Standard {
     cycle_quantity: u64,
     quantity_unit: String,
     standard_source_ref: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreventiveTask {
+    pub task_id: String,
+    pub due_minute: u64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -104,6 +113,16 @@ impl Plan {
                 "invalid planned stop windows"
             );
         }
+        for (device, tasks) in &self.preventive_tasks {
+            let mut seen = BTreeSet::new();
+            anyhow::ensure!(
+                identifier(device)
+                    && tasks
+                        .iter()
+                        .all(|task| identifier(&task.task_id) && seen.insert(&task.task_id)),
+                "invalid or duplicate preventive maintenance task"
+            );
+        }
         Ok(())
     }
 
@@ -114,6 +133,18 @@ impl Plan {
             .rev()
             .find(|row| row.effective_minute <= minute)?
             .due_minute
+    }
+
+    pub(crate) fn preventive_tasks(&self, device: &str) -> Option<&[PreventiveTask]> {
+        self.preventive_tasks.get(device).map(Vec::as_slice)
+    }
+
+    pub(crate) fn ideal_seconds(&self, class: &str, operation: &str, route: &str) -> Option<f64> {
+        let row = self.standards.iter().find(|row| {
+            row.equipment_class == class && row.operation == operation && row.route_version == route
+        })?;
+        (row.quantity_unit == "件" || row.quantity_unit == "each")
+            .then_some(row.standard_cycle_seconds as f64 / row.cycle_quantity as f64)
     }
 
     pub(crate) fn stops(&self, device: &str) -> Option<&[Window]> {
