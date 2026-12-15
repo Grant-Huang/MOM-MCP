@@ -21314,12 +21314,36 @@ async fn p25_48_lean_flow_and_overview_reads() {
         overview["waiting"]["changeover_minutes"].as_u64().unwrap() >= 2,
         "{overview}"
     );
-    assert!(overview["oee"].is_null(), "{overview}");
+    assert!(overview["oee"].is_object(), "{overview}");
+    assert!(overview["gaps"]["oee"].is_null(), "{overview}");
     assert_eq!(
-        overview["gaps"]["oee"], "equipment_overview_not_assembled",
+        overview["gaps"]["available"], "warehouse_overview_not_assembled",
+        "{overview}"
+    );
+    assert_eq!(
+        overview["gaps"]["fpy"], "quality_overview_not_assembled",
         "{overview}"
     );
     assert!(overview["gaps"]["delivery"].is_null(), "{overview}");
+    assert!(overview["gaps"]["wip"].is_null(), "{overview}");
+    assert!(
+        overview["wip"]["overdue_open_order_count"].is_number(),
+        "{overview}"
+    );
+    assert!(
+        overview["bottleneck"]["waiting_material_minutes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{overview}"
+    );
+    assert!(
+        overview["bottleneck"]["equipment_waiting_material_minutes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{overview}"
+    );
     assert!(overview["delivery"]["due_orders"].is_number(), "{overview}");
     assert!(
         overview["delivery"]["missing_due"].as_u64().unwrap() >= 1,
@@ -21378,4 +21402,76 @@ async fn p25_48_lean_flow_and_overview_reads() {
     )
     .await;
     assert_eq!(denied["code"], "UNKNOWN_TOOL", "{denied}");
+}
+
+#[tokio::test]
+async fn p25_49_planning_stage_attribution_on_open_orders() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lean-stage-cause.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-lean-stage-cause");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    definition["equipment_facts"] = json!({"devices":{"VMC-01":{},"VMC-02":{},"VMC-03":{}}});
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":1}]}});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let host_flags = [
+        "--world-execute",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    let base = open(&host, "wa-lean-stage-cause").await;
+    let opened = call(
+        &host,
+        "open_from_base",
+        json!({"run_id":base,"seed":43,"idempotency_key":"lean-stage-cause"}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].clone();
+    for minute in 1..=6 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let orders = call(
+        &host,
+        "read_planning_orders",
+        json!({"run_id":run,"view":"all"}),
+    )
+    .await;
+    assert_eq!(orders["ok"], true, "{orders}");
+    let items = orders["items"].as_array().unwrap();
+    let staged: Vec<_> = items
+        .iter()
+        .filter(|row| row["current_stage"].as_str() == Some("waiting_material"))
+        .collect();
+    assert!(!staged.is_empty(), "{orders}");
+    assert!(
+        staged.iter().any(|row| row["cause"] == "material_shortage"),
+        "{orders}"
+    );
 }
