@@ -29,6 +29,7 @@ mod settings;
 mod settings_drafts;
 mod settings_structure;
 mod settings_versions;
+mod shift_capacity;
 mod simulation;
 mod smt;
 mod snapshots;
@@ -194,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
                     world_analysis::Access {
                         analysis: world_analysis_reads,
                         equipment: world_equipment_list,
+                        shift_capacity: false,
                     },
                 )?
                 .serve(rmcp::transport::stdio())

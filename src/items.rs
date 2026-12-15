@@ -305,6 +305,14 @@ fn item(tx: &Transaction<'_>, run: &str, id: &str) -> rusqlite::Result<Option<It
     .optional()
 }
 
+pub(crate) fn registered_unit(
+    tx: &Transaction<'_>,
+    run: &str,
+    id: &str,
+) -> rusqlite::Result<Option<String>> {
+    Ok(item(tx, run, id)?.map(|item| item.base_unit))
+}
+
 pub(crate) fn invoke(
     tx: Transaction<'_>,
     run: &str,

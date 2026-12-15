@@ -227,6 +227,18 @@ impl<'a> Maintenance<'a> {
     }
 }
 
+pub(crate) fn fault_windows(events: &[Event], equipment: &str, clock: u64) -> Vec<(u64, u64)> {
+    Maintenance::from_events(
+        events
+            .iter()
+            .filter(|event| event.payload["asset"] == equipment),
+    )
+    .fault_spans(clock)
+    .into_iter()
+    .map(|span| (span.start, span.end))
+    .collect()
+}
+
 const STATES: [&str; 8] = [
     "running",
     "idle",

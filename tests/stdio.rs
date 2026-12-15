@@ -18416,3 +18416,220 @@ async fn assert_quality_batch_impact(
     assert_eq!(released["items"][0]["held"], false, "{released}");
     assert!(released["items"][0]["released_cursor"].is_number());
 }
+
+#[tokio::test]
+async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("runs.sqlite3");
+    let settings = temp.path().join("settings.sqlite3");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-shift-capacity";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    for center in definition["production_flow"]["work_centers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if matches!(center["id"].as_str(), Some("WA-VMC" | "WA-ASM")) {
+            center["line"] = json!("LINE-A");
+        }
+    }
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    let baseline = json!({
+        "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+        "product":"FRAME","routing_version":"route-1","demand_quantity":115,
+        "plan_version":"DEMAND-1","work_order":"WO-1",
+        "processes":[
+            {"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"],
+                "enabled_devices":1,"devices_per_person":{"value":2,"evidence":"ATTEND-1"}},"headcount":1},
+            {"id":"assembly","mode":{"kind":"labor","labor_minutes_per_unit":2,"standard_source_ref":"LABOR-1"},"headcount":1}
+        ],
+        "personnel_pools":[{"id":"TEAM-A","headcount":2,"skills":["machining","assembly"],
+            "available":[{"start":0,"end":480}]}],"qualification_source":"SKILLS-1"
+    });
+    let mut partial = baseline.clone();
+    partial["local_date"] = json!("2026-03-09");
+    partial["routing_version"] = json!("route-2");
+    partial.as_object_mut().unwrap().remove("personnel_pools");
+    partial["processes"][1]["mode"] = json!({"kind":"labor"});
+    definition["analysis_plan"] = json!({
+        "due":{"WO-1":[{"effective_minute":0,"due_minute":60}]},
+        "standards":[{"equipment_class":"vertical_mill","operation":"machining","route_version":"route-1",
+            "standard_cycle_seconds":180,"cycle_quantity":2,"quantity_unit":"each","standard_source_ref":"CYCLE-1"}],
+        "planned_stops":{"VMC-01":[{"from_minute":12,"to_minute":24}]},
+        "shift_capacity":[baseline,partial]
+    });
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let mut bad = definition.clone();
+    bad["version"] = json!(2);
+    bad["analysis_plan"]["shift_capacity"][0]["personnel_pools"][0]["headcount"] = json!(501);
+    assert!(!register_definition(&db, bad).status.success());
+    let mut bad = definition;
+    bad["version"] = json!(2);
+    bad["analysis_plan"]["shift_capacity"][0]["personnel_pools"][0]["personal_name"] =
+        json!("person");
+    assert!(!register_definition(&db, bad).status.success());
+
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+            "--production-start",
+            "2026-03-08T08:00:00Z",
+        ],
+    )
+    .await;
+    let run = open(&host, scenario).await;
+    let args = [
+        "--world-protocol",
+        "--world-run",
+        run.as_str().unwrap(),
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (legacy, _legacy) = connect_with_flags(&db, "0", &args).await;
+    let names = legacy.peer().list_tools(None).await.unwrap().tools;
+    assert!(!names.iter().any(|tool| tool.name == "world.query"));
+    let (client, _client) =
+        connect_with_flags(&db, "0", &[&args[..], &["--world-analysis-reads"]].concat()).await;
+    let card = call(&client, "world.describe", json!({})).await;
+    let operation = "mes.production.read_shift_capacity_snapshot";
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    let declaration = ops.iter().find(|entry| entry["id"] == operation).unwrap();
+    assert_eq!(declaration["produces"], "shift_capacity_snapshot@1");
+    assert_eq!(declaration["kind"], "query");
+    let query = async |arguments| {
+        call(
+            &client,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await
+    };
+    let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    assert_eq!(query(selection.clone()).await["code"], "WORLD_UNAVAILABLE");
+
+    let item = call(&host,"call_tool",json!({"run_id":run,"name":"create_item","authorization_ref":"approve-product",
+        "arguments":{"item_id":"FRAME","base_unit":"each","expected_cursor":0,"idempotency_key":"product"}})).await;
+    assert_eq!(item["ok"], true, "{item}");
+    for minute in 1..=10 {
+        let accepted = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(accepted["committed_minute"], minute, "{accepted}");
+    }
+    let waterline = call(&host, "get_run", json!({"run_id":run})).await;
+    let output = query(selection.clone()).await;
+    assert_eq!(output["ok"], true, "{output}");
+    assert_eq!(output["as_of"], "2026-03-08T00:10:00-08:00");
+    let snapshot = &output["data"];
+    assert_eq!(snapshot["asOf"], output["as_of"]);
+    assert_eq!(
+        snapshot["shift"],
+        json!({"id":"SHIFT-0","start":"2026-03-08T00:00:00-08:00",
+        "end":"2026-03-08T23:59:00-07:00","timezone":"America/Vancouver"})
+    );
+    assert_eq!(
+        snapshot["product"],
+        json!({"id":"FRAME","routingVersion":"route-1","unit":"each"})
+    );
+    assert_eq!(
+        snapshot["demand"],
+        json!({"quantity":115.0,"unit":"each","planVersion":"DEMAND-1","dueAt":"2026-03-08T01:00:00-08:00"})
+    );
+    assert_eq!(
+        snapshot["processes"][0]["cycleTime"],
+        json!({"value":90.0,"unit":"sec/unit"})
+    );
+    assert_eq!(snapshot["processes"][0]["standardTimeSource"], "CYCLE-1");
+    assert_eq!(
+        snapshot["processes"][0]["devicesPerPerson"],
+        json!({"value":2,"evidence":"ATTEND-1"})
+    );
+    assert_eq!(
+        snapshot["processes"][1]["laborTime"],
+        json!({"value":2.0,"unit":"person-min/unit"})
+    );
+    assert_eq!(
+        snapshot["currentAllocation"]["processes"]["machining"],
+        json!({"headcount":1,"enabledDevices":1})
+    );
+    assert_eq!(snapshot["personnel"]["pools"][0]["headcount"], 2);
+    assert!(snapshot["personnel"].get("roster").is_none());
+    let deductions = snapshot["devices"][0]["calendar"]["deductions"]
+        .as_array()
+        .unwrap();
+    assert!(
+        deductions
+            .iter()
+            .any(|row| row["kind"] == "planned_downtime"
+                && row["end"] == "2026-03-08T00:24:00-08:00"),
+        "{deductions:?}"
+    );
+    assert!(
+        deductions
+            .iter()
+            .any(|row| row["kind"] == "breakdown" && row["end"] == output["as_of"]),
+        "{deductions:?}"
+    );
+
+    let events = call(
+        &client,
+        "world.subscribe",
+        json!({"cursor":snapshot["shiftEventCursor"]}),
+    )
+    .await;
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "cnc_equipment_stopped")
+    );
+    assert_eq!(query(selection.clone()).await, output);
+    let partial = query(json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"})).await;
+    assert_eq!(partial["ok"], true, "{partial}");
+    assert!(partial["data"].get("personnel").is_none());
+    assert!(partial["data"].get("shiftEventCursor").is_none());
+    assert!(partial["data"]["processes"][0].get("cycleTime").is_none());
+    assert!(partial["data"]["processes"][1].get("laborTime").is_none());
+    let mut crossed = selection;
+    crossed["run_id"] = json!("other-run");
+    assert_eq!(query(crossed).await["code"], "INVALID_ARGUMENT");
+    assert_eq!(
+        query(json!({"line":"LINE-B","shift":"SHIFT-0","local_date":"2026-03-08"})).await["code"],
+        "NOT_VISIBLE"
+    );
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":run})).await,
+        waterline
+    );
+    if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
+        let path = std::path::Path::new(&folder).join("p25-36-shift-capacity.json");
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"complete":output,"missing":partial})).unwrap(),
+        )
+        .unwrap();
+    }
+}
