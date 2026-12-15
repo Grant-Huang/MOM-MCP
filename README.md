@@ -264,3 +264,5 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 下一轮见 [五行业 MES 工具链扩展计划](docs/MES_EXPANSION_PLAN.md) 和 [P8 验收](docs/acceptance/P8.md)。
 
 质量桌面的 CNC 场景可启用首件失败和自动检验返工证据。P25-32 与 P25-33 验证首次检验、设备占用、复检入库或报废，以及快照重放。 [质量桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md)
+
+质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-41 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)

@@ -217,3 +217,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 带冻结站点设置且配置了 `warehouse_plan` 的运行，在受信执行连接中提供 `read_warehouse_overview`、`read_stock_position`、`read_inventory_window`、`read_material_readiness` 和 `read_inventory_cycle_count`。工具支持 `search_tools`、`describe_tool`、直接调用及 `call_tool`。嵌套查询沿用外层 `run_id`。绑定只读连接沿用既有字段清单。
 
 仓库余额和齐套以当前已提交业务水位为准。收发存按 `from_minute` 与 `to_minute` 裁切，最长七天。续页使用 `next_offset`，同时传入上一页返回的 `business_cursor` 和 `committed_minute`，分别作为 `at_business_cursor` 与 `at_committed_minute`。续页保持筛选条件和时间窗一致。站点、运行或水位不符时拒绝。数量以业务单位的十进制字符串表示，缺少相应证据时字段为空。 [仓库口径与查询说明](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md#mock-mes-投影与查询)
+
+## 质量返工汇总
+
+站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
