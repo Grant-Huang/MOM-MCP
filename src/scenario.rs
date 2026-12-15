@@ -1,3 +1,5 @@
+pub(crate) mod offline_preheat;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -78,6 +80,58 @@ impl Definition {
             Some(settings) => settings.dispatch_rejection(action, args, clock),
             None => Ok(None),
         }
+    }
+
+    fn project_timed_operations(
+        &self,
+        tx: &Transaction<'_>,
+        run: &str,
+        settings: Option<&RunSettings>,
+        minute: i64,
+        state: &mut Simulation,
+    ) -> anyhow::Result<Result<(), &'static str>> {
+        let setup = self.manufacturing.as_ref().expect("timed manufacturing");
+        let dispatch_rejection = |args: &Map<String, Value>| {
+            self.dispatch_rejection(settings, Action::DispatchOperation, args, minute as u64)
+        };
+        use simulation::TimedOperation;
+        for (operation, duration) in [
+            (TimedOperation::Machining, setup.machining_duration_minutes),
+            (TimedOperation::Assembly, setup.assembly_duration_minutes),
+            (
+                TimedOperation::Inspection,
+                setup
+                    .automatic_inspection
+                    .as_ref()
+                    .map(|inspection| inspection.duration_minutes),
+            ),
+        ] {
+            if duration.is_none() {
+                continue;
+            }
+            let completions = crate::mes::project_operation_completions(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                minute,
+                state.timeline.event_cursor() + 1,
+                operation,
+                &dispatch_rejection,
+            )?;
+            if let Err(code) = state.record_operation_completions(operation, completions) {
+                return Ok(Err(code));
+            }
+        }
+        crate::mes::project_operation_starts(
+            tx,
+            run,
+            setup,
+            &self.work_orders,
+            minute,
+            dispatch_rejection,
+        )?;
+        Ok(Ok(()))
     }
 
     fn factory_fingerprint(
@@ -2096,54 +2150,15 @@ impl Scenarios {
                 )?;
                 if setup.auto_start_arrivals
                     && let Some(minute) = target_minute
-                {
-                    let dispatch_rejection = |args: &Map<String, Value>| {
-                        definition.dispatch_rejection(
-                            snapshot.as_ref(),
-                            Action::DispatchOperation,
-                            args,
-                            minute as u64,
-                        )
-                    };
-                    use simulation::TimedOperation;
-                    for (operation, duration) in [
-                        (TimedOperation::Machining, setup.machining_duration_minutes),
-                        (TimedOperation::Assembly, setup.assembly_duration_minutes),
-                        (
-                            TimedOperation::Inspection,
-                            setup
-                                .automatic_inspection
-                                .as_ref()
-                                .map(|inspection| inspection.duration_minutes),
-                        ),
-                    ] {
-                        if duration.is_none() {
-                            continue;
-                        }
-                        let completions = crate::mes::project_operation_completions(
-                            &tx,
-                            run,
-                            setup,
-                            &definition.work_orders,
-                            minute,
-                            state.timeline.events.len() + 1,
-                            operation,
-                            &dispatch_rejection,
-                        )?;
-                        if let Err(code) =
-                            state.record_operation_completions(operation, completions)
-                        {
-                            return Ok(Err(reject(code, "target_minute")));
-                        }
-                    }
-                    crate::mes::project_operation_starts(
+                    && let Err(code) = definition.project_timed_operations(
                         &tx,
                         run,
-                        setup,
-                        &definition.work_orders,
+                        snapshot.as_ref(),
                         minute,
-                        dispatch_rejection,
-                    )?;
+                        &mut state,
+                    )?
+                {
+                    return Ok(Err(reject(code, "target_minute")));
                 }
             }
             if let Some(setup) = &definition.assembly {
