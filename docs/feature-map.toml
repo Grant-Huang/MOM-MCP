@@ -2117,6 +2117,14 @@ tests = { rust-integration = "p25_36_shift_capacity_snapshot_uses_registered_and
 id = "P25-37"
 phase = "P25"
 spec = "acceptance/P25.md"
+features = ["F02", "F05", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark" }
+
+[[case]]
+id = "P25-38"
+phase = "P25"
+spec = "acceptance/P25.md"
 features = ["F05", "F08", "F10", "F12"]
 layers = ["rust-integration"]
-tests = { rust-integration = "p25_37_warehouse_calendar_replays_receipts_and_due_replenishment" }
+tests = { rust-integration = "p25_38_warehouse_calendar_replays_receipts_and_due_replenishment" }

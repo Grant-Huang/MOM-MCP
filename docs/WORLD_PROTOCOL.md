@@ -182,3 +182,20 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 - 人数池只含班组编号、人数、资格工序和班内可用时段，合计最多 500 人。数字端点是距班次起点的实际分钟。缺班组、资格、节拍、人工工时或照看比时省略相应字段。大于 1 的照看比缺依据时保留已登记比值，由宿主标为无法核验。只有所有工序的实际分配人数和设备工序的启用设备数齐备，才返回 `currentAllocation`。
 - 班次以冻结站点时区换算为带偏移时刻。班内设备可用段取其各自工位日历，计划停机取 `analysis_plan.planned_stops`。故障从本运行已提交事件配对，跨班次开始的故障亦纳入，未恢复故障截至已提交时刻。已到班次起点时，`shiftEventCursor` 可交给同一连接的 `world.subscribe` 从该班次起点续读。产品主数据或锚点班次不可用时，返回不可用快照。查询不改动台账或游标。
 - 响应沿用 World Protocol 的 64 KiB 上限，超限返回明确错误。关闭分析读取或移除新场景版本的登记即可撤回发现与访问。 [P25-36 验收](acceptance/P25.md#班次产能事实快照)
+
+## 离线生产归档读取
+
+仅部署方可为一个获准的归档库、站点和运行开启独立的归档连接。连接直接以只读模式访问已提交的归档。配置中使用归档记录的运行 ID，站点依据归档冻结设置核验。
+
+```sh
+target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
+  --world-protocol --world-run "$MOM_ARCHIVE_RUN" --world-archive-reads \
+  --production-site SITE-A --production-settings-db /path/to/settings.sqlite
+```
+
+`world.describe` 公布 `mes.production.read_archive_trend`。经 `world.query` 调用，或直接调用同一连接的 `read_production_archive`。两种入口的读取参数及业务数据相同，`world.query` 将业务数据放在 `data` 中。
+
+- `from_minute` 与 `to_minute` 必填，按含起点、不含终点的窗口读已提交虚拟分钟。没有默认时间窗。每页最多 1,000 点，可传入较小的 `limit`。
+- 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
+- 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
+- `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读)
