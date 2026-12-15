@@ -17520,10 +17520,7 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
             "to_part_number":"PART-B"
         })
     );
-    assert_eq!(
-        changeover_completed["payload"]["equipment_id"],
-        "VMC-03"
-    );
+    assert_eq!(changeover_completed["payload"]["equipment_id"], "VMC-03");
     assert!(
         visible
             .iter()
@@ -17534,10 +17531,7 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
         let kind = event["kind"].as_str().unwrap();
         !kind.starts_with("equipment_")
             && event["payload"].get("component_id").is_none()
-            && !matches!(
-                kind,
-                "cnc_changeover_started" | "cnc_changeover_completed"
-            )
+            && !matches!(kind, "cnc_changeover_started" | "cnc_changeover_completed")
     }));
     assert_eq!(read(&reader, fork).await["code"], "RUN_NOT_FOUND");
     assert_eq!(

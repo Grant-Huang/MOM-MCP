@@ -371,10 +371,7 @@ impl Monitor {
             };
             let previous = state.activity.clone();
             if previous.as_ref() != Some(&next) {
-                if let Activity::Changeover {
-                    from_part,
-                    to_part,
-                } = &next
+                if let Activity::Changeover { from_part, to_part } = &next
                     && !matches!(previous, Some(Activity::Changeover { .. }))
                 {
                     state.changeover_sequence += 1;
