@@ -153,3 +153,43 @@
 - 扩大只读字段可见范围时另开 R3 会签，不并入实现单擅自扩权
 
 两单应同里程碑推进：DES 交付可重放到货/移库事实，Mock MES 消费事实计算可发并做管理者汇总；任一单不得假设尚未会签的只读字段已对外可见。
+
+## DES 到货日历与定时补货
+
+受信场景可选配 `warehouse_calendar`。日历使用自运行起点计算的虚拟日，每日 1,440 分钟。第 0 日从分钟 0 开始。后续看板可用运行冻结的站点时区映射实际提交分钟。到货和补货进入与旧场景相同的事件队列，计划不消耗随机抽样。
+
+```json
+{
+  "warehouse_calendar": {
+    "receipts": {
+      "STEEL": {
+        "item_id": "STEEL", "quantity": "6", "unit": "each", "location": "RAW-01",
+        "first_day": 0, "last_day": 6, "minute_of_day": 30,
+        "exceptions": {"2": {"action": "cancel"}, "3": {"action": "delay", "delay_minutes": 1455}}
+      },
+      "COOLANT": {
+        "item_id": "COOLANT", "quantity": "2.5", "unit": "liter", "location": "RAW-02",
+        "first_day": 1, "last_day": 5, "every_days": 2, "minute_of_day": 60
+      }
+    },
+    "replenishments": {
+      "LINE-FILL-0": {
+        "item_id": "STEEL", "lot_id": "IN-STEEL-D0", "quantity": "2", "unit": "each",
+        "from_location": "RAW-01", "to_location": "LINE-01", "day": 0, "minute_of_day": 30
+      }
+    }
+  }
+}
+```
+
+日历按 `first_day` 至 `last_day` 的闭区间排到货，`every_days` 省略时每天一次。例外只适用于本序列实际排到货的日。固定批次编号格式为 `IN-{计划编号}-D{原计划日序号}`，延期保留原编号。数量使用库存十进制定点格式，计划逐条注明计量单位。
+
+同一分钟的一组事实写入 `warehouse_calendar_tick`，沿用外层 `cursor` 与 `minute`：
+
+- `receipts` 包含 `schedule_id`、`item_id`、`lot_id`、`quantity`、`unit`、`location` 和 `planned_minute`。外层分钟是实际到货和库龄起点。
+- `receipt_adjustments` 在原计划分钟记录 `cancelled` 或 `delayed`。取消的 `revised_minute` 为空，延期在修订分钟另外产生一条实际到货。两种调整都不产生收货数量。
+- `replenishments` 包含 `transfer_id`、`item_id`、`lot_id`、`quantity`、`unit` 及起讫库位。当同一分钟同时出现到货与到期补货时，Mock 投影可先处理到货，再校验补货是否能过账。定时事实只证明补货到期，库存、预留与隔离由 Mock 联调确认。 [Mock MES 投影 #346](https://github.com/Grant-Huang/MOM-MCP/issues/346)
+
+日历事实可由受信控制端及离线预热的本地档案读取。绑定只读连接的公开范围继续依赖专项会签。既有 `receipt_arrival` 和 `arrival_lot_sizes` 保留原处理路径。回滚时新运行选择没有 `warehouse_calendar` 的场景版本，已有运行使用冻结定义。首期盘点水位使用已提交分钟，水位触发的补货在后续切片处理。
+
+[阶段验收 P25-34](acceptance/P25.md#到货日历与定时补货)

@@ -151,6 +151,8 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
     )
     .map_err(anyhow::Error::msg)?;
     let model = mom_model_cnc::Cnc::load(parameters.clone()).map_err(anyhow::Error::msg)?;
+    let model =
+        crate::warehouse_calendar::Scheduled::new(&model, definition.warehouse_calendar.clone());
     let fingerprint = |settings: &RunSettings| -> anyhow::Result<String> {
         let factory = definition.factory_fingerprint(parameters.clone(), Some(settings))?;
         let input = serde_json::to_vec(&(FORMAT, &profile, factory))?;
@@ -300,7 +302,7 @@ fn business_cursor(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<i64> {
 fn run_segment(
     tx: &Transaction<'_>,
     definition: &mut Definition,
-    model: &mom_model_cnc::Cnc,
+    model: &crate::warehouse_calendar::Scheduled<&mom_model_cnc::Cnc>,
     settings: &RunSettings,
     run: &str,
     profile: &Profile,
@@ -428,7 +430,7 @@ fn run_segment(
                 event_cursor: state.timeline.event_cursor(),
                 business_cursor: cursor,
                 mes: serde_json::to_value(&mes_state)?,
-                equipment_wear: model.modeled_wear(minute - *last_repair),
+                equipment_wear: model.base.modeled_wear(minute - *last_repair),
                 pending_events: state.timeline.pending_count(),
                 cumulative_good_parts: *good_parts,
             });

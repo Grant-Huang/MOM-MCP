@@ -32,6 +32,7 @@ python3 scripts/start_mom_mcp.py \
 - Odoo 隔离首单已通过 #330 会签与源端复验。受信验收脚本验证了一种产品、一个取料库位和一张草稿制造单的创建、拒绝、重试及独立读回。 [复测命令与结果](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#odoo-隔离库首单实测)
 - 数控模拟可在受信场景配置不同的到单批量。Mock MES 与三家来源的能力差距、已接入和复测入口见 [三源能力盘点](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md)。
 - 受信 CNC 场景可按设备重放八态切换、班次和计划停机边界，以及部件故障与纠正维修。绑定站点和单次运行的只读通道可读会签的故障维修字段。 [设备事实设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md#des-设备事实) · [480 分钟验收](docs/acceptance/P25.md#八态切换与部件故障维修)
+- 受信场景可配置多物料到货日历、指定日取消或延期与库位间定时补货，按虚拟分钟核对供料事实和重放。 [到货与补货验收](docs/acceptance/P25.md#到货日历与定时补货)
 - 页面字体随二进制提供，工作台在离线部署中也能使用同一套排版。 [界面设计](docs/ANALYSIS_WORKBENCH_DESIGN.md#本机-web-界面规范)
 
 本地受信执行连接可读取设备总览和状态区间。启用设备事实的机床可按已提交的八态切换对账。 [设备管理者看板](docs/acceptance/P25.md#设备管理者看板)
