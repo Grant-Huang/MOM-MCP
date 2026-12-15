@@ -124,6 +124,8 @@ enum Mode {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Advance and commit one checkpoint in an isolated offline Mock MES database.
+    OfflinePreheat(scenario::offline_preheat::Args),
     /// Serve the local operations workbench and browser acceptance environment.
     Web {
         #[arg(long)]
@@ -252,6 +254,7 @@ async fn main() -> anyhow::Result<()> {
         Mode::RegisterScenario { db, file } => {
             scenario::Scenarios::new(db, None)?.register(&file)?
         }
+        Mode::OfflinePreheat(args) => println!("{}", scenario::offline_preheat::advance(args)?),
         Mode::Web {
             db,
             port,

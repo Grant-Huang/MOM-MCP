@@ -144,7 +144,15 @@ pub struct Timeline {
     sequence: u64,
     draws: BTreeMap<String, u64>,
     pending: Vec<Pending>,
+    #[serde(default, skip_serializing_if = "zero_cursor")]
+    archived_cursor: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_last_tick: Option<(u64, usize)>,
     pub events: Vec<Event>,
+}
+
+fn zero_cursor(cursor: &usize) -> bool {
+    *cursor == 0
 }
 
 impl Timeline {
@@ -155,6 +163,8 @@ impl Timeline {
             sequence: 0,
             draws: BTreeMap::new(),
             pending: vec![],
+            archived_cursor: 0,
+            archived_last_tick: None,
             events: vec![],
         };
         for (index, rule) in rules.iter().enumerate() {
@@ -162,6 +172,39 @@ impl Timeline {
         }
         timeline.schedule_all(model.initial())?;
         Ok(timeline)
+    }
+
+    pub fn event_cursor(&self) -> usize {
+        self.archived_cursor + self.events.len()
+    }
+
+    /// Move committed events to an external archive without resetting event identity.
+    pub fn archive_events(&mut self) -> Vec<Event> {
+        if let Some(last) = self.events.last() {
+            self.archived_last_tick = Some((last.minute, self.events_at_tail(last.minute)));
+        }
+        self.archived_cursor = self.event_cursor();
+        std::mem::take(&mut self.events)
+    }
+
+    fn events_at_tail(&self, minute: u64) -> usize {
+        self.events
+            .iter()
+            .rev()
+            .take_while(|event| event.minute == minute)
+            .count()
+            + self
+                .archived_last_tick
+                .filter(|(last, _)| *last == minute)
+                .map_or(0, |(_, count)| count)
+    }
+
+    pub fn next_event_minute(&self) -> Option<u64> {
+        self.pending.iter().map(|event| event.due).min()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
     }
 
     fn random(&mut self, stream: &str) -> f64 {
@@ -226,7 +269,7 @@ impl Timeline {
             return Err("EVENT_HISTORY_LIMIT");
         }
         self.events.push(Event {
-            cursor: self.events.len() + 1,
+            cursor: self.event_cursor() + 1,
             minute: self.clock,
             kind: kind.into(),
             payload,
@@ -258,20 +301,13 @@ impl Timeline {
                 self.clock = until;
                 return Ok("time_budget");
             }
-            if self
-                .events
-                .iter()
-                .rev()
-                .take_while(|event| event.minute == pending.due)
-                .count()
-                >= MAX_SAME_TICK
-            {
+            if self.events_at_tail(pending.due) >= MAX_SAME_TICK {
                 return Ok("same_tick_limit");
             }
             let pending = self.pending.swap_remove(index);
             self.clock = pending.due;
             let mut event = Event {
-                cursor: self.events.len() + 1,
+                cursor: self.event_cursor() + 1,
                 minute: self.clock,
                 kind: pending.kind,
                 payload: pending.payload,
@@ -292,6 +328,50 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct EmptyModel;
+
+    impl Model for EmptyModel {
+        fn initial(&self) -> Vec<Candidate> {
+            vec![]
+        }
+        fn on_event(&self, _: &mut Event) -> Vec<Candidate> {
+            vec![]
+        }
+        fn intervention(&self, _: &str) -> Option<Intervention> {
+            None
+        }
+        fn diagnosis(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    #[test]
+    fn archived_timeline_preserves_cursor_and_same_minute_event_budget() {
+        let mut timeline = Timeline::new(42, &[], &EmptyModel).unwrap();
+        for _ in 0..MAX_SAME_TICK {
+            timeline
+                .record_observation("observation", Value::Null)
+                .unwrap();
+        }
+        let events = timeline.archive_events();
+        assert_eq!(events.last().unwrap().cursor, MAX_SAME_TICK);
+        let mut restored: Timeline =
+            serde_json::from_value(serde_json::to_value(timeline).unwrap()).unwrap();
+        restored.push(0, "same-minute".into(), Value::Null, None);
+        assert_eq!(
+            restored.advance(1, Some(1), &[], &EmptyModel),
+            Ok("same_tick_limit")
+        );
+        assert_eq!(restored.event_cursor(), MAX_SAME_TICK);
+        restored.pending.clear();
+        restored.push(1, "following-minute".into(), Value::Null, None);
+        assert_eq!(
+            restored.advance(1, Some(1), &[], &EmptyModel),
+            Ok("event_budget")
+        );
+        assert_eq!(restored.events[0].cursor, MAX_SAME_TICK + 1);
+    }
 
     #[test]
     fn normal_delay_rejects_below_the_three_sigma_floor_before_rounding() {

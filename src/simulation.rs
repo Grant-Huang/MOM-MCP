@@ -171,6 +171,14 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    pub(crate) fn from_offline_checkpoint(timeline: Timeline) -> Self {
+        Self {
+            timeline,
+            commands: Vec::new(),
+            host_history: true,
+        }
+    }
+
     pub fn restore_or_start(
         stored: Option<Self>,
         seed: &str,
