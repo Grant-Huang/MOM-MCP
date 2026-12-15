@@ -920,6 +920,57 @@ fn store(tx: &Transaction<'_>, run: &str, state: &State) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub(crate) struct PreheatState {
+    pub(crate) raw_stock: usize,
+    work_in_process: usize,
+    waiting_orders: usize,
+    equipment_down: bool,
+    maintenance_pending: bool,
+    #[serde(skip)]
+    pub(crate) idle_without_material: bool,
+}
+
+pub(crate) fn preheat_state(
+    tx: &Transaction<'_>,
+    run: &str,
+    setup: &Setup,
+    orders: &[String],
+) -> anyhow::Result<PreheatState> {
+    let state = load(tx, run, setup, orders)?;
+    let waiting_orders = state
+        .orders
+        .values()
+        .filter(|order| {
+            matches!(
+                order.phase,
+                Phase::Planned | Phase::Ready | Phase::Dispatched
+            )
+        })
+        .count();
+    let work_in_process = state
+        .orders
+        .values()
+        .filter(|order| {
+            matches!(
+                order.phase,
+                Phase::Ready | Phase::Dispatched | Phase::Running | Phase::Paused
+            ) || (order.phase == Phase::Complete && order.inspection.as_deref() == Some("fail"))
+        })
+        .count();
+    Ok(PreheatState {
+        raw_stock: state.stock,
+        work_in_process,
+        waiting_orders,
+        equipment_down: state.equipment_down,
+        maintenance_pending: state.maintenance_pending,
+        idle_without_material: state.stock == 0
+            && state.machining_minutes_remaining.is_empty()
+            && state.assembly_minutes_remaining.is_empty()
+            && state.inspection_minutes_remaining.is_empty(),
+    })
+}
+
 fn arrival_sequence(id: &str) -> Option<u64> {
     id.strip_prefix(crate::scenario::ARRIVAL_ORDER_PREFIX)?
         .parse()

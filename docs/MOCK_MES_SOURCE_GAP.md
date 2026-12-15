@@ -57,7 +57,7 @@
 | 06 | `list_stock_locations`、`list_lots`、`get_lot`、`list_inventory_movements` | 受信侧已接三源。OpenMES 原生仓库、冻结批号和过账单据读回通过；Odoo、Carbon 通过跨仓、缺行及流水协议样本。Carbon 原生对账、OpenMES 仓内库位和员工工具待验或会签。 |
 | 07 | `list_inspections`、`get_inspection`、`trace_lot_forward` | OpenMES 原生验证生产检验、直接领用与跨工单序列追溯，测试覆盖越界、空链、环和断链。Odoo、Carbon 直接领用及 Carbon 关联不合格单通过接口样本，原生复测待完成。 |
 | 08 | 设备维护与 DES（离散事件模拟）补样本 | 新增单台设备七天固定种子复跑，核对计划停机、故障、维修回执、加工计时和库存产出。多产品与库位、质量复检、人员和环境样本保持后续核验。 |
-| 09 | 写操作逐项会签 | 首项创建工单已起草权限、请求重试和写后读回的会签条款，Mock 重试与读回验证通过。三源写入待签。随后按放行、取消工单、开工、报工、完工、工序领料、维修请求和移库逐项验收。 [首项会签草案](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#创建工单会签草案) |
+| 09 | 写操作逐项会签 | Mock 已验证创建重试与读回。Odoo 已通过 #330 单笔隔离草稿创建的权限、重试与独立读回。OpenMES、Carbon 创建，以及放行、取消、开工、报工、完工、领料、维修请求和移库分别跟踪。 [Odoo 首单验收](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/ADAPTER_LIFECYCLE.md#odoo-隔离库首单实测) |
 
 ## 数据生成与接入顺序
 

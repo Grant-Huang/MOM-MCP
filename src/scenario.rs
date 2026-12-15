@@ -1,3 +1,5 @@
+pub(crate) mod offline_preheat;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -119,6 +121,100 @@ impl Definition {
                 ))
             })
             .collect()
+    }
+
+    fn project_timed_operations(
+        &self,
+        tx: &Transaction<'_>,
+        run: &str,
+        settings: Option<&RunSettings>,
+        minute: i64,
+        state: &mut Simulation,
+    ) -> anyhow::Result<Result<(), &'static str>> {
+        let setup = self.manufacturing.as_ref().expect("timed manufacturing");
+        let dispatch_rejection = |args: &Map<String, Value>| {
+            self.dispatch_rejection(settings, Action::DispatchOperation, args, minute as u64)
+        };
+        let completion_clock = if state.equipment.is_some() {
+            (minute as u64).saturating_sub(1)
+        } else {
+            minute as u64
+        };
+        let completion_rejection = |args: &Map<String, Value>| {
+            self.dispatch_rejection(settings, Action::DispatchOperation, args, completion_clock)
+        };
+        use simulation::TimedOperation;
+        let mut equipment_work = BTreeSet::new();
+        for (operation, duration) in [
+            (TimedOperation::Machining, setup.machining_duration_minutes),
+            (TimedOperation::Assembly, setup.assembly_duration_minutes),
+            (
+                TimedOperation::Inspection,
+                setup
+                    .automatic_inspection
+                    .as_ref()
+                    .map(|inspection| inspection.duration_minutes),
+            ),
+        ] {
+            if duration.is_none() {
+                continue;
+            }
+            let (completions, worked) = crate::mes::project_operation_completions(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                minute,
+                state.timeline.event_cursor() + 1,
+                operation,
+                &completion_rejection,
+            )?;
+            if operation == TimedOperation::Machining {
+                equipment_work = worked;
+            }
+            if let Err(code) = state.record_operation_completions(operation, completions) {
+                return Ok(Err(code));
+            }
+        }
+        let mut current_setup;
+        let setup = if state.equipment.is_some() {
+            if let Err(code) = state.record_equipment_work(equipment_work) {
+                return Ok(Err(code));
+            }
+            crate::mes::project_equipment(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                &state.timeline.events,
+            )?;
+            let calendar = self.equipment_calendar(settings, minute as u64)?;
+            current_setup = setup.clone();
+            current_setup.unavailable_devices = state
+                .equipment
+                .as_ref()
+                .expect("equipment monitor")
+                .unavailable(minute as u64, &calendar);
+            &current_setup
+        } else {
+            setup
+        };
+        crate::mes::project_operation_starts(
+            tx,
+            run,
+            setup,
+            &self.work_orders,
+            minute,
+            dispatch_rejection,
+        )?;
+        if let Some(config) = &self.equipment_facts {
+            let activity =
+                crate::mes::equipment_activity(tx, run, setup, &self.work_orders, config)?;
+            if let Err(code) = state.record_equipment_states(activity) {
+                return Ok(Err(code));
+            }
+        }
+        Ok(Ok(()))
     }
 
     fn factory_fingerprint(
@@ -2246,105 +2342,15 @@ impl Scenarios {
                 )?;
                 if setup.auto_start_arrivals
                     && let Some(minute) = target_minute
-                {
-                    let dispatch_rejection = |args: &Map<String, Value>| {
-                        definition.dispatch_rejection(
-                            snapshot.as_ref(),
-                            Action::DispatchOperation,
-                            args,
-                            minute as u64,
-                        )
-                    };
-                    let completion_clock = if state.equipment.is_some() {
-                        clock
-                    } else {
-                        minute as u64
-                    };
-                    let completion_rejection = |args: &Map<String, Value>| {
-                        definition.dispatch_rejection(
-                            snapshot.as_ref(),
-                            Action::DispatchOperation,
-                            args,
-                            completion_clock,
-                        )
-                    };
-                    use simulation::TimedOperation;
-                    let mut equipment_work = BTreeSet::new();
-                    for (operation, duration) in [
-                        (TimedOperation::Machining, setup.machining_duration_minutes),
-                        (TimedOperation::Assembly, setup.assembly_duration_minutes),
-                        (
-                            TimedOperation::Inspection,
-                            setup
-                                .automatic_inspection
-                                .as_ref()
-                                .map(|inspection| inspection.duration_minutes),
-                        ),
-                    ] {
-                        if duration.is_none() {
-                            continue;
-                        }
-                        let (completions, worked) = crate::mes::project_operation_completions(
-                            &tx,
-                            run,
-                            setup,
-                            &definition.work_orders,
-                            minute,
-                            state.timeline.events.len() + 1,
-                            operation,
-                            &completion_rejection,
-                        )?;
-                        if operation == TimedOperation::Machining {
-                            equipment_work = worked;
-                        }
-                        if let Err(code) =
-                            state.record_operation_completions(operation, completions)
-                        {
-                            return Ok(Err(reject(code, "target_minute")));
-                        }
-                    }
-                    let mut current_setup;
-                    let setup = if state.equipment.is_some() {
-                        if let Err(code) = state.record_equipment_work(equipment_work) {
-                            return Ok(Err(reject(code, "target_minute")));
-                        }
-                        crate::mes::project_equipment(
-                            &tx,
-                            run,
-                            setup,
-                            &definition.work_orders,
-                            &state.timeline.events,
-                        )?;
-                        current_setup = setup.clone();
-                        current_setup.unavailable_devices = state
-                            .equipment
-                            .as_ref()
-                            .unwrap()
-                            .unavailable(minute as u64, &equipment_calendar);
-                        &current_setup
-                    } else {
-                        setup
-                    };
-                    crate::mes::project_operation_starts(
+                    && let Err(code) = definition.project_timed_operations(
                         &tx,
                         run,
-                        setup,
-                        &definition.work_orders,
+                        snapshot.as_ref(),
                         minute,
-                        dispatch_rejection,
-                    )?;
-                    if let Some(config) = &definition.equipment_facts {
-                        let activity = crate::mes::equipment_activity(
-                            &tx,
-                            run,
-                            setup,
-                            &definition.work_orders,
-                            config,
-                        )?;
-                        if let Err(code) = state.record_equipment_states(activity) {
-                            return Ok(Err(reject(code, "target_minute")));
-                        }
-                    }
+                        &mut state,
+                    )?
+                {
+                    return Ok(Err(reject(code, "target_minute")));
                 }
             }
             if let Some(setup) = &definition.assembly {

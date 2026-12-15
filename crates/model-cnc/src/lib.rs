@@ -82,6 +82,10 @@ impl Cnc {
         self.asset.as_deref().unwrap_or(LEGACY_ASSET)
     }
 
+    pub fn modeled_wear(&self, minutes_since_repair: u64) -> f64 {
+        minutes_since_repair as f64 * self.wear_per_minute
+    }
+
     fn alarm(&self, cycle_start: u64) -> Candidate {
         Candidate::Delayed {
             kind: "cnc_vibration".into(),
@@ -112,7 +116,7 @@ impl Model for Cnc {
                     - event.payload["cycle_start"]
                         .as_u64()
                         .expect("CNC cycle start");
-                let wear = age as f64 * self.wear_per_minute;
+                let wear = self.modeled_wear(age);
                 let vibration = 1.8 + 2.0 * wear;
                 let excess = (wear - 0.4).max(0.0);
                 let cpk = ((0.025 - 0.012 * excess) / (0.009 * (1.0 + 0.35 * excess))).max(0.0);
