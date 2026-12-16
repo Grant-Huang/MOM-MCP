@@ -10,6 +10,7 @@
 //! - 公开侧只用制造业务语义：对象类型 `work_order`，不出现种子、模型、夹具等。
 //! - 底层失败显式报错，不回退到缓存或其他运行。
 
+use chrono::{DateTime, Utc};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
@@ -52,16 +53,46 @@ pub(crate) fn is_execute_protocol_read(name: &str) -> bool {
         || name == "read_events"
 }
 
+/// Convert frozen production-start seconds plus a committed minute into an RFC3339 timestamp.
+/// Mirrors archive / deployment-bridge `as_of` (start + minute*60), never returns a bare minute.
+pub(crate) fn rfc3339_at_committed_minute(
+    start_seconds: i64,
+    committed_minute: u64,
+) -> Option<String> {
+    let elapsed = i64::try_from(committed_minute)
+        .ok()
+        .and_then(|minute| minute.checked_mul(60))?;
+    let seconds = start_seconds.checked_add(elapsed)?;
+    DateTime::<Utc>::from_timestamp(seconds, 0).map(|instant| instant.to_rfc3339())
+}
+
+fn execute_read_as_of(body: &Value, start_seconds: Option<i64>) -> String {
+    for key in ["as_of", "observed_at"] {
+        if let Some(value) = body
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return value.to_owned();
+        }
+    }
+    if let (Some(start), Some(minute)) = (
+        start_seconds,
+        body.get("committed_minute").and_then(Value::as_u64),
+    ) {
+        if let Some(as_of) = rfc3339_at_committed_minute(start, minute) {
+            return as_of;
+        }
+    }
+    now_rfc3339()
+}
+
 /// Wrap a trusted-execute manager read so mcp-world can validate `ok` + `protocol_version`.
 /// `data` keeps the ordinary business body (including its inner `ok`) for unwrap compatibility.
-pub(crate) fn wrap_execute_read(operation: &str, body: Value) -> Value {
+/// Envelope `as_of` is always an RFC3339 string (never a bare committed-minute integer).
+pub(crate) fn wrap_execute_read(operation: &str, body: Value, start_seconds: Option<i64>) -> Value {
     if body.get("ok") == Some(&Value::Bool(true)) {
-        let as_of = body
-            .get("committed_minute")
-            .cloned()
-            .or_else(|| body.get("observed_at").cloned())
-            .or_else(|| body.get("as_of").cloned())
-            .unwrap_or_else(|| Value::String(now_rfc3339()));
+        let as_of = execute_read_as_of(&body, start_seconds);
         return json!({
             "ok": true,
             "protocol_version": PROTOCOL_VERSION,
@@ -105,7 +136,7 @@ pub(crate) fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+    DateTime::<Utc>::from_timestamp(secs, 0)
         .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }
@@ -437,5 +468,63 @@ impl World {
             }
         }
         Ok(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execute_read_as_of_prefers_string_fields_over_committed_minute() {
+        let body = json!({
+            "ok": true,
+            "committed_minute": 700,
+            "as_of": "2030-01-01T17:40:00Z",
+        });
+        assert_eq!(
+            execute_read_as_of(&body, Some(1_893_456_000)),
+            "2030-01-01T17:40:00Z"
+        );
+        let observed = json!({
+            "ok": true,
+            "committed_minute": 700,
+            "observed_at": "2030-01-01T12:00:00Z",
+        });
+        assert_eq!(
+            execute_read_as_of(&observed, Some(1_893_456_000)),
+            "2030-01-01T12:00:00Z"
+        );
+    }
+
+    #[test]
+    fn execute_read_as_of_converts_committed_minute_with_start() {
+        // 2030-01-01T06:00:00Z + 700 minutes = 2030-01-01T17:40:00+00:00
+        let start = "2030-01-01T06:00:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp();
+        let body = json!({"ok": true, "committed_minute": 700});
+        assert_eq!(
+            execute_read_as_of(&body, Some(start)),
+            "2030-01-01T17:40:00+00:00"
+        );
+        let wrapped = wrap_execute_read("read_lean_overview", body, Some(start));
+        assert_eq!(wrapped["as_of"], "2030-01-01T17:40:00+00:00");
+        assert!(wrapped["as_of"].as_str().is_some());
+        assert_eq!(wrapped["data"]["committed_minute"], 700);
+    }
+
+    #[test]
+    fn execute_read_as_of_ignores_numeric_as_of_and_falls_back() {
+        let start = "2026-01-15T16:00:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp();
+        let body = json!({"ok": true, "as_of": 700, "committed_minute": 2});
+        assert_eq!(
+            execute_read_as_of(&body, Some(start)),
+            "2026-01-15T16:02:00+00:00"
+        );
     }
 }

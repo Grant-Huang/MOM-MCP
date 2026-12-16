@@ -91,7 +91,7 @@ cargo run --locked -- register-scenario --db /path/to/runs.sqlite3 --file /path/
 3. 直接按工具名调用，或经 `call_tool`（执行通道写操作才需要 `authorization_ref`）。
 4. 分页：提交首次响应里的游标 / `at_committed_minute` / `at_business_cursor`（以各工具**业务体**为准；有信封时在 `data` 内），**不要混窗**。
 5. 未知运行、错站点、越界：统一按不可见 / `RUN_NOT_FOUND` 等稳定码处理，UI 勿据此猜测内部是否存在记录；失败信封顶层含 `code` / `message`。
-6. 成功管理者读回包形如 `{ok:true, protocol_version:1, operation, as_of, data, truncated:false}`；消费业务字段时读 `data`。
+6. 成功管理者读回包形如 `{ok:true, protocol_version:1, operation, as_of, data, truncated:false}`；`as_of` 为 RFC3339 字符串（不是整数分钟）；消费业务字段时读 `data`。
 
 ## 5. 按桌面的工具与拼装建议
 

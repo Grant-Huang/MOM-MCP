@@ -111,6 +111,10 @@ impl RunSettings {
         &self.calendar
     }
 
+    pub(crate) fn start_seconds(&self) -> i64 {
+        self.start_seconds
+    }
+
     pub(crate) fn site(&self) -> &str {
         &self.calendar.site_id
     }
