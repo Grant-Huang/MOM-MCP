@@ -178,11 +178,11 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 `--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上。为让 AgentPod mcp-world 仍能直连，受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
 
-- 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；`as_of` 优先取业务体的 `committed_minute`，否则 `observed_at` / `as_of`，再否则为观测时刻。
+- 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；信封 `as_of` **始终为 RFC3339 字符串**（禁止把整数 `committed_minute` 直接写入）：优先取业务体已有的字符串 `as_of` / `observed_at`；否则用运行冻结的 production-start 加上 `committed_minute` 换算（与归档世界 / 部署桥一致）；再否则为观测时刻。
 - 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
 - 写工具、推进与场景网关回包不加信封；工具列表不新增 `world.*`，发现面不因信封而扩大。
 
-旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-51](acceptance/P25.md#受信执行管理者读信封)
+旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-52](acceptance/P25.md#受信执行管理者读信封)
 
 这个快照的对象类型、事件类型与写动作列表均为空，`world.observe` 和 `world.subscribe` 返回 `UNSUPPORTED_CAPABILITY`。模拟世界的独立入口仍按现行契约提供对象观察和事件续读。 [快照启动与验收](acceptance/REMOTE_MCP.md)
 

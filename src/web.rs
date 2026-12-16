@@ -228,6 +228,9 @@ async fn document(Path(path): Path<String>) -> impl IntoResponse {
         "acceptance/ADAPTER_READ.md" => include_str!("../docs/acceptance/ADAPTER_READ.md"),
         "WORK_ORDER_ONTOLOGY.md" => include_str!("../docs/WORK_ORDER_ONTOLOGY.md"),
         "WORLD_PROTOCOL.md" => include_str!("../docs/WORLD_PROTOCOL.md"),
+        "EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md" => {
+            include_str!("../docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md")
+        }
         "acceptance/ADAPTER_CAPABILITIES.md" => {
             include_str!("../docs/acceptance/ADAPTER_CAPABILITIES.md")
         }
