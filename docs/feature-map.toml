@@ -7,7 +7,8 @@ id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-# Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries and equipment discovery.
+# Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries
+# (including find/read_delay on --world-analysis-reads, #382) and equipment discovery.
 tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
 [[adapter_case]]
@@ -2212,20 +2213,20 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_49_planning_stage_attribution_on_open_orders" }
 
 [[case]]
-id = "P25-51"
-phase = "P25"
-spec = "acceptance/P25.md"
-features = ["F02", "F05", "F08", "F12"]
-layers = ["rust-integration"]
-tests = { rust-integration = "p25_51_planning_lists_flow_drillable_instances" }
-
-[[case]]
 id = "P25-50"
 phase = "P25"
 spec = "acceptance/P25.md"
 features = ["F01", "F02"]
 layers = ["rust-integration"]
 tests = { rust-integration = "world_catalog_json_lists_mutex_site_and_reason_codes" }
+
+[[case]]
+id = "P25-51"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_51_planning_lists_flow_drillable_instances" }
 
 [[case]]
 id = "P25-52"

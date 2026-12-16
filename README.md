@@ -124,7 +124,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
 
-需要在 AgentPod 读取绑定运行的工单计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。AgentPod 通过 v1.2 能力卡片发现命名查询。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询)
+需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询，避免为同一 `mes` 域挂两个世界。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询)
 
 管理员若要在设置页展示“可启用但未启用”的能力与缺哪些开关，可运行独立命令（不改 `describe`）：
 
@@ -136,7 +136,7 @@ target/debug/mom-mcp world-catalog --json
 
 ## 部署环境待验收
 
-部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单计划、标准节拍、设备计划日历和设备清单。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
+部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单查找/迟交、计划、标准节拍、设备计划日历和设备清单。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
 
 AgentPod 另有会议纪要引文、智谱套餐模型、双世界桌面以及失败重试的部署验收项。 [AgentPod 补充验收](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-会议纪要模型与桌面的补充验收)
 

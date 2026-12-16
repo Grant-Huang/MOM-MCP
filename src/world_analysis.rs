@@ -13,6 +13,10 @@ use crate::{scenario::Scenarios, shift_capacity};
 pub(crate) const QUERY: &str = "world.query";
 pub(crate) const ORDER: &str = "mes.work_order.read_plan";
 pub(crate) const ORDER_LABEL: &str = "读取工单计划与交期";
+pub(crate) const FIND: &str = "mes.work_order.find";
+pub(crate) const FIND_LABEL: &str = "查找工单";
+pub(crate) const DELAY: &str = "mes.work_order.read_delay";
+pub(crate) const DELAY_LABEL: &str = "读取工单迟交证据";
 pub(crate) const STANDARD: &str = "mes.production.read_cycle_standard";
 pub(crate) const STANDARD_LABEL: &str = "读取标准节拍";
 pub(crate) const CALENDAR: &str = "mes.equipment.read_calendar";
@@ -222,6 +226,12 @@ pub(crate) enum Read {
         id: String,
         at_minute: Option<u64>,
     },
+    Find {
+        order_number: String,
+    },
+    Delay {
+        reference: String,
+    },
     Standard {
         equipment_class: String,
         operation: String,
@@ -238,6 +248,18 @@ pub(crate) enum Read {
 struct OrderArgs {
     work_order: String,
     at_minute: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindArgs {
+    order_number: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelayArgs {
+    reference: String,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +284,14 @@ fn identifier(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn order_number(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._/-".contains(&ch))
+}
+
 fn parse<T: DeserializeOwned>(value: &Value) -> Option<T> {
     serde_json::from_value(value.clone()).ok()
 }
@@ -280,6 +310,18 @@ fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
             identifier(&args.work_order).then_some(Read::Order {
                 id: args.work_order,
                 at_minute: args.at_minute,
+            })
+        }
+        FIND if access.analysis => {
+            let args: FindArgs = parse(args)?;
+            order_number(&args.order_number).then_some(Read::Find {
+                order_number: args.order_number,
+            })
+        }
+        DELAY if access.analysis => {
+            let args: DelayArgs = parse(args)?;
+            identifier(&args.reference).then_some(Read::Delay {
+                reference: args.reference,
             })
         }
         STANDARD if access.analysis => {
@@ -333,6 +375,9 @@ pub(crate) fn call(
         return Ok(error("NOT_VISIBLE", "Production record is not visible"));
     };
     if data["error"] == "INVALID_ARGUMENT" {
+        return Ok(invalid());
+    }
+    if data["error"] == "AMBIGUOUS" {
         return Ok(invalid());
     }
     if data["error"] == "WORLD_UNAVAILABLE" {
@@ -442,7 +487,119 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
         operations.push(capacity);
     }
     if access.analysis {
+        let mut find = operation(
+            site,
+            FIND,
+            FIND_LABEL,
+            "work_order",
+            json!([{
+                "name":"order_number","type":"string","required":true,"max_length":64,
+                "description":"完整工单号"
+            }]),
+            json!([
+                field(
+                    "reference",
+                    "string",
+                    "绑定运行内的工单引用，仅用于本连接传递",
+                    false
+                ),
+                field(
+                    "work_order",
+                    "string",
+                    "来源显示的工单号，供用户核对",
+                    false
+                ),
+                field(
+                    "line",
+                    "string",
+                    "工单产线别名；绑定运行暂无此证据时为 null",
+                    true
+                ),
+                field("site", "string", "连接绑定站点", false),
+                field("source", "string", "业务来源", false),
+                field(
+                    "committed_minute",
+                    "integer",
+                    "运行已提交水位，按虚拟分钟计",
+                    false
+                )
+            ]),
+        );
+        let mut delay = operation(
+            site,
+            DELAY,
+            DELAY_LABEL,
+            "work_order",
+            json!([{
+                "name":"reference","type":"string","required":true,"max_length":128,
+                "description":"查找工单返回的引用",
+                "from":{"operation":FIND,"field":"reference"}
+            }]),
+            json!([
+                field("reference", "string", "绑定运行内的工单引用", false),
+                field("site", "string", "连接绑定站点", false),
+                field("source", "string", "业务来源", false),
+                field(
+                    "committed_minute",
+                    "integer",
+                    "计算迟交所用的已提交水位",
+                    false
+                ),
+                field(
+                    "evidence",
+                    "object",
+                    "迟交证据。时间以运行虚拟分钟计；stops 为 null 表示工单停工史不可用",
+                    false
+                ),
+                field(
+                    "evidence.due.production.deadline_minute",
+                    "integer",
+                    "有效交期，按运行虚拟分钟计",
+                    true
+                ),
+                field(
+                    "evidence.due.production.completed_minute",
+                    "integer",
+                    "合格完工分钟；缺证据时为 null",
+                    true
+                ),
+                field(
+                    "evidence.due.outcome",
+                    "string",
+                    "按交期与完工记录计算的状态",
+                    false
+                ),
+                field(
+                    "evidence.late_seconds",
+                    "integer",
+                    "由超期分钟换算的秒数；缺交期或完工证据时为 null",
+                    true
+                ),
+                field(
+                    "evidence.stop_evidence_status",
+                    "string",
+                    "工单停工记录可用状态；绑定运行固定为 unavailable",
+                    false
+                ),
+                field(
+                    "evidence.missing",
+                    "array",
+                    "当前回包缺少、且未估算的证据项",
+                    false
+                ),
+                field(
+                    "evidence.root_cause",
+                    "string",
+                    "停工记录不单独证明迟交根因",
+                    false
+                )
+            ]),
+        );
+        find["maturity"] = json!("prototype");
+        delay["maturity"] = json!("prototype");
         operations.extend([
+            find,
+            delay,
             operation(
                 site,
                 ORDER,

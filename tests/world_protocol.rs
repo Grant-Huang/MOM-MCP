@@ -615,7 +615,15 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     let card = call(&world, "world.describe", json!({})).await["capabilities"].clone();
     assert_eq!(card["card_version"], "1.2");
     let ops = card["operations"].as_array().unwrap();
-    assert_eq!(ops.iter().filter(|op| op["kind"] == "query").count(), 3);
+    assert_eq!(ops.iter().filter(|op| op["kind"] == "query").count(), 5);
+    let query_ids: Vec<&str> = ops
+        .iter()
+        .filter(|op| op["kind"] == "query")
+        .map(|op| op["id"].as_str().unwrap())
+        .collect();
+    assert!(query_ids.contains(&"mes.work_order.find"));
+    assert!(query_ids.contains(&"mes.work_order.read_delay"));
+    assert!(query_ids.contains(&"mes.work_order.read_plan"));
     assert!(
         world
             .peer()
@@ -625,6 +633,63 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
             .tools
             .iter()
             .any(|t| t.name == "world.query")
+    );
+
+    let found = named_query(
+        &world,
+        "mes.work_order.find",
+        json!({"order_number":"wo-1"}),
+    )
+    .await;
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["data"]["reference"], "WO-1");
+    assert_eq!(found["data"]["work_order"], "WO-1");
+    assert!(found["data"]["line"].is_null());
+    let delay = named_query(
+        &world,
+        "mes.work_order.read_delay",
+        json!({"reference":found["data"]["reference"]}),
+    )
+    .await;
+    assert_eq!(delay["ok"], true, "{delay}");
+    assert_eq!(
+        delay["data"]["evidence"]["due"]["production"]["deadline_minute"],
+        0
+    );
+    assert!(delay["data"]["evidence"]["due"]["production"]["deadline"].is_null());
+    assert_eq!(
+        delay["data"]["evidence"]["stop_evidence_status"],
+        "unavailable"
+    );
+    assert!(delay["data"]["evidence"]["stops"].is_null());
+    assert!(
+        delay["data"]["evidence"]["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "work_order_stop_history")
+    );
+    assert_eq!(
+        code(
+            &named_query(
+                &world,
+                "mes.work_order.find",
+                json!({"order_number":"missing"})
+            )
+            .await
+        ),
+        "NOT_VISIBLE"
+    );
+    assert_eq!(
+        code(
+            &named_query(
+                &world,
+                "mes.work_order.read_delay",
+                json!({"reference":"missing"})
+            )
+            .await
+        ),
+        "NOT_VISIBLE"
     );
 
     let order = "mes.work_order.read_plan";
@@ -646,6 +711,19 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
         json!({"work_order":"WO-1","planned_quantity":10,"priority":0,
         "quantity_unit":"件","due_minute":60})
     );
+    let delay_after = named_query(
+        &world,
+        "mes.work_order.read_delay",
+        json!({"reference":"WO-1"}),
+    )
+    .await;
+    assert_eq!(
+        delay_after["data"]["evidence"]["due"]["production"]["deadline_minute"],
+        60
+    );
+    assert_eq!(delay_after["data"]["evidence"]["due"]["outcome"], "open");
+    assert_eq!(delay_after["data"]["evidence"]["late_seconds"], 0);
+    assert_eq!(delay_after["data"]["committed_minute"], 1);
     assert_eq!(
         named_query(&world, order, json!({"work_order":"WO-1","at_minute":0})).await["data"]["due_minute"],
         0
@@ -864,7 +942,7 @@ async fn world_equipment_list_is_independently_enabled_and_versioned() {
                 .iter()
                 .filter(|op| op["kind"] == "query")
                 .count(),
-            4
+            6
         );
     }
 }
