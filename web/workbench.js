@@ -133,9 +133,9 @@ function des() {
   const input = (name, label, max) => `<label class="field">${label}<input name="${name}" type="number" min="0" max="${max}" step="1" required value="${escape(state.draft[name])}"></label>`;
   return heading("DES 设置与预热","W-A 数控车间 · 使用固定版基础场景、班次及异常规则。",link("运行历史","#verify")) +
     `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
-      <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",60)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
+      <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
-      <p class="muted">Mock MES 最长 60 天。Odoo、OpenMES 与 Carbon 隔离场景最长 7 天（Carbon 写入待接入）。</p>
+      <p class="muted">Mock MES 最长约 13 天 20 小时（逐分钟推进受受信命令预算约束；更长需粗档）。Odoo、OpenMES 与 Carbon 隔离场景最长 7 天（Carbon 写入待接入）。</p>
       <div class="actions"><button class="primary" type="submit" id="submit-run" ${state.loading ? "disabled" : ""}>提交预热</button><span class="note form-feedback" id="form-status" role="status"></span></div></form>
       <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>
       <section class="card stack"><h2>本次写入目标</h2><div class="choices" role="group" aria-label="目标 MES">
@@ -318,8 +318,9 @@ document.addEventListener("submit",async event=>{
   const data = new FormData(event.target);
   const target = data.get("target");
   const minutes = Number(data.get("days"))*1440+Number(data.get("hours"))*60+Number(data.get("minutes"));
-  if (minutes < 1 || minutes > 60 * 1440) {
-    momUI.feedback($("#form-status"), "请输入 1 分钟至 60 天的总时长。", "warning");
+  const mockMax = 20160 - 240;
+  if (minutes < 1 || minutes > mockMax) {
+    momUI.feedback($("#form-status"), "请输入 1 分钟至约 13 天 20 小时的总时长（Mock 逐分钟预算）。", "warning");
     return;
   }
   if (externalTargets[target] && minutes > 7 * 1440) {

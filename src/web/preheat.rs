@@ -265,9 +265,11 @@ async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Res
 }
 
 async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<Value> {
-    // Mock: up to 60 days; Odoo / OpenMES / Carbon isolation up to 7 days.
+    // Mock minute-grain runs share simulation::HOST_COMMAND_LIMIT (20_160); leave setup headroom.
+    // Longer Mock horizons need coarse-grain / multi-segment support (#261 / #392).
+    // Odoo / OpenMES / Carbon isolation: up to 7 days.
     let limit = match plan.target.as_str() {
-        "mock" => 60 * 1_440,
+        "mock" => 20_160 - 240,
         "odoo" if service.0.odoo_configured => 7 * 1_440,
         "openmes" if service.0.openmes_configured => 7 * 1_440,
         _ => return Err(StatusCode::UNPROCESSABLE_ENTITY),
@@ -312,6 +314,11 @@ async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<V
             .arg("--watch-parent")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(
+                File::create(folder.join("error.log"))
+                    .map(Stdio::from)
+                    .unwrap_or_else(|_| Stdio::null()),
+            )
             .kill_on_drop(true);
         if plan.target != "mock" {
             command.args(["--target", &plan.target]);

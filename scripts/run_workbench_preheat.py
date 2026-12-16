@@ -13,8 +13,21 @@ import threading
 
 from analyze_weekly_des import ORIGIN, QTY, QUANTITY_SCALE, group_orders
 from run_weekly_des import (
-    END, mcp, prepare_run, require, run_week, save_json, successful, verify_readback,
+    DAY,
+    END,
+    mcp,
+    prepare_run,
+    require,
+    run_week,
+    save_json,
+    successful,
+    verify_readback,
 )
+
+# Align with simulation::HOST_COMMAND_LIMIT (20_160), minus open/setup headroom.
+# Longer Mock horizons need coarse-grain or multi-segment runs (#261 / #392).
+MOCK_PREHEAT_MAX = 20_160 - 240
+EXTERNAL_PREHEAT_MAX = 7 * DAY
 
 
 def publish(path, payload):
@@ -144,9 +157,8 @@ def main():
     parser.add_argument("--test-drop-source-receipt", "--test-drop-odoo-receipt",
                         action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    # Workbench Mock preheat may run longer than the weekly (7-day) acceptance horizon.
-    preheat_max = 60 * DAY
-    require(1 <= args.minutes <= preheat_max and 0 <= args.seed <= 2**32 - 1,
+    limit = EXTERNAL_PREHEAT_MAX if args.target != "mock" else MOCK_PREHEAT_MAX
+    require(1 <= args.minutes <= limit and 0 <= args.seed <= 2**32 - 1,
             "invalid run parameters")
     folder = args.folder.resolve()
     if args.watch_parent:
@@ -161,8 +173,6 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.target != "mock":
             from run_external_preheat import execute as execute_source
-            require(args.minutes <= 7 * DAY,
-                    "External source preheat is limited to seven days")
             execute_source(folder, args.binary, args.minutes, args.seed, publish, source=args.target,
                            lose_receipt=args.test_drop_source_receipt)
         else:
