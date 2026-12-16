@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
 | 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询或设备清单。 |
+| 五桌面管理者只读（受信执行） | AgentPod 或部署方用标准输入输出启动 `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis`。与 `--world-protocol` 互斥。 | 不暴露 `world.describe` / `world.query`。已发布的管理者 `read_*`（overview / orders / flow / events / trend 等）成功与失败回包带与 `world.query` 同形的信封（含 `protocol_version`），AgentPod mcp-world 可按 `ok` + `protocol_version` 直连 unwrap。写与推进工具回包保持原样，不进入协议发现面。 |
 | 只读观察 Odoo 工单 | AgentPod 用标准输入输出启动 `mom-mcp odoo-world-stdio`，由部署方绑定 URL、数据库和公司。 | 协议版本 1，`read_only`、`work_order`，只列出描述和观测。 |
 | 只读查询 Odoo ERP 库存与用料 | 同上入口加 `--world-domain erp`，并可选用 `--token-env` 指定只读令牌环境变量。 | 协议版本 1，卡片 v1.2，`domain.id=erp`，提供 `world.query` 命名查询。 |
 
@@ -172,6 +173,16 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 成功回包含 `ok: true`、`protocol_version: 1`、`operation`、`data`、`as_of` 和 `truncated: false`。其中 `data` 透传普通入口的业务结果，`as_of` 取该结果的 `observed_at`。卡片和命名查询的序列化回包上限为 64 KiB，超限时返回 `WORLD_UNAVAILABLE`。
 
 失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
+
+### 受信执行通道的管理者读回包
+
+`--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上。为让 AgentPod mcp-world 仍能直连，受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
+
+- 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；`as_of` 优先取业务体的 `committed_minute`，否则 `observed_at` / `as_of`，再否则为观测时刻。
+- 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
+- 写工具、推进与场景网关回包不加信封；工具列表不新增 `world.*`，发现面不因信封而扩大。
+
+旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-51](acceptance/P25.md#受信执行管理者读信封)
 
 这个快照的对象类型、事件类型与写动作列表均为空，`world.observe` 和 `world.subscribe` 返回 `UNSUPPORTED_CAPABILITY`。模拟世界的独立入口仍按现行契约提供对象观察和事件续读。 [快照启动与验收](acceptance/REMOTE_MCP.md)
 
