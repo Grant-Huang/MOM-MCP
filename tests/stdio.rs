@@ -21748,7 +21748,7 @@ fn world_catalog_json_lists_mutex_site_and_reason_codes() {
 }
 
 #[tokio::test]
-async fn p25_51_execute_manager_reads_carry_world_protocol_envelope() {
+async fn p25_52_execute_manager_reads_carry_world_protocol_envelope() {
     const OVERVIEW: &str = "read_equipment_overview";
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("execute-envelope.sqlite");

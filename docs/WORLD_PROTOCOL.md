@@ -182,7 +182,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 - 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
 - 写工具、推进与场景网关回包不加信封；工具列表不新增 `world.*`，发现面不因信封而扩大。
 
-旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-51](acceptance/P25.md#受信执行管理者读信封)
+旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-52](acceptance/P25.md#受信执行管理者读信封)
 
 这个快照的对象类型、事件类型与写动作列表均为空，`world.observe` 和 `world.subscribe` 返回 `UNSUPPORTED_CAPABILITY`。模拟世界的独立入口仍按现行契约提供对象观察和事件续读。 [快照启动与验收](acceptance/REMOTE_MCP.md)
 
