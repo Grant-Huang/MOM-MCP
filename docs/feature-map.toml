@@ -2213,14 +2213,6 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_49_planning_stage_attribution_on_open_orders" }
 
 [[case]]
-id = "P25-51"
-phase = "P25"
-spec = "acceptance/P25.md"
-features = ["F02", "F05", "F08", "F12"]
-layers = ["rust-integration"]
-tests = { rust-integration = "p25_51_planning_lists_flow_drillable_instances" }
-
-[[case]]
 id = "P25-50"
 phase = "P25"
 spec = "acceptance/P25.md"
@@ -2232,6 +2224,14 @@ tests = { rust-integration = "world_catalog_json_lists_mutex_site_and_reason_cod
 id = "P25-51"
 phase = "P25"
 spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_51_planning_lists_flow_drillable_instances" }
+
+[[case]]
+id = "P25-52"
+phase = "P25"
+spec = "acceptance/P25.md"
 features = ["F01", "F02", "F05", "F08"]
 layers = ["rust-integration"]
-tests = { rust-integration = "p25_51_execute_manager_reads_carry_world_protocol_envelope" }
+tests = { rust-integration = "p25_52_execute_manager_reads_carry_world_protocol_envelope" }
