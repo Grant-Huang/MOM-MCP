@@ -61,7 +61,7 @@ pub(crate) fn spec(name: &str) -> Spec {
         ),
     };
     fields["offset"] = json!({"type":"integer","minimum":0,"maximum":i64::MAX});
-    fields["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
+    fields["limit"] = crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX);
     Spec {
         name,
         description,

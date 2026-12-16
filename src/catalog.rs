@@ -804,7 +804,7 @@ impl Action {
                         object(
                             &[],
                             json!({"work_order":text(),"after_inspection_id":inspection_id,
-                            "limit":{"type":"integer","minimum":1,"maximum":100}}),
+                            "limit":crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX)}),
                         ),
                         json!({"inspections":{"type":"array","items":row},
                             "next_after_inspection_id":{"type":["null","string"]}}),
@@ -838,7 +838,7 @@ impl Action {
                 object(
                     &[],
                     json!({"status":text(),"after_work_order":text(),
-                    "limit":{"type":"integer","minimum":1,"maximum":100}}),
+                    "limit":crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX)}),
                 ),
                 json!({"orders":{"type":"array","items":object(&["work_order","status"],
                     json!({"work_order":text(),"status":text()}))},
@@ -1122,7 +1122,7 @@ fn production_trend_input() -> Value {
         &["after_minute"],
         json!({
             "after_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
-            "limit":{"type":"integer","minimum":1,"maximum":1000}
+            "limit":crate::world::limit_schema(crate::world::PROTOCOL_LIMIT_MAX)
         }),
     )
 }
@@ -1197,7 +1197,7 @@ pub(crate) fn equipment_read_spec(name: &str) -> Spec {
         "from_minute":minute,"to_minute":minute,
         "equipment_id":text(),"work_center_id":text(),"line_id":text(),
         "cursor":{"type":"string","maxLength":512},
-        "limit":{"type":"integer","minimum":1,"maximum":100}
+        "limit":crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX)
     });
     if name == INTERVALS {
         properties.as_object_mut().unwrap().remove("work_center_id");
@@ -1272,7 +1272,7 @@ pub(crate) fn warehouse_read_spec(name: &str) -> Spec {
     let mut properties = json!({
       "from_minute":number,"to_minute":number,"item_id":text(),"location":text(),
       "offset":number,"at_business_cursor":number,"at_committed_minute":number,
-      "limit":{"type":"integer","minimum":1,"maximum":100}
+      "limit":crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX)
     });
     if name == "read_material_readiness" {
         properties
@@ -1461,7 +1461,8 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             object(
                 &["run_id"],
                 json!({
-                    "run_id":text(),"after":{"type":"integer","maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":100}
+                    "run_id":text(),"after":{"type":"integer","maximum":10000},
+                    "limit":crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX)
                 }),
             ),
         ),

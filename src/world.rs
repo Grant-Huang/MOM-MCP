@@ -22,12 +22,27 @@ pub const SUBSCRIBE: &str = "world.subscribe";
 
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
 pub(crate) const OBJECT_WORK_ORDER: &str = "work_order";
+/// Inclusive lower bound for optional `limit` on protocol and manager reads.
+pub(crate) const LIMIT_MIN: u64 = 1;
+/// Inclusive upper bound for world.observe / world.subscribe / archive page size.
+pub(crate) const PROTOCOL_LIMIT_MAX: u64 = 1000;
+/// Inclusive upper bound for manager desktop read page size (equipment / quality / warehouse / planning).
+pub(crate) const MANAGER_LIMIT_MAX: u64 = 100;
 /// 单次 observe 默认返回的工单数与协议允许的上限。
 const DEFAULT_OBSERVE: usize = 50;
-const MAX_LIMIT: u64 = 1000;
 /// 业务读工具 `list_work_orders` 的单页上限。
 const LIST_PAGE: usize = 100;
 const DEFAULT_EVENTS: u64 = 100;
+
+/// JSON Schema fragment for an integer `limit` used by tools/list and catalog validation.
+pub(crate) fn limit_schema(max: u64) -> Value {
+    json!({"type":"integer","minimum":LIMIT_MIN,"maximum":max})
+}
+
+/// World Card v1.2 query parameter for an integer with inclusive numeric bounds.
+pub(crate) fn integer_card_param(name: &str, required: bool, min: u64, max: u64) -> Value {
+    json!({"name":name,"type":"integer","required":required,"min_value":min,"max_value":max})
+}
 
 /// 一个绑定了运行的世界。
 #[derive(Clone)]
@@ -157,7 +172,7 @@ pub(crate) fn observe_tool(description: &'static str) -> Tool {
             "selection":{"type":"object","additionalProperties":false,"required":["type"],
                 "properties":{"type":{"type":"string","minLength":1,"maxLength":64},
                               "id":{"type":"string","minLength":1,"maxLength":256}}},
-            "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
+            "limit":limit_schema(PROTOCOL_LIMIT_MAX)}}),
     )
 }
 
@@ -201,7 +216,10 @@ pub(crate) fn observe_selection<'a>(
     };
     let limit = match args.get("limit") {
         None => DEFAULT_OBSERVE,
-        Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
+        Some(v) => match v
+            .as_u64()
+            .filter(|n| (LIMIT_MIN..=PROTOCOL_LIMIT_MAX).contains(n))
+        {
             Some(n) => n as usize,
             None => return Err(fail("INVALID_ARGUMENT", "limit out of range")),
         },
@@ -253,7 +271,7 @@ impl World {
                 "Read events published after a cursor. Events carry stable ids; an empty page still returns a cursor.",
                 json!({"type":"object","additionalProperties":false,"required":["cursor"],"properties":{
                     "cursor":{"type":"string","minLength":1,"maxLength":64},
-                    "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT}}}),
+                    "limit":limit_schema(PROTOCOL_LIMIT_MAX)}}),
             ),
         ]
             .into_iter()
@@ -370,7 +388,10 @@ impl World {
         };
         let limit = match args.get("limit") {
             None => DEFAULT_EVENTS,
-            Some(v) => match v.as_u64().filter(|n| (1..=MAX_LIMIT).contains(n)) {
+            Some(v) => match v
+                .as_u64()
+                .filter(|n| (LIMIT_MIN..=PROTOCOL_LIMIT_MAX).contains(n))
+            {
                 Some(n) => n,
                 None => return Ok(fail("INVALID_ARGUMENT", "limit out of range")),
             },
@@ -525,6 +546,25 @@ mod tests {
         assert_eq!(
             execute_read_as_of(&body, Some(start)),
             "2026-01-15T16:02:00+00:00"
+        );
+    }
+
+    #[test]
+    fn limit_schema_and_card_param_share_inclusive_bounds() {
+        assert_eq!(
+            limit_schema(PROTOCOL_LIMIT_MAX),
+            json!({"type":"integer","minimum":LIMIT_MIN,"maximum":PROTOCOL_LIMIT_MAX})
+        );
+        assert_eq!(
+            limit_schema(MANAGER_LIMIT_MAX),
+            json!({"type":"integer","minimum":LIMIT_MIN,"maximum":MANAGER_LIMIT_MAX})
+        );
+        assert_eq!(
+            integer_card_param("limit", false, LIMIT_MIN, PROTOCOL_LIMIT_MAX),
+            json!({
+                "name":"limit","type":"integer","required":false,
+                "min_value":LIMIT_MIN,"max_value":PROTOCOL_LIMIT_MAX
+            })
         );
     }
 }

@@ -85,7 +85,7 @@ pub(crate) fn spec(name: &str) -> Spec {
         fields["offset"] = number.clone();
         fields["at_business_cursor"] = number.clone();
         fields["at_committed_minute"] = number;
-        fields["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
+        fields["limit"] = crate::world::limit_schema(crate::world::MANAGER_LIMIT_MAX);
     }
     Spec {
         name,

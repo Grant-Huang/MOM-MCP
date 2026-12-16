@@ -2236,3 +2236,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F02", "F05", "F08"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_52_execute_manager_reads_carry_world_protocol_envelope" }
+
+[[case]]
+id = "P25-53"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F02"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_53_manager_and_archive_limit_bounds_are_declared_and_enforced" }
