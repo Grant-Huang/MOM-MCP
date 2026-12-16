@@ -161,7 +161,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.target != "mock":
             from run_external_preheat import execute as execute_source
-            require(args.minutes <= 1440, "Single-machine source preheat is limited to one day")
+            require(args.minutes <= 7 * DAY,
+                    "External source preheat is limited to seven days")
             execute_source(folder, args.binary, args.minutes, args.seed, publish, source=args.target,
                            lose_receipt=args.test_drop_source_receipt)
         else:

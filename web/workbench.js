@@ -135,7 +135,7 @@ function des() {
     `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
       <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",60)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
-      <p class="muted">Mock MES 最长 60 天。Odoo 和 OpenMES 使用单机、单工单的隔离场景，最长 24 小时。</p>
+      <p class="muted">Mock MES 最长 60 天。Odoo、OpenMES 与 Carbon 隔离场景最长 7 天（Carbon 写入待接入）。</p>
       <div class="actions"><button class="primary" type="submit" id="submit-run" ${state.loading ? "disabled" : ""}>提交预热</button><span class="note form-feedback" id="form-status" role="status"></span></div></form>
       <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>
       <section class="card stack"><h2>本次写入目标</h2><div class="choices" role="group" aria-label="目标 MES">
@@ -322,8 +322,8 @@ document.addEventListener("submit",async event=>{
     momUI.feedback($("#form-status"), "请输入 1 分钟至 60 天的总时长。", "warning");
     return;
   }
-  if (externalTargets[target] && minutes > 1440) {
-    momUI.feedback($("#form-status"), `${externalTargets[target]} 隔离预热最长 24 小时。`, "warning");
+  if (externalTargets[target] && minutes > 7 * 1440) {
+    momUI.feedback($("#form-status"), `${externalTargets[target]} 隔离预热最长 7 天。`, "warning");
     return;
   }
   const version = routeVersion;

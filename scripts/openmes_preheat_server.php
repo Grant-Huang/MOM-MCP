@@ -171,7 +171,7 @@ while (($line = fgets(STDIN)) !== false) {
     $job = $message['job'];
     $minute = $message['minute'];
     requirePreheat(preg_match('/^[0-9a-f]{32}$/D', $job) === 1 && is_int($minute) && $minute >= 0
-        && $minute <= 1440, 'Invalid OpenMES preheat minute');
+        && $minute <= 7 * 1440, 'Invalid OpenMES preheat minute');
     $digest = hash('sha256', json_encode($message, JSON_THROW_ON_ERROR));
     $replayed = DB::transaction(function () use ($message, $job, $minute, $digest): bool {
         $scope = DB::table('mom_preheat_receipts')->where('job', $job);

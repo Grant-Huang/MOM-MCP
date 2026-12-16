@@ -13,7 +13,7 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 
 ## 本机提交接口
 
-`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 86,400（60 天），`seed` 为 32 位无符号整数，`target` 为 `mock`，或在配置隔离库时为 `odoo`、`openmes`（上限 1,440 分钟）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 对 Mock 为 1 至 86,400（60 天），对已配置的 `odoo` / `openmes` 为 1 至 10,080（7 天；Carbon 写入待接入，上限同样预留 7 天），`seed` 为 32 位无符号整数。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
 
 ```sh
 mom_workbench_url=http://127.0.0.1:4173
@@ -74,16 +74,16 @@ cargo build --locked --bin mom-mcp
 target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-进入「DES 设置与预热」，选择 Odoo，输入至多 1 天。任务按分钟写入，显示 DES、Odoo 写入、Odoo 对账三个进度。完成后从首页打开该快照，核对来源和停机记录。进程中止或对账失败时，该任务不会发布快照。
+进入「DES 设置与预热」，选择 Odoo，输入至多 7 天。任务按分钟写入，显示 DES、Odoo 写入、Odoo 对账三个进度。完成后从首页打开该快照，核对来源和停机记录。进程中止或对账失败时，该任务不会发布快照。
 
 | 验收项 | 通过条件 |
 | --- | --- |
 | 单机最小链 | 一张制造单，原料 10 件领入暂存，完工后原料和暂存各为 0，成品库存 10 件、一个入库移动和一个批次。 |
 | 停机与恢复 | VMC-01 对应的 Odoo 工作中心进入阻塞；修复时关闭同一停机记录。每分钟核对停机、修复和是否仍阻塞。 |
 | 回执丢失 | 在首次成品入库提交后、调用方记录回执前注入一次断开。新 Odoo 进程按原分钟重试，读回原回执，成品仍为 10 件、一个入库移动和一个批次。 |
-| 24 小时 | 从页面提交。三个进度都达到 1,440，仅在结束后可以读取快照；从首页进入停机记录。超时长、未配置目标和 Carbon 提交返回 422。 |
+| 24 小时样例 | 从页面提交 1,440 分钟样例。三个进度都达到 1,440，仅在结束后可以读取快照；从首页进入停机记录。超过 7 天、未配置目标和 Carbon 提交返回 422。 |
 
-先复跑 240 分钟的断线用例，再运行 24 小时浏览器验收。生产入口不接受断线注入参数。
+先复跑 240 分钟的断线用例，再运行 24 小时浏览器样例验收（上限已放宽至 7 天）。生产入口不接受断线注入参数。
 
 ```sh
 run_dir="target/odoo-preheat-evidence/$(openssl rand -hex 16)"
@@ -116,7 +116,7 @@ target/debug/mom-mcp web --db target/workbench/openmes.sqlite --port 4173
 
 每个任务创建独立租户和运行记录，产品为“CNC 泵壳成品”，原料为“CNC 泵壳毛坯”。原生批次服务记录开工和完工，原料领用写入批次追溯，设备停机服务记录停机及恢复。完工数量由生产批读回。OpenMES 的完工生产批保留 10 件，Odoo 的成品库存过账由其自身流程验收。两者使用同一运行规模和故障计划。
 
-选 OpenMES 后先复跑 240 分钟断线用例，再验证工作台 1,440 分钟和首页停机明细。
+选 OpenMES 后先复跑 240 分钟断线用例，再验证工作台 1,440 分钟样例和首页停机明细（上限已放宽至 7 天）。
 
 ```sh
 run_dir="target/openmes-preheat-evidence/$(openssl rand -hex 16)"
@@ -126,4 +126,4 @@ python3 -B scripts/run_workbench_preheat.py "$run_dir" "$(pwd)/target/debug/mom-
 MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs openmes
 ```
 
-验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例。
+验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时样例对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例；时长上限与 Odoo/OpenMES 同为 7 天。
