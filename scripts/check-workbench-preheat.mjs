@@ -128,6 +128,9 @@ try {
   assert.equal(await page.getByLabel("运行快照").inputValue(),id);
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  // The narrow-viewport sidebar state is applied by a matchMedia change handler,
+  // which runs after the viewport resize settles. Wait for it instead of racing it.
+  await page.locator(".shell.collapsed").waitFor();
   assert.equal(await page.locator(".shell").evaluate(node=>node.classList.contains("collapsed")),true);
   await page.getByRole("link",{name:"关于 MOM-MCP"}).click();
   await page.getByRole("heading",{name:/模拟离散制造现场/}).waitFor();
