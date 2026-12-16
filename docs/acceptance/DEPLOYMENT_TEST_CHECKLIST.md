@@ -29,7 +29,7 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
   --world-card-v1-2
 ```
 
-- 通过条件为 `world.describe` 回包的 `capabilities.card_version` 等于 `"1.2"`。用 `world.query` 执行 `mes.work_order.find` 按完整工单号查找，再将返回的 `data.reference` 交给 `mes.work_order.read_delay`。核对交期、实际完工状态、迟交时长、来源和观测时间 `as_of`。
+- 通过条件为 `world.describe` 回包的 `capabilities.card_version` 等于 `"1.2"`。用 `world.query` 执行 `mes.work_order.find` 按完整工单号查找，再将返回的 `data.reference` 交给 `mes.work_order.read_delay`。核对交期、实际完工状态、迟交时长、`time_base: "run_virtual_minute"`、来源和观测时间 `as_of`。
 - 拒绝条件为已知范围外工单和范围外的工单引用返回 `NOT_VISIBLE`。本地 D3 对照可使用两份明确标为合成的样本，分别核对串查及旧引用。实际部署使用获授权的快照和受限身份。 [双快照复测](REMOTE_MCP.md#本地双快照对照)
 
 ### 2. 已绑定站点的模拟运行
@@ -94,8 +94,8 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 | `operation` | `arguments` 示例 | 回包 `data` 核对项 |
 | --- | --- | --- |
 | `mes.work_order.find` | `{"order_number":"WO-1"}` | `reference`、`work_order`、`site`、`source`、`committed_minute`；`line` 在绑定运行无产线别名时为 `null`。未知工单 `NOT_VISIBLE`。 |
-| `mes.work_order.read_delay` | `{"reference":"<find 返回>"}` | `evidence.due.production.deadline_minute` / `completed_minute`、`outcome`、`late_seconds`；墙钟字段为 `null`。停工史不可用时 `stop_evidence_status=unavailable`、`stops=null`，`missing` 列出缺项。 |
-| `mes.work_order.read_plan` | `{"work_order":"WO-1","at_minute":0}` | 仅 `work_order`、`planned_quantity`、`quantity_unit`、`priority`、`due_minute`。用变更前后两个有效分钟核对交期，`priority` 使用当前值。核对分钟 `0` 与缺交期 `null`。 |
+| `mes.work_order.read_delay` | `{"reference":"<find 返回>"}` | `time_base` 为 `run_virtual_minute`；`evidence.due.production.deadline_minute` / `completed_minute`、`outcome`、`late_seconds`；墙钟字段为 `null`。停工史不可用时 `stop_evidence_status=unavailable`、`stops=null`，`missing` 列出缺项。 |
+| `mes.work_order.read_plan` | `{"work_order":"WO-1","at_minute":0}` | 仅 `work_order`、`planned_quantity`、`quantity_unit`、`priority`、`due_minute`、`time_base`（固定 `run_virtual_minute`）。用变更前后两个有效分钟核对交期，`priority` 使用当前值。核对分钟 `0` 与缺交期 `null`。 |
 | `mes.production.read_cycle_standard` | `{"equipment_class":"vertical_mill","operation":"machining","route_version":"A"}` | 仅 `standard_cycle_seconds`、`cycle_quantity`、`quantity_unit`、`standard_source_ref`。与批准记录逐项对照。缺少匹配的标准时四个字段均为 `null`。 |
 | `mes.equipment.read_calendar` | `{"equipment_id":"VMC-01","local_date":"2026-03-08"}` | 仅 `equipment_id`、`timezone`、`shift_windows`、`planned_stop_windows`。用站点时区和样本日期核对班次与计划停机。班次窗口只含 `shift_id`、`work_center_id`、`start_minute`、`end_minute`，计划停机窗口只含起止分钟。已确认无停机用 `[]`，缺少停机证据用 `null`。 |
 | `mes.equipment.list` | `{}` | 仅 `run_id`、`equipment`。`run_id` 等于启动绑定值。`wa-cnc@2` 返回按编号排序的 26 项，每项仅有 `equipment_id`、`equipment_type`、`work_center_id`。以站点绑定的 `wa-cnc@1` 对照时仍可列出 26 项，机型为 `null`。 |

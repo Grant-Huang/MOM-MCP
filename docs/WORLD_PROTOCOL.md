@@ -110,12 +110,12 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 | 操作 | 参数 |
 | --- | --- |
 | `mes.work_order.find` | `order_number`，完整工单号，ASCII 大小写不敏感。返回本绑定运行内的 `reference`。 |
-| `mes.work_order.read_delay` | 上一步返回的 `reference`。读取交期分钟、合格完工分钟、超期秒数；缺证据时在 `evidence.missing` 列出缺项，不估算。 |
-| `mes.work_order.read_plan` | `work_order`，可选 `at_minute` 用于读取当时有效的交期。优先级是当前已提交值。 |
+| `mes.work_order.read_delay` | 上一步返回的 `reference`。读取交期分钟、合格完工分钟、超期秒数；缺证据时在 `evidence.missing` 列出缺项，不估算。`data.time_base` 固定为 `run_virtual_minute`。 |
+| `mes.work_order.read_plan` | `work_order`，可选 `at_minute` 用于读取当时有效的交期。优先级是当前已提交值。`data.time_base` 固定为 `run_virtual_minute`。 |
 | `mes.production.read_cycle_standard` | `equipment_class`、`operation`、`route_version`。 |
 | `mes.equipment.read_calendar` | `equipment_id`、`local_date`（站点当地日期，YYYY-MM-DD）。 |
 
-迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。绑定运行以虚拟分钟为时间基；墙钟 `deadline` / `completed_at` 为 `null`，改看 `deadline_minute` / `completed_minute`。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382)
+迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。绑定运行以虚拟分钟为时间基；`read_delay` / `read_plan` 回包顶层带机器可读的 `time_base: "run_virtual_minute"`，供消费侧透传，避免把虚拟分钟误读为墙钟。墙钟 `deadline` / `completed_at` 为 `null`，改看 `deadline_minute` / `completed_minute`。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。快照入口（`analysis_snapshot`）仍按墙钟证据计时，不加该取值。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 

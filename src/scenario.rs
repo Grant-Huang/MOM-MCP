@@ -1670,7 +1670,8 @@ impl Scenarios {
                 let due = planning_facts::due_at(plan, events, &id, minute);
                 Some(
                     json!({"work_order":id,"planned_quantity":setup.order_quantity(&id),
-                    "quantity_unit":"件","priority":priority,"due_minute":due}),
+                    "quantity_unit":"件","priority":priority,"due_minute":due,
+                    "time_base":"run_virtual_minute"}),
                 )
             }
             Read::Find { order_number } => {

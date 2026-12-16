@@ -652,6 +652,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     )
     .await;
     assert_eq!(delay["ok"], true, "{delay}");
+    assert_eq!(delay["data"]["time_base"], "run_virtual_minute");
     assert_eq!(
         delay["data"]["evidence"]["due"]["production"]["deadline_minute"],
         0
@@ -709,7 +710,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     assert_eq!(
         plan["data"],
         json!({"work_order":"WO-1","planned_quantity":10,"priority":0,
-        "quantity_unit":"件","due_minute":60})
+        "quantity_unit":"件","due_minute":60,"time_base":"run_virtual_minute"})
     );
     let delay_after = named_query(
         &world,
@@ -717,6 +718,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
         json!({"reference":"WO-1"}),
     )
     .await;
+    assert_eq!(delay_after["data"]["time_base"], "run_virtual_minute");
     assert_eq!(
         delay_after["data"]["evidence"]["due"]["production"]["deadline_minute"],
         60

@@ -546,6 +546,12 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
                     false
                 ),
                 field(
+                    "time_base",
+                    "string",
+                    "时间基；绑定运行固定为 run_virtual_minute",
+                    false
+                ),
+                field(
                     "evidence",
                     "object",
                     "迟交证据。时间以运行虚拟分钟计；stops 为 null 表示工单停工史不可用",
@@ -613,7 +619,13 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
                     field("planned_quantity", "integer", "计划生产数量", false),
                     field("quantity_unit", "string", "计划数量单位", false),
                     field("priority", "integer", "当前已提交优先级", false),
-                    field("due_minute", "integer", "有效交期，按运行虚拟分钟计", true)
+                    field("due_minute", "integer", "有效交期，按运行虚拟分钟计", true),
+                    field(
+                        "time_base",
+                        "string",
+                        "时间基；绑定运行固定为 run_virtual_minute",
+                        false
+                    )
                 ]),
             ),
             operation(
