@@ -265,8 +265,9 @@ async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Res
 }
 
 async fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf) -> Reply<Value> {
+    // Mock: up to 60 days; external single-machine isolation stays at one day.
     let limit = match plan.target.as_str() {
-        "mock" => 10_080,
+        "mock" => 60 * 1_440,
         "odoo" if service.0.odoo_configured => 1440,
         "openmes" if service.0.openmes_configured => 1440,
         _ => return Err(StatusCode::UNPROCESSABLE_ENTITY),

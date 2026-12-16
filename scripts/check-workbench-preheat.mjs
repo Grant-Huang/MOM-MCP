@@ -45,7 +45,7 @@ try {
   const post = (body, headers = {}) => api("jobs", {method:"POST", headers:{"content-type":"application/json",
     "x-mom-workbench":"1", ...headers},body:JSON.stringify(body)});
   assert.equal((await post(known)).status, 422);
-  assert.equal((await post({...known, target:"mock", minutes:10081})).status, 422);
+  assert.equal((await post({...known, target:"mock", minutes:60 * 1440 + 1})).status, 422);
   const invalid = await post({...known, id:"invalid", target:"mock"});
   assert.equal(invalid.status, 400);
   assert.deepEqual(await invalid.json(), {error:"INVALID_PLAN_ID"});

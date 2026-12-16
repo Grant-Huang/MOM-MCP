@@ -9,11 +9,11 @@ cargo build --locked --bin mom-mcp
 target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 7 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。Odoo 和 OpenMES 仅在启动方配置隔离目标后可选。Carbon 仍置灰。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
+浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。每轮选择 1 分钟至 60 天及随机种子。W-A 场景、两班班表、库存与故障规则使用固定基线。Odoo 和 OpenMES 仅在启动方配置隔离目标后可选。Carbon 仍置灰。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
 ## 本机提交接口
 
-`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 10080，`seed` 为 32 位无符号整数，`target` 为 `mock`，或在配置隔离库时为 `odoo`、`openmes`（上限 1,440 分钟）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 范围为 1 至 86,400（60 天），`seed` 为 32 位无符号整数，`target` 为 `mock`，或在配置隔离库时为 `odoo`、`openmes`（上限 1,440 分钟）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
 
 ```sh
 mom_workbench_url=http://127.0.0.1:4173
