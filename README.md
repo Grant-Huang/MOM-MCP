@@ -126,7 +126,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
 
-需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询，避免为同一 `mes` 域挂两个世界。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询)
+需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询，避免为同一 `mes` 域挂两个世界。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照)
 
 管理员若要在设置页展示“可启用但未启用”的能力与缺哪些开关，可运行独立命令（不改 `describe`）：
 
