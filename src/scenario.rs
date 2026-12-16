@@ -1824,10 +1824,29 @@ impl Scenarios {
     ) -> anyhow::Result<Value> {
         let result = self.invoke_raw(name, args, access)?;
         if access == ScenarioAccess::Execute && crate::world::is_execute_protocol_read(name) {
-            Ok(crate::world::wrap_execute_read(name, result))
+            let start_seconds = result
+                .get("run_id")
+                .and_then(Value::as_str)
+                .and_then(|run| self.frozen_start_seconds(run));
+            Ok(crate::world::wrap_execute_read(name, result, start_seconds))
         } else {
             Ok(result)
         }
+    }
+
+    fn frozen_start_seconds(&self, run: &str) -> Option<i64> {
+        let snapshot: String = self
+            .connect()
+            .ok()?
+            .query_row(
+                "SELECT snapshot FROM scenario_run_settings WHERE run=?1",
+                [run],
+                |row| row.get(0),
+            )
+            .ok()?;
+        serde_json::from_str::<RunSettings>(&snapshot)
+            .ok()
+            .map(|settings| settings.start_seconds())
     }
 
     fn invoke_raw(

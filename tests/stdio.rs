@@ -21776,6 +21776,8 @@ async fn p25_52_execute_manager_reads_carry_world_protocol_envelope() {
             "SITE-A",
             "--production-settings-db",
             settings,
+            "--production-start",
+            "2026-01-15T16:00:00Z",
         ],
     )
     .await;
@@ -21806,9 +21808,11 @@ async fn p25_52_execute_manager_reads_carry_world_protocol_envelope() {
     assert_eq!(success["protocol_version"], 1, "{success}");
     assert_eq!(success["operation"], OVERVIEW, "{success}");
     assert_eq!(success["truncated"], false, "{success}");
-    assert_eq!(
-        success["as_of"], success["data"]["committed_minute"],
-        "{success}"
+    assert_eq!(success["data"]["committed_minute"], 2, "{success}");
+    assert_eq!(success["as_of"], "2026-01-15T16:02:00+00:00", "{success}");
+    assert!(
+        success["as_of"].as_str().is_some(),
+        "envelope as_of must be an RFC3339 string, got {success}"
     );
     assert_eq!(success["data"]["ok"], true, "{success}");
     assert!(success["data"].get("items").is_some(), "{success}");
