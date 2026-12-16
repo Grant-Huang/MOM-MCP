@@ -23,17 +23,18 @@ MOM-MCP 有多条入口，**能力集合不同**。外部分析桌面若要读�
 
 | 入口 | 启动要点 | 适合 | 五桌面管理者汇总 |
 | --- | --- | --- | --- |
-| 受信执行 | `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis` | 部署方/联调方拉齐分析读数、推进与快照 | **可用**（场景开关齐时） |
+| 受信执行 | `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis` | 部署方/联调方拉齐分析读数、推进与快照；**AgentPod 可直连管理者读工具**（回包带 World Protocol 信封） | **可用**（场景开关齐时） |
 | 绑定只读 | `--world-read-only --world-read-run <RUN> …` | Agent 正式只读面 | 趋势与已会签事件字段；**管理者汇总工具默认不可发现** |
-| 世界协议观察 | `--world-protocol --world-run <RUN> …`，可选 `--world-analysis-reads` | AgentPod 观察工单/计划日历/班次产能 | 命名查询与事件续读，不是五桌面全套 overview |
+| 世界协议观察 | `--world-protocol --world-run <RUN> …`，可选 `--world-analysis-reads` | AgentPod 观察工单/计划日历/班次产能 | 命名查询与事件续读，不是五桌面全套 overview；与 `--world-execute` **互斥** |
 | HTTP 快照 | `https://<域名>/MCP` + Bearer；或本机 `analysis_snapshot` | 工单迟交、快照原型工具 | 与 Mock run 五桌面不是同一工具面 |
 
 原则：
 
-1. **写与推进**只走受信通道；外部桌面默认只读调用。
+1. **写与推进**只走受信通道；外部桌面默认只读调用。写与推进回包**不加**协议信封；信封仅包管理者只读 `read_*` / `read_events` / `read_production_trend`。
 2. **公开发现、描述、错误**只用制造业务语义；不要依赖种子、夹具名、内部模型字段做 UI。
 3. `null` / `gaps` 表示缺证据，**禁止客户端用推断填充分母**。
 4. 时间窗一律半开或工具文档声明的边界；最长常见为 **7 日**；结束分钟不超过已提交分钟。
+5. AgentPod mcp-world：对受信执行的管理者读回包按 `ok` + `protocol_version` unwrap，业务字段在 `data`（与 `world.query` 同形；`data` 仍含普通入口的内层 `ok`）。详见 [世界协议 · 受信执行信封](WORLD_PROTOCOL.md#受信执行通道的管理者读回包)。
 
 ## 3. 推荐联调拓扑（Mock）
 
@@ -88,8 +89,9 @@ cargo run --locked -- register-scenario --db /path/to/runs.sqlite3 --file /path/
 1. `search_tools`：带 `run_id`，可用中文/英文关键词（如「精益」「设备」「quality」「warehouse」「planning」）。
 2. `describe_tool`：确认输入 schema、错误码、前置条件。
 3. 直接按工具名调用，或经 `call_tool`（执行通道写操作才需要 `authorization_ref`）。
-4. 分页：提交首次响应里的游标 / `at_committed_minute` / `at_business_cursor`（以各工具回包为准），**不要混窗**。
-5. 未知运行、错站点、越界：统一按不可见 / `RUN_NOT_FOUND` 等稳定码处理，UI 勿据此猜测内部是否存在记录。
+4. 分页：提交首次响应里的游标 / `at_committed_minute` / `at_business_cursor`（以各工具**业务体**为准；有信封时在 `data` 内），**不要混窗**。
+5. 未知运行、错站点、越界：统一按不可见 / `RUN_NOT_FOUND` 等稳定码处理，UI 勿据此猜测内部是否存在记录；失败信封顶层含 `code` / `message`。
+6. 成功管理者读回包形如 `{ok:true, protocol_version:1, operation, as_of, data, truncated:false}`；消费业务字段时读 `data`。
 
 ## 5. 按桌面的工具与拼装建议
 
@@ -178,7 +180,8 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 | 边界 | 表现 | Client 做法 |
 | --- | --- | --- |
 | 精益总览三域瓦片 | 可能 `oee/available/coverage_days/fpy = null` + `gaps.*` | 显示缺口，或同 run 调三域工具拼装 |
-| 精益/多数管理者工具 | 绑定只读不可发现 | 正式 Agent 面扩权需 R3 会签；联调走受信执行 |
+| 精益/多数管理者工具 | 绑定只读不可发现 | 正式 Agent 面扩权需 R3 会签；联调/AgentPod 走受信执行（读回包已带协议信封） |
+| `--world-protocol` 与 `--world-execute` | CLI 互斥 | 五桌面读走 execute 信封；工单观察走 protocol 入口 |
 | 阶段事件 | 绑定只读默认不可见 | 流动读 `read_work_order_flow`；事件深潜用控制/`inspect_run` |
 | 到达模板工单号 | `WO-1` 等定义壳无释放/阶段证据 | 用 `work_in_process`/`backlog` 里的 `ARRIVAL-*`；模板号会 `WORK_ORDER_NOT_FOUND` |
 | 动线空走 / 技能闲置 | 首版不做假数 | 展示「证据覆盖不足」 |
@@ -187,12 +190,13 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 
 ## 8. 最小联调检查清单
 
-1. `tools/list` 或 `search_tools` 能看到目标桌面工具（受信执行 + 场景开关）。
-2. 打开 run → `advance_to` 若干分钟 → 各 overview `ok: true`，`committed_minute` 一致。
+1. `tools/list` 或 `search_tools` 能看到目标桌面工具（受信执行 + 场景开关）；**无**额外 `world.*` 工具。
+2. 打开 run → `advance_to` 若干分钟 → 各 overview 外层 `protocol_version: 1` 且 `data.ok: true`，`data.committed_minute` 一致。
 3. 人为缺料：等料分钟或齐套缺口上升；未归类不吞掉等料。
 4. 准交分母含到期未完工；无交期单不进分母。
 5. 绑定只读连接调用管理者新工具应被拒绝（`UNKNOWN_TOOL` / 不可发现）。
-6. 错 `run_id` / 错站点无数据泄露。
+6. 错 `run_id` / 错站点无数据泄露；失败回包含 `protocol_version` 与稳定 `code`。
+7. AgentPod 直连受信执行时，管理者读可通过 `ok` + `protocol_version` 校验（无需外部包装桥）。
 
 验收对照（仓库内）：[P25 设备/质量/仓库/计划/精益小节](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/P25.md)。
 

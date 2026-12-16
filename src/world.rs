@@ -41,6 +41,54 @@ pub(crate) fn fail(code: &str, message: &str) -> Value {
     json!({"ok": false, "code": code, "message": message})
 }
 
+/// Manager desktop reads published on `--world-execute` that AgentPod unwraps as world.query-shaped replies.
+pub(crate) fn is_execute_protocol_read(name: &str) -> bool {
+    crate::equipment_analysis::is_read(name)
+        || crate::quality_analysis::is_read(name)
+        || crate::planning::is_read(name)
+        || crate::warehouse::is_read(name)
+        || crate::lean_analysis::is_read(name)
+        || name == crate::catalog::PRODUCTION_TREND
+        || name == "read_events"
+}
+
+/// Wrap a trusted-execute manager read so mcp-world can validate `ok` + `protocol_version`.
+/// `data` keeps the ordinary business body (including its inner `ok`) for unwrap compatibility.
+pub(crate) fn wrap_execute_read(operation: &str, body: Value) -> Value {
+    if body.get("ok") == Some(&Value::Bool(true)) {
+        let as_of = body
+            .get("committed_minute")
+            .cloned()
+            .or_else(|| body.get("observed_at").cloned())
+            .or_else(|| body.get("as_of").cloned())
+            .unwrap_or_else(|| Value::String(now_rfc3339()));
+        return json!({
+            "ok": true,
+            "protocol_version": PROTOCOL_VERSION,
+            "operation": operation,
+            "as_of": as_of,
+            "data": body,
+            "truncated": false,
+        });
+    }
+    let code = body["code"].as_str().unwrap_or("WORLD_UNAVAILABLE");
+    let message = match (code, body.get("field").and_then(Value::as_str)) {
+        ("INVALID_ARGUMENT", Some(field)) => format!("Invalid {field}"),
+        ("INVALID_ARGUMENT", None) => "Invalid arguments".into(),
+        ("RUN_NOT_FOUND", _) => "Run is not visible".into(),
+        ("ACCESS_DENIED", _) => "Access denied".into(),
+        ("UNKNOWN_TOOL", _) => "Unknown tool".into(),
+        (_, Some(field)) => format!("{code}: {field}"),
+        _ => code.to_owned(),
+    };
+    json!({
+        "ok": false,
+        "protocol_version": PROTOCOL_VERSION,
+        "code": code,
+        "message": message,
+    })
+}
+
 /// 底层网关的失败码 → 协议错误码。
 fn map_failure(source: &Value) -> Value {
     let code = match source["code"].as_str().unwrap_or("") {

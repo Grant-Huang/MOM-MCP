@@ -1776,6 +1776,20 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
+        let result = self.invoke_raw(name, args, access)?;
+        if access == ScenarioAccess::Execute && crate::world::is_execute_protocol_read(name) {
+            Ok(crate::world::wrap_execute_read(name, result))
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn invoke_raw(
+        &self,
+        name: &str,
+        args: Map<String, Value>,
+        access: ScenarioAccess,
+    ) -> anyhow::Result<Value> {
         let Some(tool) = catalog::gateway(name).filter(|tool| {
             tool.available(access, self.has_read_only_binding())
                 && (!crate::quality_analysis::is_read(name) || self.quality_reads)

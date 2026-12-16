@@ -96,6 +96,22 @@ async fn capture_p9d_evidence(name: &str, flow: impl std::future::Future<Output 
 }
 
 async fn call(client: &RunningService<RoleClient, ()>, name: &str, args: Value) -> Value {
+    let result = call_raw(client, name, args).await;
+    // Trusted-execute manager reads wrap world.query-shaped envelopes; unwrap for legacy asserts.
+    // Do not unwrap world.query itself (operation like mes.*), only execute read_* tools.
+    let manager_read = result
+        .get("operation")
+        .and_then(Value::as_str)
+        .is_some_and(|operation| operation.starts_with("read_"));
+    if manager_read && result.get("protocol_version") == Some(&json!(1)) && result["ok"] == true {
+        if let Some(data) = result.get("data").cloned() {
+            return data;
+        }
+    }
+    result
+}
+
+async fn call_raw(client: &RunningService<RoleClient, ()>, name: &str, args: Value) -> Value {
     let action = args.get("name").and_then(Value::as_str);
     let request = CallToolRequestParams::new(name.to_owned())
         .with_arguments(args.as_object().unwrap().clone());
@@ -21729,4 +21745,81 @@ fn world_catalog_json_lists_mutex_site_and_reason_codes() {
             || stderr.contains("unexpected"),
         "{stderr}"
     );
+}
+
+#[tokio::test]
+async fn p25_51_execute_manager_reads_carry_world_protocol_envelope() {
+    const OVERVIEW: &str = "read_equipment_overview";
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("execute-envelope.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-execute-envelope";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["production_flow"]["lines"] = json!([{"id":"VMC-LINE","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("VMC-LINE");
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let tools = host.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|tool| tool.name == OVERVIEW));
+    assert!(tools.iter().all(|tool| !tool.name.starts_with("world.")));
+    assert!(tools.iter().any(|tool| tool.name == "advance_to"));
+
+    let run = open(&host, scenario).await;
+    for minute in 1..=2 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        assert!(receipt.get("protocol_version").is_none(), "{receipt}");
+    }
+
+    let success = call_raw(
+        &host,
+        OVERVIEW,
+        json!({"run_id":run,"from_minute":0,"to_minute":2}),
+    )
+    .await;
+    assert_eq!(success["ok"], true, "{success}");
+    assert_eq!(success["protocol_version"], 1, "{success}");
+    assert_eq!(success["operation"], OVERVIEW, "{success}");
+    assert_eq!(success["truncated"], false, "{success}");
+    assert_eq!(
+        success["as_of"], success["data"]["committed_minute"],
+        "{success}"
+    );
+    assert_eq!(success["data"]["ok"], true, "{success}");
+    assert!(success["data"].get("items").is_some(), "{success}");
+
+    let failure = call_raw(&host, OVERVIEW, json!({"run_id":"unknown","from_minute":0})).await;
+    assert_eq!(failure["ok"], false, "{failure}");
+    assert_eq!(failure["protocol_version"], 1, "{failure}");
+    assert_eq!(failure["code"], "RUN_NOT_FOUND", "{failure}");
+    assert!(
+        failure["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{failure}"
+    );
+    assert!(failure.get("data").is_none(), "{failure}");
 }
