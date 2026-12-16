@@ -132,10 +132,14 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 | 层级 | 建议 |
 | --- | --- |
 | L0 | `read_planning_overview`：到期、准交、超期、急单、积压分桶 |
-| L1 | `read_planning_orders`（`due` / `overdue` / `urgent` / `start_blocked` / …） |
+| L1 | `read_planning_orders`（`due` / `overdue` / `urgent` / `start_blocked` / `backlog` / `work_in_process` / …） |
 | L2 | `read_planning_changes`：急单、改期、受影响邻居顺位 |
 
 准交口径：截止时已到期为分母（含未完工）；分子为交期内合格完工；无交期不进分母。
+
+**模板壳与实例**：`order_arrival_template`（如 `WO-1`）在未下达、无阶段证据时**不会**出现在 `due` / `overdue` 与对应 bucket；列表与分桶只统计运行实例（`ARRIVAL-*` 等）。不要拿模板号去调 `read_work_order_flow`（会 `WORK_ORDER_NOT_FOUND`）。
+
+推荐链路：`read_planning_orders`（`work_in_process` 或 `backlog` 分页）→ 取行内 `work_order` → `read_work_order_flow`。`backlog.work_in_process` 与 `view=work_in_process` 合计一致。
 
 ### 5.5 精益（横切拼装）
 
@@ -144,7 +148,7 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 | 工具 | 用途 |
 | --- | --- |
 | `read_lean_overview` | 等待结构 + 准交瓦片；OEE/可发/覆盖/FPY 在域未拼装时为 `null` 且 `gaps` 标明原因 |
-| `read_work_order_flow` | 单工单阶段分钟、未归类、区段列表 |
+| `read_work_order_flow` | 单工单阶段分钟、未归类、区段列表；入参须为有释放/阶段证据的实例工单 |
 
 外部桌面拼装四象限时：
 
@@ -153,6 +157,7 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 3. WIP / 超期旁注：同 run 调 `read_production_trend`（需冻结 `analysis_plan` 才有在制/超期序列）。
 4. 瓶颈线索：等待结构中的等料/等设备/待检 + 设备 `states` 中的待料/堵塞 + 质量待处置队列长度。
 5. 无阶段证据的时间进「未归类」，**不要**改写成某一等待类。
+6. 单工单 flow 下钻标识来自计划 `work_in_process` / `backlog` 实例行，**不要**使用场景模板工单号。
 
 ## 6. 建议的外部桌面信息架构
 
@@ -163,8 +168,8 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 | 设备 | OEE、故障覆盖、未恢复、保养积压 | 单设备区间甘特与事件 |
 | 质量 | FPY、结案、待处置、返工占机 | cohort、观察单、批次影响 |
 | 仓库 | 可发、缺料工单数、覆盖告警 | 库位/批次/齐套/流水 |
-| 计划 | 到期、准交、超期、急单未清 | 订单列表、变更史、齐套 |
-| 精益 | 等待结构、准交、（拼装后）OEE/可发/FPY，旁注 WIP | 单工单 flow、三域原工具 |
+| 计划 | 到期、准交、超期、急单未清 | 实例订单列表（含在制分页）、变更史、齐套 |
+| 精益 | 等待结构、准交、（拼装后）OEE/可发/FPY，旁注 WIP | 单工单 flow（实例 ID）、三域原工具 |
 
 默认分析窗：班次窗与 7 日窗；时区用运行冻结站点设置。
 
@@ -175,6 +180,7 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 | 精益总览三域瓦片 | 可能 `oee/available/coverage_days/fpy = null` + `gaps.*` | 显示缺口，或同 run 调三域工具拼装 |
 | 精益/多数管理者工具 | 绑定只读不可发现 | 正式 Agent 面扩权需 R3 会签；联调走受信执行 |
 | 阶段事件 | 绑定只读默认不可见 | 流动读 `read_work_order_flow`；事件深潜用控制/`inspect_run` |
+| 到达模板工单号 | `WO-1` 等定义壳无释放/阶段证据 | 用 `work_in_process`/`backlog` 里的 `ARRIVAL-*`；模板号会 `WORK_ORDER_NOT_FOUND` |
 | 动线空走 / 技能闲置 | 首版不做假数 | 展示「证据覆盖不足」 |
 | `read_demand_supply_balance` | 在 `analysis_snapshot` 原型存在；Mock 运行面尚未同名产品化 | 过量线索可暂用仓库可发 + 计划到期对照 |
 | HTTP `/MCP` | 首版偏工单快照 | 不要假设等于五桌面 Mock 工具全集 |

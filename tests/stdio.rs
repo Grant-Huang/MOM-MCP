@@ -21476,6 +21476,147 @@ async fn p25_49_planning_stage_attribution_on_open_orders() {
     );
 }
 
+#[tokio::test]
+async fn p25_51_planning_lists_flow_drillable_instances() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("planning-flow-ids.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-planning-flow-ids");
+    definition["model_parameters"] = json!({"alarm_enabled": false});
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(40);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution": "uniform", "min_minutes": 2.1, "max_minutes": 2.2});
+    definition["equipment_facts"] = json!({"devices": {"VMC-01": {}, "VMC-02": {}, "VMC-03": {}}});
+    definition["analysis_plan"] =
+        json!({"due": {"WO-1": [{"effective_minute": 0, "due_minute": 1}]}});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let host_flags = [
+        "--world-execute",
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host_child) = connect_with_flags(&db, "0", &host_flags).await;
+    let base = open(&host, "wa-planning-flow-ids").await;
+    let opened = call(
+        &host,
+        "open_from_base",
+        json!({"run_id": base, "seed": 43, "idempotency_key": "planning-flow-ids"}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].clone();
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id": run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let overview = call(
+        &host,
+        "read_planning_overview",
+        json!({"run_id": run, "from_minute": 0, "bucket_minutes": 480}),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    let wip_count = overview["backlog"]["work_in_process"].as_u64().unwrap();
+    assert!(wip_count >= 1, "{overview}");
+
+    for view in ["due", "overdue"] {
+        let listed = call(
+            &host,
+            "read_planning_orders",
+            json!({"run_id": run, "view": view, "limit": 100}),
+        )
+        .await;
+        assert_eq!(listed["ok"], true, "{view}: {listed}");
+        let items = listed["items"].as_array().unwrap();
+        assert!(
+            items.iter().all(|row| row["work_order"] != "WO-1"),
+            "{view} must exclude arrival-template shell: {listed}"
+        );
+    }
+
+    let mut wip_ids = Vec::new();
+    let mut offset = 0_u64;
+    let cursor = overview["business_cursor"].clone();
+    let clock = overview["committed_minute"].clone();
+    loop {
+        let page = call(
+            &host,
+            "read_planning_orders",
+            json!({
+                "run_id": run,
+                "view": "work_in_process",
+                "limit": 25,
+                "offset": offset,
+                "at_business_cursor": cursor,
+                "at_committed_minute": clock
+            }),
+        )
+        .await;
+        assert_eq!(page["ok"], true, "{page}");
+        for row in page["items"].as_array().unwrap() {
+            let id = row["work_order"].as_str().unwrap().to_owned();
+            assert_ne!(id, "WO-1", "{page}");
+            assert!(
+                id.starts_with("ARRIVAL-"),
+                "expected arrival instance, got {id}"
+            );
+            wip_ids.push(id);
+        }
+        match page["next_offset"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(wip_ids.len() as u64, wip_count, "{overview} vs {wip_ids:?}");
+
+    let sample = &wip_ids[0];
+    let flow = call(
+        &host,
+        "read_work_order_flow",
+        json!({"run_id": run, "work_order": sample, "from_minute": 0, "to_minute": 8}),
+    )
+    .await;
+    assert_eq!(flow["ok"], true, "{sample}: {flow}");
+    assert!(flow["flow"]["segments"].as_array().is_some(), "{flow}");
+
+    let template_flow = call(
+        &host,
+        "read_work_order_flow",
+        json!({"run_id": run, "work_order": "WO-1", "from_minute": 0, "to_minute": 8}),
+    )
+    .await;
+    assert_eq!(
+        template_flow["code"], "WORK_ORDER_NOT_FOUND",
+        "{template_flow}"
+    );
+
+    let bucket_wip = overview["buckets"].as_array().unwrap().last().unwrap()["work_in_process"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(bucket_wip, wip_count, "{overview}");
+}
+
 #[test]
 fn world_catalog_json_lists_mutex_site_and_reason_codes() {
     let output = std::process::Command::new(acceptance_binary())

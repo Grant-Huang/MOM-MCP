@@ -61,9 +61,10 @@ pub(crate) fn spec(name: &str) -> Spec {
     let (name, description, mut fields, required) = match name {
         ORDERS => (
             ORDERS,
-            "Read due, overdue, urgent, blocked and backlogged work orders",
+            "Read due, overdue, urgent, blocked, backlogged and in-process work orders",
             json!({"work_order":text(),"view":{"type":"string","enum":[
-                "due","overdue","urgent","start_blocked","backlog","missing_due","all"
+                "due","overdue","urgent","start_blocked","backlog","work_in_process",
+                "missing_due","all"
             ]}}),
             vec![],
         ),
@@ -195,6 +196,10 @@ struct Row {
     material: Option<Value>,
     readiness_unknown: bool,
     start_blocked: Option<bool>,
+    /// Arrival-template definition row with no release/stage/completion evidence.
+    /// Excluded from due/overdue/bucket and operational lists so clients do not
+    /// drill `read_work_order_flow` on a non-instance id such as `WO-1`.
+    template_shell: bool,
 }
 
 impl Row {
@@ -222,6 +227,14 @@ impl Row {
 
     fn overdue(&self, clock: u64) -> bool {
         self.open() && self.due.is_some_and(|due| due < clock)
+    }
+
+    fn operational(&self) -> bool {
+        !self.template_shell
+    }
+
+    fn in_process(&self) -> bool {
+        self.open() && self.order.phase != "planned"
     }
 
     fn outcome(&self, clock: u64) -> &'static str {
@@ -270,6 +283,7 @@ pub(crate) struct Run<'a> {
     pub interventions: bool,
     pub setup: &'a Setup,
     pub initial_orders: &'a [String],
+    pub arrival_template: Option<&'a str>,
     pub events: &'a [mom_des::Event],
 }
 
@@ -394,6 +408,14 @@ impl Run<'_> {
                 blocking = Some("MATERIAL_SHORTAGE".into());
             }
             let current_stage = open.then(|| current_stage(self.events, id)).flatten();
+            // Template shells may still get speculative stage labels (e.g. waiting_material)
+            // while never released; exclude by release/completion evidence, not stage absence.
+            let template_shell = self.arrival_template == Some(id.as_str())
+                && times.released.is_none()
+                && times.qualified.is_none()
+                && times.unqualified.is_none()
+                && times.cancelled.is_none()
+                && order.phase == "planned";
             let cause = match blocking.as_deref() {
                 Some("MATERIAL_SHORTAGE" | "MATERIAL_NOT_ISSUED") => Some("material_shortage"),
                 Some("RESOURCE_BUSY" | "EQUIPMENT_UNAVAILABLE" | "WORK_CENTER_NOT_AVAILABLE") => {
@@ -430,7 +452,7 @@ impl Run<'_> {
                 })
                 .flatten();
             let queue_since = match order.phase {
-                "planned" => times
+                "planned" if !template_shell => times
                     .arrived
                     .or_else(|| self.initial_orders.contains(id).then_some(0)),
                 "ready" if operation.is_some_and(|op| op.sequence == 1) => times.released,
@@ -456,6 +478,7 @@ impl Run<'_> {
                 material,
                 readiness_unknown: can_start && shortage.is_none(),
                 start_blocked,
+                template_shell,
             });
         }
         Ok(rows)
@@ -489,24 +512,25 @@ impl Run<'_> {
                 .get("bucket_minutes")
                 .and_then(Value::as_u64)
                 .unwrap_or(480);
-            let due = rows.iter().filter(|row| row.due_at(self.clock)).count();
-            let on_time = rows
+            let live: Vec<_> = rows.iter().filter(|row| row.operational()).collect();
+            let due = live.iter().filter(|row| row.due_at(self.clock)).count();
+            let on_time = live
                 .iter()
                 .filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "on_time")
                 .count();
             result["delivery"] = json!({"due_orders":due,"on_time_orders":on_time,
                 "on_time_rate":(due > 0).then(|| on_time as f64 / due as f64),
-                "due_open":rows.iter().filter(|row| row.due_at(self.clock) && row.open()).count(),
-                "missing_due":rows.iter().filter(|row| !row.cancelled() && row.due.is_none()).count(),
-                "completion_time_unknown":rows.iter().filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "completion_time_unknown").count()});
+                "due_open":live.iter().filter(|row| row.due_at(self.clock) && row.open()).count(),
+                "missing_due":live.iter().filter(|row| !row.cancelled() && row.due.is_none()).count(),
+                "completion_time_unknown":live.iter().filter(|row| row.due_at(self.clock) && row.outcome(self.clock) == "completion_time_unknown").count()});
             result["backlog"] = json!({
-                "overdue_open":rows.iter().filter(|row| row.overdue(self.clock)).count(),
-                "urgent_open":rows.iter().filter(|row| row.urgency_source.is_some() && row.open()).count(),
-                "start_blocked":rows.iter().filter(|row| row.start_blocked == Some(true)).count(),
-                "readiness_unknown":rows.iter().filter(|row| row.readiness_unknown).count(),
-                "awaiting_release":rows.iter().filter(|row| row.order.phase == "planned").count(),
-                "awaiting_dispatch":rows.iter().filter(|row| row.order.phase == "ready").count(),
-                "work_in_process":rows.iter().filter(|row| row.open() && row.order.phase != "planned").count()
+                "overdue_open":live.iter().filter(|row| row.overdue(self.clock)).count(),
+                "urgent_open":live.iter().filter(|row| row.urgency_source.is_some() && row.open()).count(),
+                "start_blocked":live.iter().filter(|row| row.start_blocked == Some(true)).count(),
+                "readiness_unknown":live.iter().filter(|row| row.readiness_unknown).count(),
+                "awaiting_release":live.iter().filter(|row| row.order.phase == "planned").count(),
+                "awaiting_dispatch":live.iter().filter(|row| row.order.phase == "ready").count(),
+                "work_in_process":live.iter().filter(|row| row.in_process()).count()
             });
             result["from_minute"] = json!(from);
             result["bucket_minutes"] = json!(bucket);
@@ -535,13 +559,15 @@ impl Run<'_> {
             let mut matching: Vec<_> = rows
                 .iter()
                 .filter(|row| {
-                    filter.is_none_or(|id| row.order.id == id)
+                    row.operational()
+                        && filter.is_none_or(|id| row.order.id == id)
                         && match view {
                             "due" => row.due_at(self.clock),
                             "overdue" => row.overdue(self.clock),
                             "urgent" => row.urgency_source.is_some() && row.open(),
                             "start_blocked" => row.start_blocked == Some(true),
                             "backlog" => matches!(row.order.phase, "planned" | "ready"),
+                            "work_in_process" => row.in_process(),
                             "missing_due" => !row.cancelled() && row.due.is_none(),
                             _ => true,
                         }
@@ -646,9 +672,9 @@ impl Run<'_> {
             };
             let snapshot = self.counts_at(rows, &initial, end);
             output.push(json!({"from_minute":start,"to_minute":end,
-                "arrivals":rows.iter().filter(|row| contains(row.lifecycle.arrived)).count(),
-                "qualified_completions":rows.iter().filter(|row| contains(row.lifecycle.qualified)).count(),
-                "due":rows.iter().filter(|row| !row.cancelled() && contains(row.due)).count(),
+                "arrivals":rows.iter().filter(|row| row.operational() && contains(row.lifecycle.arrived)).count(),
+                "qualified_completions":rows.iter().filter(|row| row.operational() && contains(row.lifecycle.qualified)).count(),
+                "due":rows.iter().filter(|row| row.operational() && !row.cancelled() && contains(row.due)).count(),
                 "work_in_process":snapshot.work_in_process,"overdue_open":snapshot.overdue_open,
                 "awaiting_release":snapshot.awaiting_release}));
             start = end;
@@ -662,8 +688,11 @@ impl Run<'_> {
         let mut missing_due = Some(0_usize);
         let mut awaiting_release = Some(0_usize);
         for row in rows {
+            if !row.operational() {
+                continue;
+            }
             if end == self.clock {
-                let started = row.open() && row.order.phase != "planned";
+                let started = row.in_process();
                 work_in_process = work_in_process.map(|n| n + usize::from(started));
                 overdue_open = overdue_open.map(|n| n + usize::from(row.overdue(end)));
                 missing_due = missing_due
