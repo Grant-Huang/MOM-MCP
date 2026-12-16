@@ -389,6 +389,7 @@ impl Run<'_> {
             "site": self.site,
             "source": "mom-mcp",
             "committed_minute": self.clock,
+            "time_base": "run_virtual_minute",
             "evidence": row.delay_evidence(self.clock)
         })))
     }
