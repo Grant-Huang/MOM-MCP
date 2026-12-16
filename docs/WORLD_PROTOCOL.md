@@ -180,7 +180,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 ### 受信执行通道的管理者读回包
 
-`--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上。为让 AgentPod mcp-world 仍能直连，受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
+`--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上，也不出现在该连接的 `world.describe` 卡片上。分页类 `limit`（如 `read_equipment_overview`、`read_quality_disposition_queue`、`read_quality_cohort`）在工具 `inputSchema` 中声明 `minimum=1`、`maximum=100`，与目录校验同源；越界在调用前被拒绝。为让 AgentPod mcp-world 仍能直连，受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
 
 - 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；信封 `as_of` **始终为 RFC3339 字符串**（禁止把整数 `committed_minute` 直接写入）：优先取业务体已有的字符串 `as_of` / `observed_at`；否则用运行冻结的 production-start 加上 `committed_minute` 换算（与归档世界 / 部署桥一致）；再否则为观测时刻。
 - 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
@@ -264,9 +264,10 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 `world.describe` 公布 `mes.production.read_archive_trend`。经 `world.query` 调用，或直接调用同一连接的 `read_production_archive`。两种入口的读取参数及业务数据相同，`world.query` 将业务数据放在 `data` 中。
 
 - `from_minute` 与 `to_minute` 必填，按含起点、不含终点的窗口读已提交虚拟分钟。没有默认时间窗。每页最多 1,000 点，可传入较小的 `limit`。
+- `world.describe` 卡片上的 `limit` 写出 `min_value=1`、`max_value=1000`，与工具 `inputSchema` 的 `minimum`/`maximum` 及服务端校验共用同一常量；越界（含 0 与 1001）返回 `INVALID_ARGUMENT`。没有真实上下限的整数参数不写边界。
 - 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
 - 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
-- `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读)
+- `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读) · [数值边界 P25-53](acceptance/P25.md#世界卡片与管理者读的-limit-数值边界)
 
 ## 受信仓库运行查询
 

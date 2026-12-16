@@ -19014,6 +19014,15 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
         card["capabilities"]["operations"][1]["tool"],
         "read_production_archive"
     );
+    let archive_limit = card["capabilities"]["operations"][1]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "limit")
+        .expect("archive query declares limit");
+    assert_eq!(archive_limit["type"], "integer");
+    assert_eq!(archive_limit["min_value"], 1);
+    assert_eq!(archive_limit["max_value"], 1000);
     let tools = reader.peer().list_tools(None).await.unwrap().tools;
     assert_eq!(tools.len(), 4);
     assert!(
@@ -19087,6 +19096,14 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
     )
     .await;
     assert_eq!(changed["code"], "INVALID_ARGUMENT");
+    let over_limit = read(
+        &reader,
+        json!({"from_minute":0,"to_minute":140,"limit":1001}),
+    )
+    .await;
+    assert_eq!(over_limit["code"], "INVALID_ARGUMENT", "{over_limit}");
+    let under_limit = read(&reader, json!({"from_minute":0,"to_minute":140,"limit":0})).await;
+    assert_eq!(under_limit["code"], "INVALID_ARGUMENT", "{under_limit}");
     let crossed = read(
         &reader,
         json!({"from_minute":0,"to_minute":140,"run_id":"foreign"}),
@@ -21826,4 +21843,94 @@ async fn p25_52_execute_manager_reads_carry_world_protocol_envelope() {
         "{failure}"
     );
     assert!(failure.get("data").is_none(), "{failure}");
+}
+
+#[tokio::test]
+async fn p25_53_manager_and_archive_limit_bounds_are_declared_and_enforced() {
+    fn limit_bounds(schema: &Value) -> (u64, u64) {
+        let limit = &schema["properties"]["limit"];
+        (
+            limit["minimum"].as_u64().expect("limit minimum"),
+            limit["maximum"].as_u64().expect("limit maximum"),
+        )
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("limit-bounds.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-limit-bounds";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["production_flow"]["lines"] = json!([{"id":"VMC-LINE","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("VMC-LINE");
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--world-quality-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let tools = host.list_all_tools().await.unwrap();
+    for name in [
+        "read_equipment_overview",
+        "read_quality_disposition_queue",
+        "read_quality_cohort",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} must be listed"));
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(limit_bounds(&schema), (1, 100), "{name} schema {schema}");
+    }
+
+    let run = open(&host, scenario).await;
+    let receipt = call(&host, "advance_to", json!({"run_id":run,"target_minute":1})).await;
+    assert_eq!(receipt["committed_minute"], 1, "{receipt}");
+
+    let over = call_raw(
+        &host,
+        "read_equipment_overview",
+        json!({"run_id":run,"from_minute":0,"limit":101}),
+    )
+    .await;
+    assert_eq!(over["ok"], false, "{over}");
+    assert_eq!(over["code"], "INVALID_ARGUMENT", "{over}");
+
+    let quality_over = call_raw(
+        &host,
+        "read_quality_disposition_queue",
+        json!({"run_id":run,"limit":101}),
+    )
+    .await;
+    assert_eq!(quality_over["ok"], false, "{quality_over}");
+    assert_eq!(quality_over["code"], "INVALID_ARGUMENT", "{quality_over}");
+
+    let cohort_over = call_raw(
+        &host,
+        "read_quality_cohort",
+        json!({"run_id":run,"from_minute":0,"limit":500}),
+    )
+    .await;
+    assert_eq!(cohort_over["ok"], false, "{cohort_over}");
+    assert_eq!(cohort_over["code"], "INVALID_ARGUMENT", "{cohort_over}");
+
+    // Manager desktop reads stay on --world-execute (no world.describe). Confirm the
+    // protocol surface has no projected card for these tool names.
+    assert!(tools.iter().all(|tool| !tool.name.starts_with("world.")));
 }

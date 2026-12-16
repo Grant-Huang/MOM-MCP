@@ -43,7 +43,9 @@ python3 scripts/start_mom_mcp.py \
 
 绑定分析连接可读取按产线、班次和日期登记的产能事实快照，供 AgentPod 试算。 [登记与读取](docs/WORLD_PROTOCOL.md#班次产能快照)
 
-离线生产归档可按获准的站点和运行绑定读取累计合格产出。跨小时档与分钟档的窗口保留各段采样颗粒度。 [归档读取](docs/WORLD_PROTOCOL.md#离线生产归档读取)
+离线生产归档可按获准的站点和运行绑定读取累计合格产出。跨小时档与分钟档的窗口保留各段采样颗粒度。卡片与工具 schema 对 `limit` 声明同一 1..1000 边界。 [归档读取](docs/WORLD_PROTOCOL.md#离线生产归档读取) · [数值边界 P25-53](docs/acceptance/P25.md#世界卡片与管理者读的-limit-数值边界)
+
+受信执行下的设备/质量等管理者读不进入 `world.describe`；其 `limit` 在 `tools/list` 的 `inputSchema` 中声明 1..100，与目录校验同源，越界在调用前拒绝。
 
 绑定运行的生产趋势在累计合格产出之外，可在冻结分析计划后同窗读取在制工单数与超期未完工数，缺交期在制以独立序列标缺口。 [趋势验收 P25-46](docs/acceptance/P25.md#有运行绑定的只读生产趋势)
 

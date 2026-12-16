@@ -25,7 +25,6 @@ pub(crate) const OBSERVE_ARCHIVE_LABEL: &str = "观察生产归档";
 const TOOL: &str = "read_production_archive";
 const OBJECT: &str = "production_archive";
 const MAX_MINUTE: u64 = 90 * 24 * 60 + 1;
-const MAX_LIMIT: u64 = 1000;
 const CURSOR_LENGTH: usize = 256;
 
 #[derive(Clone)]
@@ -128,7 +127,7 @@ impl ArchiveWorld {
                  "parameters":[
                      {"name":"from_minute","type":"integer","required":true},
                      {"name":"to_minute","type":"integer","required":true},
-                     {"name":"limit","type":"integer","required":false},
+                     world::integer_card_param("limit", false, world::LIMIT_MIN, world::PROTOCOL_LIMIT_MAX),
                      {"name":"cursor","type":"string","max_length":CURSOR_LENGTH,"required":false}
                  ],
                  "fields":[
@@ -185,10 +184,10 @@ impl ArchiveWorld {
         let Ok(window) = serde_json::from_value::<Window>(args) else {
             return Ok(invalid());
         };
-        let limit = window.limit.unwrap_or(MAX_LIMIT);
+        let limit = window.limit.unwrap_or(world::PROTOCOL_LIMIT_MAX);
         if window.from_minute >= window.to_minute
             || window.to_minute > MAX_MINUTE
-            || !(1..=MAX_LIMIT).contains(&limit)
+            || !(world::LIMIT_MIN..=world::PROTOCOL_LIMIT_MAX).contains(&limit)
         {
             return Ok(invalid());
         }
@@ -328,7 +327,7 @@ impl ServerHandler for ArchiveWorld {
         let mut archive = Tool::new(TOOL, "Read committed production archive samples by time window",
             json!({"type":"object","additionalProperties":false,"required":["from_minute","to_minute"],
                   "properties":{"from_minute":{"type":"integer","minimum":0},"to_minute":{"type":"integer","minimum":1},
-                  "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT},
+                  "limit":world::limit_schema(world::PROTOCOL_LIMIT_MAX),
                   "cursor":{"type":"string","maxLength":CURSOR_LENGTH}}}).as_object().unwrap().clone());
         archive.annotations = Some(ToolAnnotations::new().read_only(true).destructive(false));
         Ok(ListToolsResult::with_all_items(vec![
