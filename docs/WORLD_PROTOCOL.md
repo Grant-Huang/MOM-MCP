@@ -135,6 +135,14 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 成功返回产能快照且班次起点不晚于当前已提交时刻时，字段位于 `data.shiftEventCursor`。它取**严格早于班次起点**的最后一个已提交事件的游标，没有这样的事件时为字符串 `"0"`。将它传给同一连接的 `world.subscribe`，即可续读班次起点及之后的已发布事件。尚未开班的成功快照省略该字段。推进运行只影响开班条件，无法替代快照本身的可见性条件。 [P25-36 验收](acceptance/P25.md)
 
+#### 已授权窗口无生产活动
+
+`mes.production.read_shift_capacity_snapshot` 和 `mes.equipment.read_calendar` 可在 `arguments` 中显式传入 `"report_empty_window": true`。只有查询通过原有的运行、站点、设备拓扑及适用的班次产能登记校验，且半开时间窗 `[开始, 结束)` 完整落在已提交运行历史内，才评估空窗。班次使用该次登记的起止时刻，设备日历使用冻结时区的当地整日。
+
+窗口无已提交活动时，返回 `ok: false` 和 `code: "NO_DATA_IN_WINDOW"`，响应不携带记录或标识。检查范围为同一绑定运行的整窗。该运行任一工位的业务事件、实际加工或生产台账可证明窗口有活动，跨窗口持续的故障也计入。预排停机、班表边界和设备状态投影本身不构成活动。遇到尚未完整提交的窗口、缺失的事件历史或无法定位到时间的生产台账，继续返回原快照或日历。省略参数或传入 `false` 时始终沿用原查询行为。
+
+越界与不存在的查询范围沿用 `NOT_VISIBLE`，单条工单查询保持统一的错误语义。未开放的操作及额外的站点、运行参数仍按原协议拒绝。 [P25-54 验收](acceptance/P25.md#已授权窗口无生产活动)
+
 ### 绑定运行的计划事件
 
 当绑定运行的 W-A 版本启用 `planning_interventions` 时，`--world-analysis-reads` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)

@@ -52,6 +52,12 @@ impl Activity {
         }
     }
 
+    pub(crate) fn overlaps(&self, window: &std::ops::Range<u64>) -> bool {
+        self.running
+            .iter()
+            .any(|span| span.start < window.end && span.end > window.start)
+    }
+
     pub(crate) fn record(&mut self, minute: u64) {
         if let Some(last) = self.running.last_mut()
             && last.end >= minute

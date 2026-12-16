@@ -1337,6 +1337,31 @@ pub(crate) fn equipment_evidence(
         }))
 }
 
+pub(crate) fn has_window_activity(
+    tx: &Transaction<'_>,
+    run: &str,
+    window: std::ops::Range<u64>,
+) -> anyhow::Result<bool> {
+    let saved: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(saved) = saved else { return Ok(false) };
+    let state: State = serde_json::from_str(&saved)?;
+    // Older or manually posted ledger entries can lack a minute. Such entries
+    // preclude a claim that the window was empty.
+    Ok(state
+        .equipment_activity
+        .values()
+        .any(|activity| activity.overlaps(&window))
+        || state.ledger.iter().any(|entry| {
+            entry["minute"]
+                .as_u64()
+                .is_none_or(|minute| window.contains(&minute))
+        }))
+}
+
 pub(crate) struct TimedCompletions {
     pub completions: Vec<crate::simulation::OperationCompletion>,
     pub worked: BTreeSet<String>,

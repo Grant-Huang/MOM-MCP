@@ -240,6 +240,7 @@ pub(crate) enum Read {
     Calendar {
         device: String,
         date: NaiveDate,
+        report_empty_window: bool,
     },
 }
 
@@ -275,6 +276,8 @@ struct StandardArgs {
 struct CalendarArgs {
     equipment_id: String,
     local_date: NaiveDate,
+    #[serde(default)]
+    report_empty_window: bool,
 }
 
 fn identifier(value: &str) -> bool {
@@ -340,6 +343,7 @@ fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
             identifier(&args.equipment_id).then_some(Read::Calendar {
                 device: args.equipment_id,
                 date: args.local_date,
+                report_empty_window: args.report_empty_window,
             })
         }
         _ => None,
@@ -380,6 +384,12 @@ pub(crate) fn call(
     if data["error"] == "AMBIGUOUS" {
         return Ok(invalid());
     }
+    if data["error"] == "NO_DATA_IN_WINDOW" {
+        return Ok(error(
+            "NO_DATA_IN_WINDOW",
+            "No committed production activity in the requested window",
+        ));
+    }
     if data["error"] == "WORLD_UNAVAILABLE" {
         return Ok(error(
             "WORLD_UNAVAILABLE",
@@ -417,6 +427,11 @@ pub(crate) fn query_tool() -> Tool {
 
 fn text_param(name: &str) -> Value {
     json!({"name":name,"type":"string","required":true,"max_length":128})
+}
+
+fn empty_window_param() -> Value {
+    json!({"name":"report_empty_window","type":"boolean","required":false,
+        "description":"仅在已授权且完整提交的窗口无活动时返回 NO_DATA_IN_WINDOW"})
 }
 
 fn field(name: &str, kind: &str, meaning: &str, nullable: bool) -> Value {
@@ -466,7 +481,8 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
             json!([
                 text_param("line"),
                 text_param("shift"),
-                text_param("local_date")
+                text_param("local_date"),
+                empty_window_param()
             ]),
             json!([
                 field("shift", "object", "班次起止时刻与站点时区", false),
@@ -660,7 +676,11 @@ pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) 
                 CALENDAR,
                 CALENDAR_LABEL,
                 "equipment_calendar",
-                json!([text_param("equipment_id"), text_param("local_date")]),
+                json!([
+                    text_param("equipment_id"),
+                    text_param("local_date"),
+                    empty_window_param()
+                ]),
                 json!([
                     field("equipment_id", "string", "设备编号", false),
                     field("timezone", "string", "冻结站点时区", false),

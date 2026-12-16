@@ -1608,7 +1608,51 @@ impl Scenarios {
             .as_deref()
             .map(serde_json::from_str::<Simulation>)
             .transpose()?;
-        let clock = simulation.as_ref().map_or(0, |state| state.timeline.clock);
+        let timeline = simulation.as_ref().map(|state| &state.timeline);
+        let clock = timeline.map_or(0, |timeline| timeline.clock);
+        let no_activity = |window: std::ops::Range<u64>| -> anyhow::Result<bool> {
+            let Some(timeline) = timeline else {
+                return Ok(false);
+            };
+            if window.is_empty()
+                || window.end > clock
+                || timeline.event_cursor() != timeline.events.len()
+                || timeline.events.iter().any(|event| {
+                    window.contains(&event.minute)
+                        && !matches!(
+                            event.kind.as_str(),
+                            crate::equipment_facts::STATE_CHANGES
+                                | crate::equipment_facts::CALENDAR_BOUNDARIES
+                        )
+                })
+            {
+                return Ok(false);
+            }
+            let fault_assets: BTreeSet<_> = timeline
+                .events
+                .iter()
+                .filter(|event| {
+                    event.kind == crate::equipment_facts::STOPPED && event.minute < window.start
+                })
+                .filter_map(|event| event.payload["asset"].as_str())
+                .collect();
+            if fault_assets.into_iter().any(|asset| {
+                crate::equipment_analysis::fault_windows(&timeline.events, asset, clock)
+                    .into_iter()
+                    .any(|(start, end)| start < window.end && end > window.start)
+            }) {
+                return Ok(false);
+            }
+            // Other manufacturing ledgers do not expose timestamped activity here.
+            let other_production: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM assembly_runs WHERE run=?1
+                 UNION ALL SELECT 1 FROM smt_runs WHERE run=?1
+                 UNION ALL SELECT 1 FROM fabrication_runs WHERE run=?1)",
+                [run],
+                |row| row.get(0),
+            )?;
+            Ok(!other_production && !crate::mes::has_window_activity(&tx, run, window)?)
+        };
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
         Ok(match read {
@@ -1627,7 +1671,7 @@ impl Scenarios {
                         .as_ref()
                         .map_or(&[], |state| state.timeline.events.as_slice()),
                 }
-                .snapshot(&tx, &selection)?
+                .snapshot(&tx, &selection, no_activity)?
             }
             Read::Order { id, at_minute } => {
                 let Some(setup) = definition.manufacturing.as_ref() else {
@@ -1735,7 +1779,11 @@ impl Scenarios {
                     &route_version,
                 ))
             }
-            Read::Calendar { device, date } => {
+            Read::Calendar {
+                device,
+                date,
+                report_empty_window,
+            } => {
                 let Some(center) = definition
                     .production_flow
                     .as_ref()
@@ -1744,7 +1792,14 @@ impl Scenarios {
                     return Ok(None);
                 };
                 let stops = plan.and_then(|plan| plan.stops(&device));
-                Some(settings.analysis_calendar(&device, center, date, stops)?)
+                let (calendar, day) = settings.analysis_calendar(&device, center, date, stops)?;
+                if report_empty_window
+                    && let Some(day) = day
+                    && no_activity(day)?
+                {
+                    return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
+                }
+                Some(calendar)
             }
         })
     }
