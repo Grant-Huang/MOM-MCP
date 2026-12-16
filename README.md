@@ -128,6 +128,8 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询，避免为同一 `mes` 域挂两个世界。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照)
 
+班次产能和设备日历查询可显式要求报告已授权且完整提交的无活动窗口，便于部署时区分空窗和不可见范围。 [空窗查询约定](docs/WORLD_PROTOCOL.md#已授权窗口无生产活动)
+
 管理员若要在设置页展示“可启用但未启用”的能力与缺哪些开关，可运行独立命令（不改 `describe`）：
 
 ```sh

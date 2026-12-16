@@ -2244,3 +2244,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F02"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_53_manager_and_archive_limit_bounds_are_declared_and_enforced" }
+
+[[case]]
+id = "P25-54"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F09", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_54_empty_production_windows_preserve_visibility" }

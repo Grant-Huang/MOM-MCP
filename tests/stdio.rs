@@ -21934,3 +21934,221 @@ async fn p25_53_manager_and_archive_limit_bounds_are_declared_and_enforced() {
     // protocol surface has no projected card for these tool names.
     assert!(tools.iter().all(|tool| !tool.name.starts_with("world.")));
 }
+
+#[tokio::test]
+async fn p25_54_empty_production_windows_preserve_visibility() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("window-runs.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("LINE-A");
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    let shift = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+        "product":"FRAME","routing_version":"route-1","demand_quantity":10,"processes":[
+        {"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}
+    ]});
+    let mut future = shift.clone();
+    future["local_date"] = json!("2026-03-09");
+    definition["analysis_plan"] = json!({
+        "planned_stops":{"VMC-01":[{"from_minute":10,"to_minute":25}]},
+        "shift_capacity":[shift,future]
+    });
+    for (scenario, delay) in [("wa-window-quiet", 1390.1), ("wa-window-active", 1.1)] {
+        definition["scenario_id"] = json!(scenario);
+        definition["event_rules"] = json!([{"event":"work_order_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":delay,"max_minutes":delay+0.1}}]);
+        let registered = register_definition(&db, definition.clone());
+        assert!(registered.status.success(), "{registered:?}");
+    }
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let flags = [&["--production-start", "2026-03-08T08:00:00Z"][..], &site].concat();
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &flags].concat()).await;
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &flags].concat(),
+    )
+    .await;
+    let empty = open(&host, "wa-window-quiet").await;
+    let active = open(&host, "wa-window-active").await;
+    let bind = async |run: &Value| {
+        connect_with_flags(
+            &db,
+            "0",
+            &[
+                &[
+                    "--world-protocol",
+                    "--world-run",
+                    run.as_str().unwrap(),
+                    "--world-analysis-reads",
+                ][..],
+                &site,
+            ]
+            .concat(),
+        )
+        .await
+    };
+    let (reader, _reader) = bind(&empty).await;
+    let (active_reader, _active_reader) = bind(&active).await;
+    let shift_op = "mes.production.read_shift_capacity_snapshot";
+    let calendar_op = "mes.equipment.read_calendar";
+    let shift_args = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    let calendar_args = json!({"equipment_id":"VMC-01","local_date":"2026-03-08"});
+    let query = async |client: &RunningService<RoleClient, ()>, operation, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await
+    };
+    let opt_in = |mut args: Value| {
+        args["report_empty_window"] = json!(true);
+        args
+    };
+    let card = call(&reader, "world.describe", json!({})).await;
+    for op in [shift_op, calendar_op] {
+        let declaration = card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == op)
+            .unwrap();
+        assert!(
+            declaration["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|param| param["name"] == "report_empty_window"
+                    && param["type"] == "boolean"
+                    && param["required"] == false)
+        );
+    }
+    let advance_by = async |run: &Value, minutes, expected| {
+        let receipt = call(
+            &control,
+            "advance_run",
+            json!({"run_id":run,"max_minutes":minutes,"max_events":16}),
+        )
+        .await;
+        assert_eq!(receipt["clock"], expected, "{receipt}");
+    };
+    advance_by(&empty, 1379, 1379).await;
+    let almost = query(&reader, calendar_op, opt_in(calendar_args.clone())).await;
+    assert_eq!(almost["ok"], true, "{almost}");
+    advance_by(&empty, 1, 1380).await;
+    let missing_unit = query(&reader, shift_op, opt_in(shift_args.clone())).await;
+    assert_eq!(missing_unit["code"], "WORLD_UNAVAILABLE", "{missing_unit}");
+    for run in [&empty, &active] {
+        let cursor = call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+        let created = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"create_item",
+            "authorization_ref":"approve-window-product","arguments":{"item_id":"FRAME",
+            "base_unit":"each","expected_cursor":cursor,"idempotency_key":"window-product"}}),
+        )
+        .await;
+        assert_eq!(created["ok"], true, "{created}");
+    }
+    advance_by(&active, 1380, 1380).await;
+    let waterline = call(&host, "get_run", json!({"run_id":empty})).await;
+    let mut empty_response = Value::Null;
+    for (op, args) in [
+        (shift_op, shift_args.clone()),
+        (calendar_op, calendar_args.clone()),
+    ] {
+        let baseline = query(&reader, op, args.clone()).await;
+        assert_eq!(baseline["ok"], true, "{baseline}");
+        let no_activity = query(&reader, op, opt_in(args.clone())).await;
+        assert_eq!(
+            no_activity,
+            json!({"ok":false,"protocol_version":1,
+            "code":"NO_DATA_IN_WINDOW","message":"No committed production activity in the requested window"})
+        );
+        empty_response = no_activity;
+        let with_events = query(&active_reader, op, opt_in(args.clone())).await;
+        assert_eq!(with_events["ok"], true, "{with_events}");
+        let mut future = opt_in(args);
+        future["local_date"] = json!("2026-03-09");
+        let future = query(&reader, op, future).await;
+        assert_eq!(future["ok"], true, "{future}");
+    }
+    let unknown_device = query(
+        &reader,
+        calendar_op,
+        opt_in(json!({"equipment_id":"UNKNOWN","local_date":"2026-03-08"})),
+    )
+    .await;
+    let unknown_shift = query(
+        &reader,
+        shift_op,
+        opt_in(json!({"line":"LINE-A","shift":"MISSING","local_date":"2026-03-08"})),
+    )
+    .await;
+    let missing_work_order = query(
+        &reader,
+        "mes.work_order.find",
+        json!({"order_number":"missing"}),
+    )
+    .await;
+    assert_eq!(unknown_device, unknown_shift);
+    assert_eq!(unknown_shift, missing_work_order);
+    assert_eq!(unknown_device["code"], "NOT_VISIBLE");
+    assert_eq!(
+        query(
+            &reader,
+            "mes.work_order.find",
+            opt_in(json!({"order_number":"WO-1"}))
+        )
+        .await["code"],
+        "INVALID_ARGUMENT"
+    );
+    for target in [&active, &json!("missing-run")] {
+        let mut args = opt_in(shift_args.clone());
+        args["run_id"] = target.clone();
+        assert_eq!(
+            query(&reader, shift_op, args).await["code"],
+            "INVALID_ARGUMENT"
+        );
+    }
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":empty})).await,
+        waterline
+    );
+    assert_eq!(
+        call(&host, "close_run", json!({"run_id":empty})).await["closed"],
+        true
+    );
+    assert_eq!(
+        query(&reader, shift_op, opt_in(shift_args)).await,
+        unknown_device
+    );
+    assert_eq!(
+        query(&reader, calendar_op, opt_in(calendar_args)).await,
+        unknown_device
+    );
+    if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
+        let path = std::path::Path::new(&folder).join("p25-54-empty-production-window.json");
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"empty":empty_response,
+            "unavailable":missing_unit,"not_visible":unknown_device}))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}

@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{ops::Range, path::PathBuf, time::Duration};
 
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
@@ -220,7 +220,7 @@ impl RunSettings {
         center: &str,
         date: chrono::NaiveDate,
         stops: Option<&[crate::world_analysis::Window]>,
-    ) -> anyhow::Result<Value> {
+    ) -> anyhow::Result<(Value, Option<Range<u64>>)> {
         #[derive(Serialize)]
         struct ShiftWindow<'a> {
             shift_id: &'a str,
@@ -285,10 +285,15 @@ impl RunSettings {
                 })
                 .collect::<Vec<_>>()
         });
-        Ok(
+        let midnight_at_anchor = self.local_time(0)?.time() == chrono::NaiveTime::MIN;
+        let full_day = day_bounds
+            .map(|(start, end)| start..end)
+            .filter(|day| active && (day.start > 0 || midnight_at_anchor));
+        Ok((
             json!({"equipment_id":equipment,"timezone":self.calendar.timezone.name(),
             "shift_windows":windows,"planned_stop_windows":planned_stops}),
-        )
+            full_day,
+        ))
     }
 
     fn work_center(&self, center: &str) -> Option<&Center> {
@@ -342,6 +347,19 @@ impl RunSettings {
             .zip(end)
             .filter(|(start, end)| start < end)
             .map(|(start, end)| (shift.work_center.as_str(), start, end)))
+    }
+
+    pub(crate) fn minute_window(
+        &self,
+        start: DateTime<Tz>,
+        end: DateTime<Tz>,
+    ) -> Option<Range<u64>> {
+        let minute = |time: DateTime<Tz>| {
+            u64::try_from(time.timestamp().checked_sub(self.start_seconds)?)
+                .ok()
+                .map(|seconds| seconds.div_ceil(60))
+        };
+        Some(minute(start)?..minute(end)?)
     }
 
     pub(crate) fn capacity_deduction(

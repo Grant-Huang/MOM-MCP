@@ -21,6 +21,8 @@ pub(crate) struct Selection {
     pub line: String,
     pub shift: String,
     pub local_date: NaiveDate,
+    #[serde(default)]
+    pub report_empty_window: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -237,6 +239,7 @@ impl Source<'_> {
         &self,
         tx: &Transaction<'_>,
         request: &Selection,
+        no_activity: impl Fn(std::ops::Range<u64>) -> anyhow::Result<bool>,
     ) -> anyhow::Result<Option<Value>> {
         let Some(entry) = self.plan.shift_capacity(request) else {
             return Ok(None);
@@ -362,6 +365,7 @@ impl Source<'_> {
         } else {
             None
         };
+        let window_committed = end <= as_of;
         let as_of = as_of.to_rfc3339();
         let mut result = json!({
             "site":self.settings.site(), "line":entry.line,"asOf":as_of,
@@ -408,6 +412,13 @@ impl Source<'_> {
         }
         if allocations.len() == entry.processes.len() {
             result["currentAllocation"] = json!({"processes":allocations});
+        }
+        if request.report_empty_window
+            && window_committed
+            && let Some(window) = self.settings.minute_window(start, end)
+            && no_activity(window)?
+        {
+            return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
         }
         let fingerprint = Sha256::digest(serde_json::to_vec(&(self.run, &result))?);
         let id: String = fingerprint
