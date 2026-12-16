@@ -251,16 +251,18 @@ impl Row {
         }
     }
 
+    fn deviation_minutes(&self, clock: u64) -> Option<i64> {
+        self.due.and_then(|due| {
+            self.lifecycle
+                .qualified
+                .or_else(|| self.open().then_some(clock))
+                .map(|minute| i128::from(minute) - i128::from(due))
+                .and_then(|value| i64::try_from(value).ok())
+        })
+    }
+
     fn view(&self, clock: u64) -> Value {
-        let delay = self
-            .due
-            .and_then(|due| {
-                self.lifecycle
-                    .qualified
-                    .or_else(|| self.open().then_some(clock))
-                    .map(|minute| i128::from(minute) - i128::from(due))
-            })
-            .and_then(|value| i64::try_from(value).ok());
+        let delay = self.deviation_minutes(clock);
         json!({"work_order":self.order.id,"phase":self.order.phase,"priority":self.order.priority,
             "planned_quantity":self.order.quantity,"urgent":self.urgency_source.is_some(),
             "urgency_source":self.urgency_source,"due_minute":self.due,
@@ -271,6 +273,54 @@ impl Row {
             "queue_age_minutes":self.queue_since.and_then(|minute| clock.checked_sub(minute)),
             "blocking":self.blocking,"cause":self.cause,"current_stage":self.current_stage,
             "start_blocked":self.start_blocked,"material_requirements":self.material})
+    }
+
+    /// Map planning outcomes onto the snapshot delay vocabulary where they align.
+    fn delay_outcome(&self, clock: u64) -> &'static str {
+        match self.outcome(clock) {
+            "missing_due" => "unknown_deadline",
+            "on_time" => "completed_on_time",
+            "due_now" | "not_due" => "open",
+            other => other,
+        }
+    }
+
+    fn delay_evidence(&self, clock: u64) -> Value {
+        let mut missing = Vec::new();
+        if self.due.is_none() && !self.cancelled() {
+            missing.push("deadline_minute");
+        }
+        if self.finished() && self.lifecycle.qualified.is_none() && !self.scrap() {
+            missing.push("completed_minute");
+        }
+        // Bound runs have no OpenMES-style work-order stop history or line alias.
+        missing.push("production_line");
+        missing.push("work_order_stop_history");
+        let late_seconds = self
+            .deviation_minutes(clock)
+            .filter(|_| !self.cancelled())
+            .map(|minutes| minutes.max(0).saturating_mul(60));
+        json!({
+            "line": Value::Null,
+            "due": {
+                "production": {
+                    "work_order": self.order.id,
+                    "basis": "run_due_minute",
+                    "deadline": Value::Null,
+                    "deadline_minute": self.due,
+                    "completed_at": Value::Null,
+                    "completed_minute": self.lifecycle.qualified,
+                    "cancelled": self.cancelled()
+                },
+                "deadline_exclusive": false,
+                "outcome": self.delay_outcome(clock)
+            },
+            "late_seconds": late_seconds,
+            "stop_evidence_status": "unavailable",
+            "stops": Value::Null,
+            "root_cause": "not_established",
+            "missing": missing
+        })
     }
 }
 
@@ -294,6 +344,53 @@ impl Run<'_> {
         } else {
             self.plan.and_then(|plan| plan.due_at(order, minute))
         }
+    }
+
+    /// Exact displayed work-order number → opaque reference for `read_delay`.
+    /// Includes arrival-template rows so plan dues registered on shell ids remain findable.
+    pub(crate) fn find_work_order(
+        &self,
+        tx: &Transaction<'_>,
+        order_number: &str,
+    ) -> anyhow::Result<Result<Value, &'static str>> {
+        let mut matches = self
+            .rows(tx)?
+            .into_iter()
+            .filter(|row| row.order.id.eq_ignore_ascii_case(order_number));
+        Ok(match (matches.next(), matches.next()) {
+            (Some(row), None) => Ok(json!({
+                "reference": row.order.id,
+                "work_order": row.order.id,
+                "line": Value::Null,
+                "site": self.site,
+                "source": "mom-mcp",
+                "committed_minute": self.clock
+            })),
+            (Some(_), Some(_)) => Err("AMBIGUOUS"),
+            _ => Err("NOT_VISIBLE"),
+        })
+    }
+
+    /// Delay evidence for a reference returned by `find_work_order`.
+    pub(crate) fn read_delay(
+        &self,
+        tx: &Transaction<'_>,
+        reference: &str,
+    ) -> anyhow::Result<Option<Value>> {
+        let Some(row) = self
+            .rows(tx)?
+            .into_iter()
+            .find(|row| row.order.id == reference)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(json!({
+            "reference": reference,
+            "site": self.site,
+            "source": "mom-mcp",
+            "committed_minute": self.clock,
+            "evidence": row.delay_evidence(self.clock)
+        })))
     }
 
     fn rows(&self, tx: &Transaction<'_>) -> anyhow::Result<Vec<Row>> {

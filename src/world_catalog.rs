@@ -94,16 +94,24 @@ struct Entry {
     requires: &'static [&'static str],
 }
 
-/// Work-order snapshot ops enabled by `analysis_snapshot --world-card-v1-2`.
-const SNAPSHOT_FIND: &str = "mes.work_order.find";
-const SNAPSHOT_FIND_LABEL: &str = "查找工单";
-const SNAPSHOT_DELAY: &str = "mes.work_order.read_delay";
-const SNAPSHOT_DELAY_LABEL: &str = "读取工单迟交证据";
-
 const PLANNING_EVENTS_LABEL: &str = "续读计划干预事件";
 
 /// Canonical enableable operations. New publishable ops must extend this list.
 const ENTRIES: &[Entry] = &[
+    Entry {
+        id: world_analysis::FIND,
+        label: world_analysis::FIND_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
+        id: world_analysis::DELAY,
+        label: world_analysis::DELAY_LABEL,
+        kind: "query",
+        enable: switches::ANALYSIS_READS,
+        requires: &[requires::SITE_BINDING],
+    },
     Entry {
         id: world_analysis::ORDER,
         label: world_analysis::ORDER_LABEL,
@@ -161,15 +169,15 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING, requires::APPROVED_ARCHIVE],
     },
     Entry {
-        id: SNAPSHOT_FIND,
-        label: SNAPSHOT_FIND_LABEL,
+        id: world_analysis::FIND,
+        label: world_analysis::FIND_LABEL,
         kind: "query",
         enable: switches::WORLD_CARD_V1_2,
         requires: &[requires::ANALYSIS_SNAPSHOT],
     },
     Entry {
-        id: SNAPSHOT_DELAY,
-        label: SNAPSHOT_DELAY_LABEL,
+        id: world_analysis::DELAY,
+        label: world_analysis::DELAY_LABEL,
         kind: "query",
         enable: switches::WORLD_CARD_V1_2,
         requires: &[requires::ANALYSIS_SNAPSHOT],

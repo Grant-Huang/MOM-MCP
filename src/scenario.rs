@@ -1673,6 +1673,52 @@ impl Scenarios {
                     "quantity_unit":"件","priority":priority,"due_minute":due}),
                 )
             }
+            Read::Find { order_number } => {
+                let Some(setup) = definition.manufacturing.as_ref() else {
+                    return Ok(None);
+                };
+                let events = simulation
+                    .as_ref()
+                    .map_or(&[][..], |state| state.timeline.events.as_slice());
+                let planning = crate::planning::Run {
+                    id: run,
+                    site: settings.site(),
+                    cursor: 0,
+                    clock,
+                    plan,
+                    interventions: definition.planning_interventions,
+                    setup,
+                    initial_orders: &definition.work_orders,
+                    arrival_template: definition.order_arrival_template.as_deref(),
+                    events,
+                };
+                match planning.find_work_order(&tx, &order_number)? {
+                    Ok(data) => Some(data),
+                    Err("AMBIGUOUS") => Some(json!({"error":"AMBIGUOUS"})),
+                    Err(_) => None,
+                }
+            }
+            Read::Delay { reference } => {
+                let Some(setup) = definition.manufacturing.as_ref() else {
+                    return Ok(None);
+                };
+                let events = simulation
+                    .as_ref()
+                    .map_or(&[][..], |state| state.timeline.events.as_slice());
+                let planning = crate::planning::Run {
+                    id: run,
+                    site: settings.site(),
+                    cursor: 0,
+                    clock,
+                    plan,
+                    interventions: definition.planning_interventions,
+                    setup,
+                    initial_orders: &definition.work_orders,
+                    arrival_template: definition.order_arrival_template.as_deref(),
+                    events,
+                };
+                planning.read_delay(&tx, &reference)?
+            }
             Read::Standard {
                 equipment_class,
                 operation,

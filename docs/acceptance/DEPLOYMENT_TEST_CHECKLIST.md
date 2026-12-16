@@ -62,7 +62,7 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 
 ### 启动命令
 
-仅开放工单计划、标准节拍和设备计划日历（#263）。
+仅开放工单查找/迟交、计划、标准节拍和设备计划日历（#263、#382）。
 
 ```sh
 /opt/mom-mcp/bin/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
@@ -89,10 +89,12 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 
 ### 通过条件
 
-在 AgentPod 用受限会话核对发现结果和实际回包。启用任一组时 `tools/list` 提供 `world.query`，`world.describe` 的 `capabilities.card_version` 为 `"1.2"`。仅启用分析时卡片提供前三项查询，仅启用设备清单时提供最后一项，同时启用时提供全部四项。三种配置均保留 `world.describe`、`world.observe` 和 `world.subscribe`。用 `world.query` 传 `operation` 和 `arguments`，将下表的示例值换成获授权样本。
+在 AgentPod 用受限会话核对发现结果和实际回包。启用任一组时 `tools/list` 提供 `world.query`，`world.describe` 的 `capabilities.card_version` 为 `"1.2"`。仅启用分析时卡片提供前五项查询，仅启用设备清单时提供最后一项，同时启用时提供全部六项。三种配置均保留 `world.describe`、`world.observe` 和 `world.subscribe`。用 `world.query` 传 `operation` 和 `arguments`，将下表的示例值换成获授权样本。
 
 | `operation` | `arguments` 示例 | 回包 `data` 核对项 |
 | --- | --- | --- |
+| `mes.work_order.find` | `{"order_number":"WO-1"}` | `reference`、`work_order`、`site`、`source`、`committed_minute`；`line` 在绑定运行无产线别名时为 `null`。未知工单 `NOT_VISIBLE`。 |
+| `mes.work_order.read_delay` | `{"reference":"<find 返回>"}` | `evidence.due.production.deadline_minute` / `completed_minute`、`outcome`、`late_seconds`；墙钟字段为 `null`。停工史不可用时 `stop_evidence_status=unavailable`、`stops=null`，`missing` 列出缺项。 |
 | `mes.work_order.read_plan` | `{"work_order":"WO-1","at_minute":0}` | 仅 `work_order`、`planned_quantity`、`quantity_unit`、`priority`、`due_minute`。用变更前后两个有效分钟核对交期，`priority` 使用当前值。核对分钟 `0` 与缺交期 `null`。 |
 | `mes.production.read_cycle_standard` | `{"equipment_class":"vertical_mill","operation":"machining","route_version":"A"}` | 仅 `standard_cycle_seconds`、`cycle_quantity`、`quantity_unit`、`standard_source_ref`。与批准记录逐项对照。缺少匹配的标准时四个字段均为 `null`。 |
 | `mes.equipment.read_calendar` | `{"equipment_id":"VMC-01","local_date":"2026-03-08"}` | 仅 `equipment_id`、`timezone`、`shift_windows`、`planned_stop_windows`。用站点时区和样本日期核对班次与计划停机。班次窗口只含 `shift_id`、`work_center_id`、`start_minute`、`end_minute`，计划停机窗口只含起止分钟。已确认无停机用 `[]`，缺少停机证据用 `null`。 |
@@ -106,7 +108,7 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 | --- | --- |
 | 不传两个扩展开关，直接调用 `world.query` | 工具清单无 `world.query`，直接调用返回未知工具。基础观察和事件续读仍可用。 |
 | 仅启用一组，直接调用另一组的操作 | 卡片不登记未启用的操作。通过 `world.query` 直调返回 `INVALID_ARGUMENT`。两个方向都要测。 |
-| 在四项查询的 `arguments` 中夹带 `run_id` 或 `site`，尝试换成同站点另一运行或其他站点 | 返回 `INVALID_ARGUMENT`，回包无目标运行资料。即使夹带当前绑定值，同样拒绝未知参数。 |
+| 在六项查询的 `arguments` 中夹带 `run_id` 或 `site`，尝试换成同站点另一运行或其他站点 | 返回 `INVALID_ARGUMENT`，回包无目标运行资料。即使夹带当前绑定值，同样拒绝未知参数。 |
 | 查询授权运行内不可见的工单号或设备号 | 工单计划或设备计划日历返回 `NOT_VISIBLE`。用当前提交水位之后的 `at_minute` 查询工单计划，返回 `INVALID_ARGUMENT`。 |
 | 启动参数中的站点与运行不符、运行不存在、缺生产绑定参数，或启用扩展时选用无站点绑定运行 | 进程退出，AgentPod 无法完成握手。保留受信启动日志供区分原因。 |
 | 在 AgentPod 用受限员工身份访问未授权的另一站点连接 | 按部署的员工授权规则应不可发现或被拒绝，且无目标数据回包。若目标环境缺少双身份或第二站点，将此项记为阻塞。 |
