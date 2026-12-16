@@ -22077,7 +22077,7 @@ async fn p25_54_empty_production_windows_preserve_visibility() {
         assert_eq!(
             no_activity,
             json!({"ok":false,"protocol_version":1,
-            "code":"NO_DATA_IN_WINDOW","message":"No committed production activity in the requested window"})
+            "code":"NO_DATA_IN_WINDOW","message":"No committed production activity recorded in the requested window"})
         );
         empty_response = no_activity;
         let with_events = query(&active_reader, op, opt_in(args.clone())).await;
@@ -22087,6 +22087,20 @@ async fn p25_54_empty_production_windows_preserve_visibility() {
         let future = query(&reader, op, future).await;
         assert_eq!(future["ok"], true, "{future}");
     }
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":empty})).await,
+        waterline
+    );
+    advance_by(&empty, 12, 1392).await;
+    assert_eq!(
+        query(&reader, shift_op, opt_in(shift_args.clone())).await,
+        empty_response
+    );
+    assert_eq!(
+        query(&reader, calendar_op, opt_in(calendar_args.clone())).await,
+        empty_response
+    );
+    let waterline = call(&host, "get_run", json!({"run_id":empty})).await;
     let unknown_device = query(
         &reader,
         calendar_op,

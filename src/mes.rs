@@ -1349,8 +1349,6 @@ pub(crate) fn has_window_activity(
         .optional()?;
     let Some(saved) = saved else { return Ok(false) };
     let state: State = serde_json::from_str(&saved)?;
-    // Older or manually posted ledger entries can lack a minute. Such entries
-    // preclude a claim that the window was empty.
     Ok(state
         .equipment_activity
         .values()
@@ -1358,7 +1356,7 @@ pub(crate) fn has_window_activity(
         || state.ledger.iter().any(|entry| {
             entry["minute"]
                 .as_u64()
-                .is_none_or(|minute| window.contains(&minute))
+                .is_some_and(|minute| window.contains(&minute))
         }))
 }
 
