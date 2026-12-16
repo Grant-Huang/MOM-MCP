@@ -2433,6 +2433,7 @@ impl Scenarios {
                 interventions: definition.planning_interventions,
                 setup,
                 initial_orders: &definition.work_orders,
+                arrival_template: definition.order_arrival_template.as_deref(),
                 events: stored
                     .as_ref()
                     .map_or(&[], |state| state.timeline.events.as_slice()),
@@ -2539,6 +2540,7 @@ impl Scenarios {
                     interventions: definition.planning_interventions,
                     setup,
                     initial_orders: &definition.work_orders,
+                    arrival_template: definition.order_arrival_template.as_deref(),
                     events,
                 };
                 if let Some(overview) = crate::lean_analysis::planning_overview(&plan, &tx)? {
@@ -2700,6 +2702,7 @@ impl Scenarios {
                         interventions: definition.planning_interventions,
                         setup,
                         initial_orders: &definition.work_orders,
+                        arrival_template: definition.order_arrival_template.as_deref(),
                         events: stored
                             .as_ref()
                             .map_or(&[], |state| state.timeline.events.as_slice()),

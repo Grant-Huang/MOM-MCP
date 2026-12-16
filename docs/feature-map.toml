@@ -2212,6 +2212,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_49_planning_stage_attribution_on_open_orders" }
 
 [[case]]
+id = "P25-51"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_51_planning_lists_flow_drillable_instances" }
+
+[[case]]
 id = "P25-50"
 phase = "P25"
 spec = "acceptance/P25.md"
