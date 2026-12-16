@@ -119,6 +119,18 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
+#### `local_date` 与站点时间锚的登记约定
+
+`read_calendar` 与班次产能登记中的 `local_date` 都按「站点时区 + 时间锚」换算到运行分钟轴：锚点即 clock 0 的站点本地时刻（由启动配置的时间起点决定），`local_date` 的当地零点映射为锚点之后的确定分钟。换算对任意日期都成立——日历按日期算术展开，不校验日期是否落在运行推进视界内。因此**登记与查询的 `local_date` 必须选择与运行实际推进分钟重叠的日期**：日期选错（如按别的运行的时间基准填写）只会得到错位或空窗口，不会报错。`planned_stop_windows` 按 `equipment_id` 过滤并与该日期的分钟范围求交；设备不匹配、未经 `analysis_plan.planned_stops` 按设备登记、或日期错位，都返回空数组。
+
+#### 班次产能快照的可见性条件
+
+`mes.shift_capacity.read`（班次产能快照）返回 `NOT_VISIBLE` 的判定按序为：运行存在且未关闭并有设置快照；连接的生产站点与运行冻结站点一致；场景定义含 `production_flow` 与 `analysis_plan`，且 `analysis_plan` 中存在与查询条件（产线、班次、`local_date`）精确匹配的班次产能登记；冻结拓扑中该班次的工作中心映射到登记的产线。**不要求已开工工单或生产实绩**——产能、计划停机与故障分钟均来自登记、设置与已提交事件。登记的产品未注册计量单位时返回 `WORLD_UNAVAILABLE`（登记事实不完整），与不可见相区分。
+
+#### 班次起点事件游标的下发条件
+
+`shiftEventCursor` 仅在班次产能快照**通过上述全部可见性条件**后随回包下发：班次开始分钟不晚于当前已提交时钟时，取该班次窗内最后一个已提交事件的游标（窗内无事件为 `"0"`）；班次尚未开始则不携带该字段。游标不独立于可见性——快照不可见时没有回包，自然也没有游标。
+
 ### 绑定运行的计划事件
 
 当绑定运行的 W-A 版本启用 `planning_interventions` 时，`--world-analysis-reads` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)
