@@ -80,6 +80,9 @@ def mcp(binary, *arguments):
 def successful(call, tool, **arguments):
     result = call(tool, **arguments)
     require(result.get("ok") is True, (tool, result))
+    # Trusted-execute manager reads may wrap the business body in a World Protocol envelope.
+    if "protocol_version" in result and isinstance(result.get("data"), dict):
+        return result["data"]
     return result
 
 
