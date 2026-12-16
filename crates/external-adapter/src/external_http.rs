@@ -10,7 +10,9 @@ mod odoo_relation;
 mod odoo_world;
 
 pub use odoo_relation::OdooSalesRelation;
-pub use odoo_world::{OdooWorldOrder, OdooWorldReader};
+pub use odoo_world::{
+    OdooWorldMaterialRequirement, OdooWorldOrder, OdooWorldReader, OdooWorldStockPosition,
+};
 
 use crate::external_order::{
     BoundOrder, OrderObservation, ProjectionError, Source, project_order, rfc3339_utc,

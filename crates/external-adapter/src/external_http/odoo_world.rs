@@ -7,6 +7,35 @@ use reqwest::{Client, StatusCode, Url, header::HeaderValue};
 
 const WORK_ORDERS_PATH: &str = "/json/2/mrp.production/search_read";
 const WORK_ORDER_FIELDS: &[&str] = &["name", "state", "product_id", "company_id"];
+const STOCK_QUANTS_PATH: &str = "/json/2/stock.quant/search_read";
+const STOCK_QUANT_FIELDS: &[&str] = &[
+    "id",
+    "company_id",
+    "product_id",
+    "location_id",
+    "product_uom_id",
+    "quantity",
+    "reserved_quantity",
+];
+const STOCK_MOVES_PATH: &str = "/json/2/stock.move/search_read";
+const STOCK_MOVE_FIELDS: &[&str] = &[
+    "id",
+    "company_id",
+    "raw_material_production_id",
+    "product_id",
+    "location_id",
+    "product_uom",
+    "product_uom_qty",
+    "state",
+];
+const MATERIAL_MOVE_STATES: &[&str] = &[
+    "draft",
+    "waiting",
+    "confirmed",
+    "partially_available",
+    "assigned",
+    "done",
+];
 
 /// An Odoo credential and its fixed company scope, selected by the deployment host.
 #[derive(Clone)]
@@ -22,6 +51,26 @@ pub struct OdooWorldOrder {
     pub number: String,
     pub status: String,
     pub product_name: Option<String>,
+}
+
+/// One `stock.quant` row scoped to the bound company.
+pub struct OdooWorldStockPosition {
+    pub quant_id: u64,
+    pub item: String,
+    pub location: String,
+    pub unit: String,
+    pub on_hand: i64,
+    pub reserved: u64,
+}
+
+/// One planned raw-material move for a manufacturing order.
+pub struct OdooWorldMaterialRequirement {
+    pub work_order: String,
+    pub move_id: u64,
+    pub material: String,
+    pub location: String,
+    pub unit: String,
+    pub required: u64,
 }
 
 impl OdooWorldReader {
@@ -47,6 +96,14 @@ impl OdooWorldReader {
             token,
             company_id,
         })
+    }
+
+    pub fn database(&self) -> &str {
+        &self.database
+    }
+
+    pub fn company_id(&self) -> u64 {
+        self.company_id
     }
 
     /// Exact business-key lookup checks for ambiguity even when the caller requested limit=1.
@@ -113,6 +170,135 @@ impl OdooWorldReader {
             })
             .collect()
     }
+
+    /// Exact `stock.quant` read inside the process-bound company.
+    pub async fn read_stock_position(
+        &self,
+        quant_id: u64,
+    ) -> Result<OdooWorldStockPosition, ReadError> {
+        if quant_id == 0 || quant_id > i64::MAX as u64 {
+            return Err(ReadError::InvalidBinding);
+        }
+        let row = self
+            .search_one(
+                STOCK_QUANTS_PATH,
+                vec![
+                    json!(["id", "=", quant_id]),
+                    json!(["company_id", "=", self.company_id]),
+                ],
+                STOCK_QUANT_FIELDS,
+            )
+            .await?;
+        if row["id"].as_u64() != Some(quant_id)
+            || row["company_id"].get(0).and_then(Value::as_u64) != Some(self.company_id)
+        {
+            return Err(ReadError::UnexpectedRecord);
+        }
+        let on_hand = whole_quantity(&row["quantity"])?;
+        let reserved = positive_quantity(&row["reserved_quantity"])?;
+        Ok(OdooWorldStockPosition {
+            quant_id,
+            item: many2one_label(&row["product_id"])?.to_owned(),
+            location: many2one_label(&row["location_id"])?.to_owned(),
+            unit: many2one_label(&row["product_uom_id"])?.to_owned(),
+            on_hand,
+            reserved,
+        })
+    }
+
+    /// Planned raw-material demand for one manufacturing-order move.
+    pub async fn read_material_requirement(
+        &self,
+        work_order: &str,
+        move_id: u64,
+    ) -> Result<OdooWorldMaterialRequirement, ReadError> {
+        if work_order.trim().is_empty()
+            || work_order.chars().count() > 256
+            || move_id == 0
+            || move_id > i64::MAX as u64
+        {
+            return Err(ReadError::InvalidBinding);
+        }
+        let order = self
+            .search_one(
+                WORK_ORDERS_PATH,
+                vec![
+                    json!(["name", "=", work_order]),
+                    json!(["company_id", "=", self.company_id]),
+                ],
+                &["id", "name", "company_id"],
+            )
+            .await?;
+        let order_id = order["id"].as_u64().ok_or(ReadError::InvalidResponse)?;
+        if order["name"].as_str() != Some(work_order)
+            || order["company_id"].get(0).and_then(Value::as_u64) != Some(self.company_id)
+        {
+            return Err(ReadError::UnexpectedRecord);
+        }
+        let stock_move = self
+            .search_one(
+                STOCK_MOVES_PATH,
+                vec![
+                    json!(["id", "=", move_id]),
+                    json!(["company_id", "=", self.company_id]),
+                    json!(["raw_material_production_id", "=", order_id]),
+                ],
+                STOCK_MOVE_FIELDS,
+            )
+            .await?;
+        if stock_move["id"].as_u64() != Some(move_id)
+            || stock_move["company_id"].get(0).and_then(Value::as_u64) != Some(self.company_id)
+            || stock_move["raw_material_production_id"]
+                .get(0)
+                .and_then(Value::as_u64)
+                != Some(order_id)
+        {
+            return Err(ReadError::UnexpectedRecord);
+        }
+        let state = required_label(&stock_move["state"])?;
+        if !MATERIAL_MOVE_STATES.contains(&state) {
+            return Err(ReadError::InvalidResponse);
+        }
+        Ok(OdooWorldMaterialRequirement {
+            work_order: work_order.to_owned(),
+            move_id,
+            material: many2one_label(&stock_move["product_id"])?.to_owned(),
+            location: many2one_label(&stock_move["location_id"])?.to_owned(),
+            unit: many2one_label(&stock_move["product_uom"])?.to_owned(),
+            required: positive_quantity(&stock_move["product_uom_qty"])?,
+        })
+    }
+
+    async fn search_one(
+        &self,
+        path: &str,
+        domain: Vec<Value>,
+        fields: &[&str],
+    ) -> Result<Value, ReadError> {
+        let response = odoo_request(&self.client, &self.origin, &self.database, path)?
+            .bearer_auth(&self.token)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&json!({
+                "domain": domain,
+                "fields": fields,
+                "limit": 2,
+                "context": {"allowed_company_ids": [self.company_id]},
+            }))
+            .send()
+            .await
+            .map_err(|_| ReadError::SourceUnavailable)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => return Err(ReadError::NotVisible),
+            status => return Err(ReadError::for_http_status(status)),
+        }
+        let payload = read_json(response).await?;
+        match payload.as_array().map(Vec::as_slice) {
+            Some([]) => Err(ReadError::NotVisible),
+            Some([row]) => Ok(row.clone()),
+            _ => Err(ReadError::InvalidResponse),
+        }
+    }
 }
 
 fn required_label(value: &Value) -> Result<&str, ReadError> {
@@ -120,4 +306,50 @@ fn required_label(value: &Value) -> Result<&str, ReadError> {
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or(ReadError::InvalidResponse)
+}
+
+fn many2one_label(value: &Value) -> Result<&str, ReadError> {
+    match value {
+        Value::Null | Value::Bool(false) => Err(ReadError::InvalidResponse),
+        other => required_label(&other[1]),
+    }
+}
+
+fn whole_quantity(value: &Value) -> Result<i64, ReadError> {
+    match value {
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                return Ok(value);
+            }
+            let Some(value) = number.as_f64() else {
+                return Err(ReadError::InvalidResponse);
+            };
+            if value.fract() == 0.0 && (value as i64) as f64 == value {
+                Ok(value as i64)
+            } else {
+                Err(ReadError::InvalidResponse)
+            }
+        }
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || trimmed.len() > 40 {
+                return Err(ReadError::InvalidResponse);
+            }
+            if let Ok(value) = trimmed.parse::<i64>() {
+                return Ok(value);
+            }
+            let value: f64 = trimmed.parse().map_err(|_| ReadError::InvalidResponse)?;
+            if value.fract() == 0.0 && (value as i64) as f64 == value {
+                Ok(value as i64)
+            } else {
+                Err(ReadError::InvalidResponse)
+            }
+        }
+        _ => Err(ReadError::InvalidResponse),
+    }
+}
+
+fn positive_quantity(value: &Value) -> Result<u64, ReadError> {
+    let quantity = whole_quantity(value)?;
+    u64::try_from(quantity).map_err(|_| ReadError::InvalidResponse)
 }

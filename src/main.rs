@@ -57,6 +57,21 @@ struct Cli {
     mode: Mode,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum WorldDomainArg {
+    Mes,
+    Erp,
+}
+
+impl From<WorldDomainArg> for odoo_world::OdooWorldDomain {
+    fn from(value: WorldDomainArg) -> Self {
+        match value {
+            WorldDomainArg::Mes => Self::Mes,
+            WorldDomainArg::Erp => Self::Erp,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Mode {
     /// Start the MCP probe on stdin and stdout.
@@ -120,6 +135,12 @@ enum Mode {
         /// Odoo company to which this process is bound.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=i64::MAX as u64))]
         company_id: u64,
+        /// Optional business domain declared on the world card (`mes` or `erp`).
+        #[arg(long, value_enum)]
+        world_domain: Option<WorldDomainArg>,
+        /// Environment variable that holds the Odoo bearer token.
+        #[arg(long, default_value = "MOM_ODOO_TOKEN")]
+        token_env: String,
     },
     /// Serve the settings endpoint for a host-selected site.
     SettingsStdio {
@@ -270,18 +291,27 @@ async fn main() -> anyhow::Result<()> {
             url,
             database,
             company_id,
+            world_domain,
+            token_env,
         } => {
-            let token = std::env::var("MOM_ODOO_TOKEN")
-                .map_err(|_| anyhow::anyhow!("Odoo world requires MOM_ODOO_TOKEN"))?;
+            if token_env.trim().is_empty() {
+                anyhow::bail!("Odoo world requires a non-empty --token-env name");
+            }
+            let token = std::env::var(&token_env).map_err(|_| {
+                anyhow::anyhow!("Odoo world requires the {token_env} environment variable")
+            })?;
             let reader = mom_external_adapter::external_http::OdooWorldReader::new(
                 &url, database, token, company_id,
             )
             .map_err(|error| anyhow::anyhow!("Cannot start the Odoo world: {error:?}"))?;
-            odoo_world::OdooWorld(reader)
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+            odoo_world::OdooWorld {
+                reader,
+                domain: world_domain.map(WorldDomainArg::into),
+            }
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
         }
         Mode::SettingsStdio {
             site,

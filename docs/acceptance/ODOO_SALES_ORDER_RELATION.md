@@ -2,6 +2,8 @@
 
 依据[工单观测本体约定](../WORK_ORDER_ONTOLOGY.md)。本材料供联审，关系发布依赖短期三源签收。
 
+**World Protocol 发布状态（#370）：** `odoo-world-stdio --world-domain erp` 当前只发布库存行 `read_stock_position` 与工单计划用料 `material_requirements`。`fulfills_sales_order` 仍不进入世界能力卡片：宿主公开关系的快照要求与短期三源签收尚未完成；适配器候选读取与 `ExternalObserve` 契约可继续用于联审，但不能作为 AgentPod ERP 世界入口的公开操作。
+
 首个关系样本使用 Odoo Community 19.0 的 `sale_mrp`。制造单的 `sale_line_id` 指向原始销售订单行，该行的 `order_id` 指向销售订单。候选关系 `fulfills_sales_order` 从 `work_order` 指向 `sales_order`，内部保留销售订单行和读取路径作为证据。该关系表示制造需求归属，销售订单保有履约状态。订单显示号和制造单 `origin` 保留为业务文字。Odoo 还有通过 `reference_ids.sale_ids` 派生的关联，此切片只验证直接路径。 [制造单源码](https://github.com/odoo/odoo/blob/d36b9405fe5d2ede753c6d7eceb778ecef20f67b/addons/sale_mrp/models/mrp_production.py#L14) · [销售订单行源码](https://github.com/odoo/odoo/blob/d36b9405fe5d2ede753c6d7eceb778ecef20f67b/addons/sale/models/sale_order_line.py#L34)
 
 三次按 ID 查询使用同一数据库、公司作用域和读取身份。每一跳核对响应记录及公司。两个端点保留各自对象类型及完整来源身份，工单号和销售订单号可在其他实例重复。当前只覆盖 Odoo 内部关系。跨系统关联需另有来自权威来源的匹配证据。
@@ -28,7 +30,7 @@
 
 ## Odoo 本地 JSON-2 复核
 
-从仓库根目录运行 `bash docs/references/mcp/odoo-adapter-lifecycle-smoke.sh --sales-relation`，可在本地 Docker 中创建临时双公司样本并执行现有 Rust 真实来源测试。脚本使用关闭演示数据的 `sale_mrp` 数据库，生成各公司的直接关联以及仅填写 `origin` 的制造单。样本和临时 API 凭据只写进调用者可读的临时目录。测试结束时清理样本、容器和网络。 [样本脚本](../references/mcp/odoo-sales-relation-fixture.py)
+从仓库根目录运行 `bash docs/references/mcp/odoo-adapter-lifecycle-smoke.sh --sales-relation`，可在本地 Docker 中创建临时双公司样本并执行现有 Rust 真实来源测试。脚本使用关闭演示数据的 `sale_mrp` 数据库，生成各公司的直接关联以及仅填写 `origin` 的制造单。样本和临时 API 凭据只写进调用者可读的临时目录。测试结束时清理样本、容器和网络。 [样本脚本](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/references/mcp/odoo-sales-relation-fixture.py)
 
 使用 Odoo Community 19.0 镜像 `odoo@sha256:03a47921f9eef2c225ded1167fe7828465d2b3177883f30d173bb1c3c792949b` 和 PostgreSQL 16，安装 `sale_mrp`，关闭演示数据。用合成数据在两个公司各准备一条直接关联链，再在第一家公司准备一张仅填写 `origin` 的制造单。给第一家公司专属的读取身份授予制造用户及本人销售订单的访问权限。
 
