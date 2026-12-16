@@ -168,6 +168,25 @@ async fn world_02_describe() {
     assert_eq!(d["capabilities"]["access_mode"], "evented");
     assert_eq!(d["capabilities"]["object_types"], json!(["work_order"]));
     assert_eq!(d["capabilities"]["actions"], json!([]));
+    // Default describe stays a basic card: no opt-in ops or admin catalog fields.
+    let caps = d["capabilities"].as_object().unwrap();
+    let keys: std::collections::BTreeSet<_> = caps.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "access_mode",
+            "actions",
+            "event_kinds",
+            "object_types",
+            "snapshot_consistency"
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert!(caps.get("operations").is_none());
+    assert!(caps.get("card_version").is_none());
+    assert!(d.get("entries").is_none());
+    assert!(d.get("reason_code").is_none());
     assert_eq!(
         code(&call(&w, "world.describe", json!({"x":1})).await),
         "INVALID_ARGUMENT"

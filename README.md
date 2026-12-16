@@ -125,6 +125,14 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 需要在 AgentPod 读取绑定运行的工单计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。AgentPod 通过 v1.2 能力卡片发现命名查询。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询)
 
+管理员若要在设置页展示“可启用但未启用”的能力与缺哪些开关，可运行独立命令（不改 `describe`）：
+
+```sh
+target/debug/mom-mcp world-catalog --json
+```
+
+目录只含元数据，与启动开关同源。 [管理员可启用能力目录](docs/WORLD_PROTOCOL.md#管理员可启用能力目录)
+
 ## 部署环境待验收
 
 部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单计划、标准节拍、设备计划日历和设备清单。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)

@@ -2209,3 +2209,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_49_planning_stage_attribution_on_open_orders" }
+
+[[case]]
+id = "P25-50"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F02"]
+layers = ["rust-integration"]
+tests = { rust-integration = "world_catalog_json_lists_mutex_site_and_reason_codes" }

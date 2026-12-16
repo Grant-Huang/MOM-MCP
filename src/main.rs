@@ -45,6 +45,7 @@ mod wip;
 mod work_order_stage_facts;
 mod world;
 mod world_analysis;
+mod world_catalog;
 
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
@@ -90,14 +91,14 @@ enum Mode {
         #[arg(long, requires = "world_protocol")]
         world_run: Option<String>,
         /// Publish approved manufacturing analysis fields for a site-bound World Protocol run.
-        #[arg(long, requires_all = ["world_protocol", "production_site"])]
+        #[arg(long = world_catalog::switches::ANALYSIS_READS, requires_all = ["world_protocol", "production_site"])]
         world_analysis_reads: bool,
         /// Publish only the approved production archive for the bound run.
-        #[arg(long, requires_all = ["world_protocol", "production_site"],
+        #[arg(long = world_catalog::switches::ARCHIVE_READS, requires_all = ["world_protocol", "production_site"],
             conflicts_with_all = ["world_analysis_reads", "world_equipment_list"])]
         world_archive_reads: bool,
         /// Publish the approved equipment list for a site-bound World Protocol run.
-        #[arg(long, requires_all = ["world_protocol", "production_site"])]
+        #[arg(long = world_catalog::switches::EQUIPMENT_LIST, requires_all = ["world_protocol", "production_site"])]
         world_equipment_list: bool,
         #[arg(
             long,
@@ -142,6 +143,12 @@ enum Mode {
         db: PathBuf,
         #[arg(long)]
         file: PathBuf,
+    },
+    /// Print the admin catalog of enableable World Protocol capabilities.
+    WorldCatalog {
+        /// Emit the static catalog as JSON on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Advance and commit one checkpoint in an isolated offline Mock MES database.
     OfflinePreheat(scenario::offline_preheat::Args),
@@ -297,6 +304,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Mode::RegisterScenario { db, file } => {
             scenario::Scenarios::new(db, None)?.register(&file)?
+        }
+        Mode::WorldCatalog { json } => {
+            anyhow::ensure!(json, "world-catalog requires --json");
+            world_catalog::print_json();
         }
         Mode::OfflinePreheat(args) => println!("{}", scenario::offline_preheat::advance(args)?),
         Mode::Web {

@@ -10,6 +10,16 @@
 
 `--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
 
+## 管理员可启用能力目录
+
+`world.describe` 只公布当前连接已启用的操作，这是有意设计。部署方与 AgentPod 设置页若要提示“还能开什么、缺哪个开关”，应使用独立于描述通道的管理员目录：
+
+```sh
+target/debug/mom-mcp world-catalog --json
+```
+
+输出为静态元数据：操作 ID 与名称、所需启动开关、前提（如绑定站点、登记 `analysis_plan.shift_capacity`）、互斥关系（归档读取与分析读取/设备清单互斥，需单独连接）、成熟度，以及固定原因码 `not_enabled`。不含密钥、内部路径或业务数据。目录中的 stdio 开关名与 `mom-mcp stdio` 参数定义同源；`--world-card-v1-2` 仅由 `analysis_snapshot` 接受。AgentPod 只读该目录展示提示，不会据此自行开启能力。 [验收 P25-50](acceptance/P25.md#管理员可启用能力目录)
+
 ## Odoo 工单只读入口
 
 部署方使用 Odoo 19 JSON-2 的只读凭据，将进程绑定到一个数据库和公司。URL 使用 HTTPS，本机隔离验收可使用回环地址上的 HTTP。凭据从进程环境的 `MOM_ODOO_TOKEN` 读取。Odoo 账号仍须配置业务记录访问权限。

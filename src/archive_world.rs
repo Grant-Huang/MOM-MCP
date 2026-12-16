@@ -18,7 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{world, world_analysis};
 
-const QUERY: &str = "mes.production.read_archive_trend";
+pub(crate) const QUERY: &str = "mes.production.read_archive_trend";
+pub(crate) const QUERY_LABEL: &str = "读取归档累计合格产出";
+pub(crate) const OBSERVE_ARCHIVE: &str = "mes.production.observe_archive";
+pub(crate) const OBSERVE_ARCHIVE_LABEL: &str = "观察生产归档";
 const TOOL: &str = "read_production_archive";
 const OBJECT: &str = "production_archive";
 const MAX_MINUTE: u64 = 90 * 24 * 60 + 1;
@@ -116,10 +119,10 @@ impl ArchiveWorld {
                       "mapping_version":"production-archive-v1"},
             "identifiers":[],
             "operations":[
-                {"id":"mes.production.observe_archive","label":"观察生产归档",
+                {"id":OBSERVE_ARCHIVE,"label":OBSERVE_ARCHIVE_LABEL,
                  "kind":"observe","capability":"production_archive","object_type":OBJECT,
                  "mode":"get","status":"enabled","scope":scope},
-                {"id":QUERY,"label":"读取归档累计合格产出","kind":"query",
+                {"id":QUERY,"label":QUERY_LABEL,"kind":"query",
                  "capability":"production_archive","status":"enabled","tool":TOOL,
                  "freshness":{"mode":"snapshot"},"scope":scope,
                  "parameters":[
