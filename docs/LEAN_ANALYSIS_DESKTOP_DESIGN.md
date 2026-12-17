@@ -1,6 +1,6 @@
 # 相对完整精益分析桌面设计
 
-面向精益 / 运营改善的横切多维度看板。数据底座为 Mock MES + DES（离散事件仿真）。本桌面**不是第四个单域产品**，而是在设备、质量、仓库三域真数之上，补齐「可归因流动时间」与「同一 run 上的准交 / 供需 / WIP」拼装层。
+本设计为精益与运营改善桌面的参考原型，以 Mock MES 与 DES 的 W-A 隔离运行作为验收数据。正式桌面由 AgentPod 承载，授权及部署适用[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。
 
 相关已有工作：[分析工作台](ANALYSIS_WORKBENCH_DESIGN.md)、[七天验收](acceptance/WEEKLY_DES_ANALYSIS.md)、[同种子异常对照](acceptance/DES_KPI_COMPARISON.md)、[设备管理者桌面](EQUIPMENT_MANAGER_DESKTOP_DESIGN.md)、质量桌面设计（#340/#341，PR #342）、仓库桌面设计（#345/#346，PR #347）、[#258](https://github.com/Grant-Huang/MOM-MCP/issues/258)/[#324](https://github.com/Grant-Huang/MOM-MCP/issues/324) 急单与换型、[#257](https://github.com/Grant-Huang/MOM-MCP/issues/257) 在制与超期趋势。
 

@@ -15,3 +15,5 @@ For MES integration use world-adapter --binding with one deployment-owned mes en
 Use scripts/start_mom_mcp.py for paired publication. The workbench only reports its listener receipt. Never infer deployment authority from the selected experiment or snapshot.
 
 Verify external preheat evidence with python3 -B scripts/check_preheat_evidence.py. Keep source readback, DES calculations, scenario assumptions and unknown metrics distinct.
+
+Use the role and deployment matrix in docs/DESIGN.md for UI and authorization changes. Keep simulated role selection local to the static prototype.

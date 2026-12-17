@@ -1,6 +1,6 @@
 # 计划管理者桌面设计
 
-面向计划 / 生管管理者的多维度看板。数据底座为 Mock MES + DES（离散事件仿真）。定位为**轻量计划台**：承诺交期、齐套、延误队列、急单/改期扰动与有限产能下的积压可见性——**不是 APS 排程器**。
+本设计为计划管理桌面的参考原型，以 Mock MES 与 DES 的 W-A 隔离运行作为验收数据。正式桌面由 AgentPod 承载，授权及部署适用[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。
 
 相关已有工作：[#258](https://github.com/Grant-Huang/MOM-MCP/issues/258)/[#324](https://github.com/Grant-Huang/MOM-MCP/issues/324) 急单与交期变更、[#257](https://github.com/Grant-Huang/MOM-MCP/issues/257)/[#323](https://github.com/Grant-Huang/MOM-MCP/issues/323) 在制与超期趋势、[精益分析桌面](LEAN_ANALYSIS_DESKTOP_DESIGN.md)（#348/#349 准交汇总）、[仓库桌面](WAREHOUSE_MANAGER_DESKTOP_DESIGN.md)（#345/#346 齐套可发）、[设备](EQUIPMENT_MANAGER_DESKTOP_DESIGN.md)/[质量](QUALITY_MANAGER_DESKTOP_DESIGN.md) 阻塞输入、[W-A 分析字段](ANALYSIS_WORKBENCH_DESIGN.md)、[同种子准交口径](acceptance/DES_KPI_COMPARISON.md)、[AgentDeck R5](AGENTDECK_M1_REQUESTS.md)。
 

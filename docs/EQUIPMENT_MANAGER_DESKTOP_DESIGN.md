@@ -1,6 +1,6 @@
 # 设备管理者桌面设计
 
-面向设备/运维管理者的多维度看板。数据底座为 Mock MES + DES（离散事件仿真），不依赖第三方 MES。本文件定义桌面范围、看板清单、DES 与 Mock MES 分工，以及开发派工边界。
+本设计为设备运维桌面的参考原型，以 Mock MES 与 DES 的 W-A 隔离运行作为验收数据。正式桌面由 AgentPod 承载，授权及部署适用[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。
 
 相关已有工作：[#252](https://github.com/Grant-Huang/MOM-MCP/issues/252) 设备状态区间会签（已关闭）、[#256](https://github.com/Grant-Huang/MOM-MCP/issues/256) 主轴预警与故障维修、[#270](https://github.com/Grant-Huang/MOM-MCP/issues/270) 故障维修只读字段、[W-A 设备设计](CNC_DEMO_SCENARIO_DESIGN.md)、[七天验收](acceptance/WEEKLY_DES_ANALYSIS.md)、[分析工作台](ANALYSIS_WORKBENCH_DESIGN.md)。
 

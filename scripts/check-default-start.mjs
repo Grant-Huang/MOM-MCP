@@ -86,6 +86,13 @@ try {
     assert.equal(JSON.parse(authenticated.body).result.protocolVersion,"2025-11-25");
     const described = await exchange(mcp,path,credential,publicHost,"tools/call",{name:"world.describe"});
     assert.equal(JSON.parse(described.body).result.structuredContent.capabilities.card_version,"1.2");
+    const discovery = await exchange(mcp,path,credential,publicHost,"tools/list",{});
+    const tools = JSON.parse(discovery.body).result.tools.map(tool => tool.name);
+    for (const name of ["advance_to","open_scenario","get_mes_settings","activate_mes_settings_draft","call_tool"]) {
+      assert.ok(!tools.includes(name), name);
+      const direct = await exchange(mcp,path,credential,publicHost,"tools/call",{name,arguments:{}});
+      assert.equal(JSON.parse(direct.body).error.code,-32602,name);
+    }
   }
   assert.equal((await fetch(web+"/mcp")).status,404);
   const query = async () => {

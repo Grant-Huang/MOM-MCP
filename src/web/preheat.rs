@@ -99,7 +99,7 @@ impl Workbench {
                     ui.page(
                         include_str!("../../web/workbench.html"),
                         "home",
-                        "工作台 / 运营概览",
+                        "实验验收 / 运营概览",
                         false,
                     )
                 }),

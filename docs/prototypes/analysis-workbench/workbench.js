@@ -63,10 +63,10 @@ function factoryTools() {
   )).join("");
   const enableFields = operationSamples.map(({ domain, id, operation }) =>
     `<label class="tool-toggle"><input type="checkbox" name="operation" value="${id}"${factory.enabled.has(id) ? " checked" : ""}> <span>${operation}<small>${domains[domain].label}</small></span></label>`).join("");
-  return title("启用工具自测", "为每个业务域选一个来源，再切换员工角色核对可见工具。", "模拟工厂", "W-A · 本页自测配置", "浏览器会话 · 仅演练")
+  return title("启用工具自测", "为每个业务域选一个来源，再切换样本角色核对可见工具。角色选择仅保存在本页内存中，正式员工授权由 AgentPod 管理。", "模拟工厂", "W-A · 本页自测配置", "浏览器会话 · 仅演练")
     + `<form id="factory-tool-form" class="grid">
       ${panel("业务域与员工", "同一个系统可分别绑定到 ERP 和 MES/MOM。", `<div class="tool-controls">${bindingFields}
-      ${field("role", "员工角色", Object.entries(roles), factory.role)}</div>`)}
+      ${field("role", "样本角色", Object.entries(roles), factory.role)}</div>`)}
       ${panel("工厂启用的操作", "启用后仍需检查所选来源的映射和员工权限。", `<div class="tool-choices">${enableFields}</div>`)}
     </form><div id="factory-tool-results" aria-live="polite"></div>
     ${panel("试走一次只读调用", "按当前配置判断是否能派发。测试记录会保留当时的绑定和映射版本。", `

@@ -89,7 +89,7 @@ function home(page) {
     <select id="choose-snapshot" ${state.loading ? "disabled" : ""}><option value="">请选择已验收快照</option>${choices.map(({plan})=>
       `<option value="${escape(plan.id)}" ${page.snapshot === plan.id ? "selected" : ""}>
       W-A · ${targetLabel(plan.target)} · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
-  const title = heading("车间运营概览", "查看已验收的本地模拟运行及异常证据。", link("去后台预热", "#des"));
+  const title = heading("车间运营概览", "本机实验验收 · 查看已对账的模拟运行和异常证据。", link("去后台预热", "#des"));
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
   if (!data) return title + selector + bindingSummary(page) + `<section class="empty"><p>${choices.length ?
     "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
@@ -148,7 +148,7 @@ function evidence(page) {
 
 function des() {
   const input = (name, label, max) => `<label class="field">${label}<input name="${name}" type="number" min="0" max="${max}" step="1" required value="${escape(state.draft[name])}"></label>`;
-  return heading("DES 设置与预热","W-A 数控车间 · 使用固定版基础场景、班次及异常规则。",link("运行历史","#verify")) +
+  return heading("DES 设置与预热","本机受信管理 · 使用固定场景、班次及异常规则调试 W-A 数控车间。",link("运行历史","#verify")) +
     `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
       <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
@@ -239,7 +239,7 @@ function render(page) {
   const evidenceNav = $('[data-nav="evidence"]');
   evidenceNav.hidden = !page.snapshot;
   if (page.snapshot) evidenceNav.href = evidenceLink(page.snapshot, page.topic);
-  const section = mode === "admin" ? "后台" : "工作台";
+  const section = mode === "admin" ? "受信管理" : "实验验收";
   momUI.navigation(page.page, mode, `${section} / ${titles[page.page]}`);
   $("#main").innerHTML = {home,evidence,des,verify,mcp}[page.page](page);
 }
