@@ -81,7 +81,7 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
   --http-listen 127.0.0.1:4181 --http-token-file "$mom_mcp_token_file"
 ```
 
-将客户端的服务地址填为 `http://127.0.0.1:4181/MCP`，令牌从该临时文件取得。外部部署使用预先授权的业务快照、独立集成令牌和 HTTPS 反向代理。 [部署和验收说明](docs/acceptance/REMOTE_MCP.md) · [工单迟交原型与复跑](docs/acceptance/WORK_ORDER_DELAY.md)
+将客户端的服务地址填为 `http://127.0.0.1:4181/MCP`，令牌从该临时文件取得。外部部署使用预先授权的业务快照、独立集成令牌和 HTTPS 反向代理。 [部署和验收说明](docs/acceptance/REMOTE_MCP.md) · [工单迟交原型与复跑](docs/acceptance/WORK_ORDER_DELAY.md) · **[完整部署指南（含令牌与排障）](docs/DEPLOYMENT_GUIDE.md)**
 
 `analysis_snapshot` 在 HTTP 模式和使用 `--work-order-assistant` 的工单模式中默认提供 v1.2 能力卡片。用 `--no-world-card-v1-2` 可保留普通工单工具。读取 v1.2 卡片后，客户端可用 `world.query` 按工单号查找，再用返回的引用读取迟交证据。 [请求样例和错误码](docs/WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
@@ -152,7 +152,7 @@ target/debug/mom-mcp world-catalog --json
 
 ## 部署环境待验收
 
-部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单查找/迟交、计划、标准节拍、设备计划日历和设备清单。七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
+部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单查找/迟交、计划、标准节拍、设备计划日历和设备清单。操作步骤与令牌管理见[完整部署指南](docs/DEPLOYMENT_GUIDE.md)；七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
 
 AgentPod 另有会议纪要引文、智谱套餐模型、双世界桌面以及失败重试的部署验收项。 [AgentPod 补充验收](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-会议纪要模型与桌面的补充验收)
 

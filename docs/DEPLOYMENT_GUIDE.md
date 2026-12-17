@@ -1,0 +1,126 @@
+# MOM-MCP 部署指南（工作台 + 对外 MCP 端点）
+
+> 本文面向部署 Agent 与宿主接口负责人，覆盖从构建到公网发布的完整链路：统一 `mes` 世界入口、本机工作台、Cloudflare 隧道发布、令牌管理与常见故障。部署验收逐项对照[部署环境验收清单](acceptance/DEPLOYMENT_TEST_CHECKLIST.md)。
+
+## 拓扑总览
+
+```
+本机（部署机）
+├─ 8081  工作台（运营看板 + 预热控制 + 文档导航）      ← 仅本机，不发布
+├─ 4181  analysis_snapshot 演示/联调实例              ← 仅本机
+├─ 4184  analysis_snapshot 公网源站（核准快照 + 令牌 + Host 白名单）
+└─ mom-mcp mes-world / stdio / odoo-world-stdio        ← AgentPod stdio 子进程，懒启动
+
+公网
+└─ https://mom-mcp.inkpath.cc  (443, Cloudflare 隧道)
+   ├─ /mcp /MCP → 127.0.0.1:4184（逐请求 Bearer 校验）
+   └─ 其余路径 → 404（工作台、预热控制、内部文档不发布）
+```
+
+AgentPod 的 `mes` 业务域只配置**一个连接**。两种来源形态发布同一张能力卡片，来源不具备的操作标 `not_connected`（`reason: source_lacks_capability`）。 [接入表](../README.md#agentpod-接入方式) · [#402](https://github.com/Grant-Huang/MOM-MCP/issues/402)
+
+## 1. 构建
+
+```sh
+cargo build --locked                                   # 主二进制 + 库
+cargo build --locked --example analysis_snapshot       # 快照源站 / 兼容入口
+```
+
+工具链为仓库固定版本（`rust-toolchain.toml`）。
+
+## 2. 本机工作台
+
+```sh
+cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:8081/
+```
+
+- 默认首页即运营工作台；`/about` 为关于页；已发布文档走 `/docs/<路径>`（白名单见 `src/web.rs`，由 CI 校验与索引一致）。
+- 预热通过工作台提交：`POST /api/preheat/jobs`（需同源 + `x-mom-workbench: 1` 头，`id` 为 32 位小写十六进制）。也可用脚本 `python3 scripts/run_workbench_preheat.py <目录> <二进制> <分钟> <种子>`（目录需预建）。
+- 预热分钟上限与引擎命令预算对齐：单运行逐分钟推进超过约 14 天会触发 `COMMAND_LIMIT`（[#392](https://github.com/Grant-Huang/MOM-MCP/issues/392)），60 天档需等粗档颗粒度（[#261](https://github.com/Grant-Huang/MOM-MCP/issues/261)）。
+
+## 3. AgentPod 接入：统一 `mes` 世界入口
+
+AgentPod 的 `mes` 域只配一条连接，来源由部署配置二选一：
+
+```sh
+# 形态 A：授权快照（墙钟时间基）
+mom-mcp mes-world --snapshot <授权快照.json>
+
+# 形态 B：站点绑定运行（虚拟分钟时间基）
+mom-mcp mes-world --db <运行库> --world-run <运行ID> \
+  --production-site <站点> --production-settings-db <设置库> --production-start <RFC3339>
+```
+
+- 两种形态的卡片 `domain.id` 均为 `mes`、操作集一致；来源不具备的操作标 `not_connected`（`reason: source_lacks_capability`），调用返回 `UNSUPPORTED_CAPABILITY`，不会从列表消失。
+- `find` / `read_delay` 回包带 `time_base`：快照源为 `snapshot_observed_at`，运行源为 `run_virtual_minute`。同一入口内两种时间基显式区分，不混读。
+- 登记约定与锚点换算（`local_date` 必须锚点可达、`planned_stops` 为运行绝对分钟、锚错配识别特征）见 [WORLD_PROTOCOL](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)。
+- 兼容：旧 `analysis_snapshot`、HTTP `/mcp`、基础 `stdio` 启动方式继续服务原调用方，无需强制迁移。
+
+## 4. 公网发布（Cloudflare 隧道）
+
+前置：域名托管在 Cloudflare；`cloudflared` 已安装并完成 `tunnel login`。
+
+```sh
+cloudflared tunnel create mom-mcp
+cloudflared tunnel route dns mom-mcp mom-mcp.inkpath.cc
+```
+
+ingress 配置（合入既有隧道或独立 config）：
+
+```yaml
+- hostname: mom-mcp.inkpath.cc
+  path: ^/(mcp|MCP)$            # 只放行 MCP 路径
+  service: http://127.0.0.1:4184
+- hostname: mom-mcp.inkpath.cc
+  service: http_status:404      # 其余路径一律 404
+```
+
+- 源站（4184）必须以**部署方核准的快照**启动，带独立集成令牌与 Host 白名单：
+
+```sh
+target/release/examples/analysis_snapshot <核准快照.json> \
+  --http-listen 127.0.0.1:4184 \
+  --http-token-file <0600 令牌文件> \
+  --http-host mom-mcp.inkpath.cc
+```
+
+- 常驻用 launchd（服务只监听回环；公网入口只有隧道一条路）。
+- [代理配置与验收](acceptance/REMOTE_MCP.md) · 清单 D1 要求：代理只转发两个 MCP 路径，工作台/预热/文档在公网域名上为 403/404。
+
+## 5. 令牌管理
+
+生成（必须 64 位十六进制）：
+
+```sh
+openssl rand -hex 32 > <令牌文件> && chmod 600 <令牌文件>
+```
+
+- **服务端**：`--http-token-file` 指向该文件，逐请求校验 Bearer。文件放密钥设施（如 `/run/secrets/`），勿入仓库、勿进 `ps` 参数。
+- **客户端（对接方）**：部署方经安全通道交付**值**；对接方放进自己的环境变量，AgentPod 以 `tokenEnv: MOM_MCP_TOKEN` 引用。令牌文件路径不需要（也无法被）对接方访问。
+- **轮换**：替换服务端令牌文件 → 重启源站 → 通知对接方更新环境并重连。旧令牌即时失效。
+
+### 客户端环境变量的正确写法
+
+AgentPod 在发请求前校验令牌值必须为**纯可见 ASCII**（不允许空格、换行、`Bearer ` 前缀、非 ASCII 字符），不合格报 `访问令牌格式不合法` 且**请求不会发出**：
+
+```sh
+export MOM_MCP_TOKEN=$(cat <令牌文件>)     # ✓ $( ) 会去掉尾随换行
+```
+
+常见错误：手工粘贴带尾随空格/换行、值里带 `Bearer ` 前缀、把 `tokenEnv` 的变量名当成值填入。
+
+## 6. 排障速查
+
+| 症状 | 层 | 根因 | 处置 |
+| --- | --- | --- | --- |
+| 连接超时 / 无响应 | 端口 | URL 带了内部端口（如 `:4181`），该端口不经 Cloudflare 发布 | 去掉端口，用 `https://<域名>/mcp`（443）|
+| `502` | 隧道/源站瞬断 | 隧道重连瞬间或网络抖动 | 重试；复发时查 `launchctl print … ai.workforce.cloudflared` |
+| `401` | 令牌值 | 用了另一实例的令牌，或值过期 | 核对目标源站对应的令牌文件 |
+| `访问令牌格式不合法` | 客户端校验 | `tokenEnv` 的值含空格/换行/非可见 ASCII | 用 `export VAR=$(cat 文件)` 形式设置 |
+| `NOT_VISIBLE` | 作用域 | 绑定站点/运行/登记不匹配，或窗口内无数据；**不代表技术故障** | 核对锚点、登记与日期（[锚点约定](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)）|
+| `COMMAND_LIMIT` | 预算 | 单运行逐分钟推进超过约 14 天 | 用 ≤14 天窗口，或等粗档颗粒度（#261）|
+| `访问令牌所需的环境变量未设置` | 配置 | `tokenEnv` 指向的环境变量不存在 | 在宿主进程环境里设置该变量 |
+
+## 7. 验收
+
+部署完成后按[部署环境验收清单](acceptance/DEPLOYMENT_TEST_CHECKLIST.md)逐项复跑并回传证据：D1 外网边界（正确令牌 200、缺失/错误 401、工作台不暴露）、D2 AgentPod 闭环、D3 双身份与撤权、D4 三源只读、D6 工作台与恢复；D5/D7 按清单标注阻塞条件。凭据留在部署方密钥设施，样本使用获授权或脱敏记录。
