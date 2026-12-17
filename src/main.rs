@@ -147,7 +147,7 @@ enum Mode {
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
-    /// Serve one read-only MES world over stdio, bound to a production run.
+    /// Serve one production run as a read-only MES world over stdio or Streamable HTTP.
     MesWorld {
         /// Database containing the run.
         #[arg(long, requires = "production_site")]
@@ -159,6 +159,8 @@ enum Mode {
         production: production_settings::ProductionArgs,
         #[command(flatten)]
         desktops: DesktopArgs,
+        #[command(flatten)]
+        http: mom_mcp::streamable_http::Options,
     },
     /// Serve a read-only Odoo World Protocol world on stdin and stdout.
     OdooWorldStdio {
@@ -317,18 +319,23 @@ async fn main() -> anyhow::Result<()> {
             world_run,
             production,
             desktops,
+            http,
         } => {
-            probe::Probe::world(
+            let service = probe::Probe::world(
                 db,
                 production.source(),
                 world_run,
                 true,
                 Some(desktops.into()),
-            )?
-            .serve(rmcp::transport::stdio())
-            .await?
-            .waiting()
-            .await?;
+            )?;
+            if let Some(listen) = http.http_listen {
+                return mom_mcp::streamable_http::serve(service, listen, http).await;
+            }
+            service
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
         }
         Mode::OdooWorldStdio {
             url,

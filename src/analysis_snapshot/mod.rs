@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 mod decision;
-mod http;
+use crate::streamable_http;
 mod native;
 mod operations;
 mod work_order;
@@ -128,7 +128,7 @@ struct Args {
     #[arg(long)]
     world_work_orders_disconnected: bool,
     #[command(flatten)]
-    http: http::Options,
+    http: streamable_http::Options,
 }
 
 impl Args {
@@ -542,7 +542,7 @@ pub async fn run_cli() -> anyhow::Result<()> {
             service.world_card_v1_2 || service.supports(WORK_ORDER_DELAY),
             "HTTP requires work-order delay evidence"
         );
-        return http::serve(service, listen, args.http).await;
+        return streamable_http::serve(service, listen, args.http).await;
     }
     service
         .serve(rmcp::transport::stdio())

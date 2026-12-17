@@ -91,7 +91,7 @@ AgentPod 的 `mes` 域使用一个 `mom-mcp mes-world` 连接，绑定部署方�
 
 | 目的 | AgentPod 配置 | 数据输入 |
 | --- | --- | --- |
-| 本机 `mes` 世界 | `command` 指向 `mom-mcp`，`args` 从 `mes-world --db <运行库> --world-run <运行ID>` 开始，并提供 `--production-site` 和 `--production-settings-db`。 | 冻结站点和单个运行，按运行虚拟分钟读取制造数据。 |
+| 绑定运行的 `mes` 世界 | 本机用 `command` 启动 `mom-mcp mes-world`。远程使用 `url: https://<部署域名>/mcp` 和 `tokenEnv`，连部署方启动的同一运行入口。 | 冻结站点和单个运行，按运行虚拟分钟读取制造数据。 |
 
 ```sh
 cargo build --locked --bin mom-mcp
@@ -99,6 +99,8 @@ target/debug/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
   --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
   --production-settings-db /srv/mom-mcp/site-settings.sqlite3
 ```
+
+远程接入时，在同一条服务命令上加 `--http-listen 127.0.0.1:4185 --http-token-file <私有令牌文件> --http-host <部署域名>`，再由可信 TLS 代理仅发布 `/mcp` 和 `/MCP`。 [运行入口发布与公网切换方案](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#运行入口的-http-发布)
 
 站点须与运行创建时冻结的设置一致，`MOM_BOUND_RUN_ID` 使用该运行库中的实际编号。本地可用 [P25-36](docs/acceptance/P25.md#班次产能事实快照) 在临时运行库验收班次产能。Odoo 接入见 [Odoo 工单与 ERP 只读入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口)。
 

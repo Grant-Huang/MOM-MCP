@@ -30,4 +30,5 @@ subtle = "2.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time"] }
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"

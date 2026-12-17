@@ -928,6 +928,7 @@ dependencies = [
  "mom-model-fabrication",
  "mom-model-fixture",
  "mom-model-smt",
+ "reqwest",
  "rmcp",
  "rusqlite",
  "serde",
