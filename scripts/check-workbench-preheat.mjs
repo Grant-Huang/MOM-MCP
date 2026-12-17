@@ -74,7 +74,7 @@ try {
   await page.reload();
   assert.equal(await page.getByRole("button",{name:"展开侧栏"}).getAttribute("aria-expanded"),"false");
   await page.getByRole("button",{name:"展开侧栏"}).click();
-  await page.getByRole("link",{name:"受信管理"}).click();
+  await page.getByRole("link",{name:"系统管理"}).click();
   await page.getByRole("navigation",{name:"受信管理与验收"}).waitFor();
   await page.getByRole("link",{name:"站点设置",exact:true}).click();
   await page.getByRole("heading",{name:"站点设置验收"}).waitFor();
