@@ -20,7 +20,6 @@ pub const SHIFT_CAPACITY: &str = "mes.production.read_shift_capacity_snapshot";
 pub const SHIFT_CAPACITY_CONTRACT: &str = "shift_capacity_snapshot@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
-pub const SNAPSHOT_TIME_BASE: &str = "snapshot_observed_at";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DesktopDomain {
@@ -249,13 +248,6 @@ impl DesktopOperation {
             json!(fields),
         )
     }
-}
-
-pub fn is_query(operation: &str) -> bool {
-    matches!(
-        operation,
-        FIND | DELAY | ORDER | STANDARD | CALENDAR | EQUIPMENT | SHIFT_CAPACITY
-    ) || DESKTOP_OPERATIONS.iter().any(|entry| entry.id == operation)
 }
 
 #[derive(Clone, Copy)]
@@ -590,7 +582,7 @@ pub fn revise_card(capabilities: &mut Value) {
 }
 
 /// Append unavailable operations from the same manifest the run uses for discovery.
-pub fn complete_card(capabilities: &mut Value, site: &str, time_base: &str) {
+pub fn complete_run_card(capabilities: &mut Value, site: &str) {
     let mut manifest = json!({});
     extend_run_card(
         &mut manifest,
@@ -631,7 +623,7 @@ pub fn complete_card(capabilities: &mut Value, site: &str, time_base: &str) {
             }
             let fields = operation["fields"].as_array_mut().expect("fields array");
             if !fields.iter().any(|field| field["name"] == "time_base") {
-                fields.push(field("time_base", "string", time_base, false));
+                fields.push(field("time_base", "string", RUN_TIME_BASE, false));
             }
         }
     }
@@ -651,19 +643,11 @@ impl ReferenceScope {
             run.as_bytes(),
         ]
         .concat();
-        Ok(Self::new("run", &source))
-    }
-
-    pub fn snapshot(snapshot: &[u8]) -> Self {
-        Self::new("snapshot", snapshot)
-    }
-
-    fn new(kind: &str, source: &[u8]) -> Self {
         let digest: String = Sha256::digest(source)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Self(format!("{kind}.{digest}."))
+        Ok(Self(format!("run.{digest}.")))
     }
 
     pub fn issue(&self, reference: &str) -> String {

@@ -2,7 +2,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{Analysis, FIND_WORK_ORDER, WORK_ORDER_DELAY};
-use crate::mes_world::{self, SNAPSHOT_TIME_BASE};
+use crate::mes_world;
 use rmcp::model::{Tool, ToolAnnotations};
 
 const DESCRIBE: &str = "world.describe";
@@ -95,48 +95,17 @@ fn query(analysis: &Analysis, args: &Map<String, Value>) -> Value {
         return invalid();
     };
     let Some(operation) = OPERATIONS.iter().find(|operation| operation.id == id) else {
-        return if analysis.reference_scope.is_some() && mes_world::is_query(id) {
-            fail(
-                "UNSUPPORTED_CAPABILITY",
-                "The connected source does not offer this operation",
-            )
-        } else {
-            invalid()
-        };
+        return invalid();
     };
     if !analysis.supports(operation.tool) {
         return fail(
             "UNSUPPORTED_CAPABILITY",
-            if analysis.reference_scope.is_some() {
-                "The connected source does not offer this operation"
-            } else {
-                "Work-order source mapping is suspended"
-            },
+            "Work-order source mapping is suspended",
         );
     }
 
-    let decoded;
-    let arguments = if let Some(scope) = &analysis.reference_scope
-        && id == DELAY.id
-    {
-        let Some(reference) = arguments
-            .get("reference")
-            .and_then(Value::as_str)
-            .and_then(|reference| scope.resolve(reference))
-        else {
-            return invalid();
-        };
-        decoded = {
-            let mut arguments = arguments.clone();
-            arguments.insert("reference".into(), json!(reference));
-            arguments
-        };
-        &decoded
-    } else {
-        arguments
-    };
     // Never dispatch a client-supplied MCP tool name or read outside the snapshot.
-    let Ok(mut data) = analysis.read_tool(operation.tool, arguments) else {
+    let Ok(data) = analysis.read_tool(operation.tool, arguments) else {
         return invalid();
     };
     match data["code"].as_str() {
@@ -145,22 +114,10 @@ fn query(analysis: &Analysis, args: &Map<String, Value>) -> Value {
             "INVALID_ARGUMENT",
             "More than one visible work order matches",
         ),
-        _ => {
-            if let Some(scope) = &analysis.reference_scope {
-                if let Some(reference) = data["reference"].as_str() {
-                    data["reference"] = json!(scope.issue(reference));
-                }
-                data["time_base"] = json!(SNAPSHOT_TIME_BASE);
-            }
-            let mut response = json!({
-                "ok":true,"protocol_version":PROTOCOL_VERSION,"operation":operation.id,
-                "as_of":data["observed_at"],"data":data,"truncated":false
-            });
-            if analysis.reference_scope.is_some() {
-                response["time_base"] = json!(SNAPSHOT_TIME_BASE);
-            }
-            bounded(response)
-        }
+        _ => bounded(json!({
+            "ok":true,"protocol_version":PROTOCOL_VERSION,"operation":operation.id,
+            "as_of":data["observed_at"],"data":data,"truncated":false
+        })),
     }
 }
 
@@ -193,11 +150,7 @@ fn describe(analysis: &Analysis) -> Value {
         "identifiers":[],"operations":operations
     });
     // The snapshot's business records and observation time are outside the card revision.
-    if analysis.reference_scope.is_some() {
-        mes_world::complete_card(&mut capabilities, &data.site, SNAPSHOT_TIME_BASE);
-    } else {
-        mes_world::revise_card(&mut capabilities);
-    }
+    mes_world::revise_card(&mut capabilities);
     bounded(json!({"ok":true,"protocol_version":PROTOCOL_VERSION,"capabilities":capabilities}))
 }
 
@@ -245,14 +198,10 @@ fn operation_card(analysis: &Analysis, operation: &Operation) -> Value {
         "scope":{"limits":[{"dimension":"site","value":analysis.snapshot.site,"enforcement":"binding"},
             {"dimension":"record","enforcement":"binding"}]}
     });
-    if enabled && analysis.reference_scope.is_none() {
+    if enabled {
         card["tool"] = json!(operation.tool);
-    } else if !enabled {
-        card["reason"] = json!(if analysis.reference_scope.is_some() {
-            "source_lacks_capability"
-        } else {
-            "mapping_suspended"
-        });
+    } else {
+        card["reason"] = json!("mapping_suspended");
     }
     card
 }

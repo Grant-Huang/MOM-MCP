@@ -4,9 +4,10 @@
 
 | 用途 | 服务入口 | 握手预期 |
 | --- | --- | --- |
-| 查询已授权的工单快照 | 远程 AgentPod 配置 `url` 和 `tokenEnv`，连部署方的 `/mcp` 或 `/MCP`。本机子进程可运行 `analysis_snapshot <授权快照.json> --world-card-v1-2`。 | `world.describe` 返回协议版本 1 和能力卡片版本 1.2，`world.query` 支持工单查找与迟交查询。HTTP 模式默认开启卡片。 |
-| 观察模拟运行并续读事件 | AgentPod 用标准输入输出启动 `mom-mcp stdio --db <运行数据库> --world-protocol --world-run <RUN>`。数据库必须含本次运行，`<RUN>` 使用已创建的运行 ID。 | `world.describe` 返回协议版本 1 和 `evented` 能力，使用 `world.observe` 与 `world.subscribe`。此入口默认使用基础卡片。绑定站点的运行可选择启用分析查询或设备清单。 |
-| 五桌面管理者只读（受信执行） | AgentPod 或部署方用标准输入输出启动 `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis`。与 `--world-protocol` 互斥。 | 不暴露 `world.describe` / `world.query`。已发布的管理者 `read_*`（overview / orders / flow / events / trend 等）成功与失败回包带与 `world.query` 同形的信封（含 `protocol_version`），AgentPod mcp-world 可按 `ok` + `protocol_version` 直连 unwrap。写与推进工具回包保持原样，不进入协议发现面。 |
+| AgentPod 制造执行 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>`，提供冻结站点及设置库。 | `mes` 域，卡片 v1.2，可观察、续读及执行已开放的命名查询。 |
+| 公网授权工单快照 | `analysis_snapshot` HTTP 发布 `/mcp` 和 `/MCP`，客户端使用集成令牌。 | 卡片 v1.2，支持工单查找与迟交查询。 |
+| 运维观察模拟运行、续读事件 | `mom-mcp stdio --db <运行库> --world-protocol --world-run <运行ID>`。 | 基础卡片，提供 `world.observe` 与 `world.subscribe`。绑定站点时可开启设备清单。 |
+| 受信执行及管理者读取 | 部署方启动 `mom-mcp stdio --db <运行库> --world-execute` 并提供站点设置。 | 部署方推进或读取运行。管理者只读调用返回协议信封。 |
 | 只读观察 Odoo 工单 | AgentPod 用标准输入输出启动 `mom-mcp odoo-world-stdio`，由部署方绑定 URL、数据库和公司。 | 协议版本 1，`read_only`、`work_order`，只列出描述和观测。 |
 | 只读查询 Odoo ERP 库存与用料 | 同上入口加 `--world-domain erp`，并可选用 `--token-env` 指定只读令牌环境变量。 | 协议版本 1，卡片 v1.2，`domain.id=erp`，提供 `world.query` 命名查询。 |
 
@@ -14,13 +15,13 @@
 
 ## 管理员可启用能力目录
 
-`world.describe` 只公布当前连接已启用的操作，这是有意设计。部署方与 AgentPod 设置页若要提示“还能开什么、缺哪个开关”，应使用独立于描述通道的管理员目录：
+部署方可用独立于 `world.describe` 的管理员目录查看启动方式和登记前提。
 
 ```sh
 target/debug/mom-mcp world-catalog --json
 ```
 
-输出为静态元数据：操作 ID 与名称、所需启动开关、前提（如绑定站点、登记 `analysis_plan.shift_capacity`）、互斥关系（归档读取与分析读取/设备清单互斥，需单独连接）、成熟度，以及固定原因码 `not_enabled`。不含密钥、内部路径或业务数据。目录中的 stdio 开关名与 `mom-mcp stdio` 参数定义同源；`--world-card-v1-2` 仅由 `analysis_snapshot` 接受。AgentPod 只读该目录展示提示，不会据此自行开启能力。 [验收 P25-50](acceptance/P25.md#管理员可启用能力目录)
+输出为静态元数据：操作 ID 与名称、所需启动开关、前提（如绑定站点、登记 `analysis_plan.shift_capacity`）、互斥关系（归档读取与设备清单互斥，需单独连接）、成熟度，以及固定原因码 `not_enabled`。不含密钥、内部路径或业务数据。`mes-world` 基础分析操作通过 `accepted_by` 标明入口，其 `enable_flags` 为空。目录中的 stdio 开关名与 `mom-mcp stdio` 参数定义同源；`--world-card-v1-2` 仅由 `analysis_snapshot` 接受。AgentPod 只读该目录展示提示，不会据此自行开启能力。 [验收 P25-50](acceptance/P25.md#管理员可启用能力目录)
 
 ## Odoo 工单只读入口
 
@@ -103,17 +104,15 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 ### 单一制造执行世界
 
-AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该进程指定 `--snapshot <授权 JSON>`，或同时指定 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。启动时拒绝混用配置。查找只在当前配置的来源执行。跨来源的同号工单由部署方选择哪个来源作为当前连接的业务依据。同一来源的多条可见同号记录仍按原约定拒绝歧义。
+AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方启动时提供 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。查询只读该运行，按冻结设置校验站点。多条可见同号工单按原约定拒绝歧义。
 
-两种来源使用相同的 `mes` 域及操作 ID 集合，覆盖工单查找、迟交、计划、单条和列表观察、设备清单、设备日历、标准节拍、班次产能和事件订阅。来源或当前运行缺少的操作保留在卡片中，标为 `not_connected`，原因是 `source_lacks_capability`。直接尝试该能力也会返回 `UNSUPPORTED_CAPABILITY`。快照继续读取授权的工单投影，运行从其冻结站点和定义读取。
+能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。
 
-成功响应带 `time_base`。快照为 `snapshot_observed_at`，运行是 `run_virtual_minute`，站点日历仍可附带按冻结时区投影的日期和时刻。工单查找及迟交也在 `data.time_base` 声明时间基，供 AgentPod 状态条读取。查找返回的 `reference` 仅可在同一授权快照或同一绑定运行用于迟交读取。变更来源或替换快照后重新查找。跨来源引用返回 `INVALID_ARGUMENT`。
-
-原 `analysis_snapshot` 命令、HTTP 工单接口和 `mom-mcp stdio` 参数继续支持各自原有调用方。AgentPod 迁移时将旧的两个 `mes` 连接替换成所选的一条，无需更改客户端代码。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
+成功响应的 `time_base` 为 `run_virtual_minute`。命名查询也在 `data.time_base` 声明时间基，站点日历和班次快照可附带按冻结时区投影的日期和时刻。工单查找给出的 `reference` 只适用于该运行库中的绑定运行。跨运行引用返回 `INVALID_ARGUMENT`。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
 
 ### 统一入口的制造运营桌面
 
-`mom-mcp mes-world` 的 28 项操作包括基础 10 项和以下 18 项桌面读取。部署方在绑定运行的启动命令上逐域开启，AgentPod 在同一个 `mes` 世界读取。快照来源、未开启的域或缺少冻结场景前提的操作均声明 `not_connected` 和 `source_lacks_capability`。直接查询这些操作返回 `UNSUPPORTED_CAPABILITY`。
+`mom-mcp mes-world` 的 28 项操作包括基础 10 项和以下 18 项桌面读取。部署方在绑定运行的启动命令上逐域开启，AgentPod 在同一个 `mes` 世界读取。未开启的域或缺少冻结场景前提的操作均声明 `not_connected` 和 `source_lacks_capability`。直接查询这些操作返回 `UNSUPPORTED_CAPABILITY`。
 
 | 桌面 | 启动参数 | 冻结场景前提 | `world.query` 操作 ID |
 | --- | --- | --- | --- |
@@ -129,9 +128,9 @@ AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该�
 
 ### 绑定运行的分析查询
 
-在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。基础连接默认使用三个只读工具，设备清单可独立启用。
+部署方按[单一制造执行世界](#单一制造执行世界)启动 `mes-world`。设备清单和工单分析可在同一连接发现，班次产能需要场景登记。
 
-启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
+通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
 
 | 操作 | 参数 |
 | --- | --- |
@@ -173,7 +172,7 @@ AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该�
 
 ### 绑定运行的计划事件
 
-当绑定运行的 W-A 版本启用 `planning_interventions` 时，`--world-analysis-reads` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)
+当绑定运行的 W-A 版本启用 `planning_interventions` 时，`mes-world` 连接可在 `world.describe` 发现以下事件，并用 `world.subscribe` 从原游标续读。仅发布站点和运行绑定内已提交的业务事实。 [字段会签](https://github.com/Grant-Huang/MOM-MCP/issues/324)
 
 | 事件 | `payload` |
 | --- | --- |
@@ -194,7 +193,7 @@ AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该�
 ## 规范与一致性检查
 
 线上格式、错误码、版本协商和一致性检查项 C01–C09 以 AgentPod 仓库的 `docs/WORLD_PROTOCOL.md` 为准。
-一致性检查可在 AgentPod 中用 `npx tsx server/world/conformance-cli.ts -- <mom-mcp 路径> stdio --db <运行数据库> --world-protocol --world-run <RUN>` 运行。
+AgentPod 可用 `server/world/conformance-cli.ts` 对带站点绑定参数的 `mes-world` 启动命令运行一致性检查。
 
 ## 已知限制
 
@@ -232,7 +231,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 ### 受信执行通道的管理者读回包
 
-`--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上，也不出现在该连接的 `world.describe` 卡片上。分页类 `limit`（如 `read_equipment_overview`、`read_quality_disposition_queue`、`read_quality_cohort`）在工具 `inputSchema` 中声明 `minimum=1`、`maximum=100`，与目录校验同源；越界在调用前被拒绝。为让 AgentPod mcp-world 仍能直连，受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
+`--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上，也不出现在该连接的 `world.describe` 卡片上。分页类 `limit`（如 `read_equipment_overview`、`read_quality_disposition_queue`、`read_quality_cohort`）在工具 `inputSchema` 中声明 `minimum=1`、`maximum=100`，与目录校验同源；越界在调用前被拒绝。受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
 
 - 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；信封 `as_of` **始终为 RFC3339 字符串**（禁止把整数 `committed_minute` 直接写入）：优先取业务体已有的字符串 `as_of` / `observed_at`；否则用运行冻结的 production-start 加上 `committed_minute` 换算（与归档世界 / 部署桥一致）；再否则为观测时刻。
 - 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
@@ -247,11 +246,11 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 1. AgentPod 已实现 `cardVersion: "1.2"` 的命名查询和未知操作隔离。用实际部署连接复跑 v1.1 与 v1.2，核对两种卡片的显示和来源变化提示。
 2. 双方会签确认同号歧义映射、结果大小上限与仅查询世界的通用入口行为。
 3. 卡片用 `from` 声明引用依赖。AgentPod 按会话、世界和授权上下文跟踪引用，切换或撤权后清除记录。MOM-MCP 以当前授权快照再次核验引用，并保持普通只读客户端的调用约定。
-4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。以实际 AgentPod 客户端复跑 C15–C19 后，再扩到库存、质量和设备等查询。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)
+4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。公网部署使用获授权的 HTTP 客户端复跑 C15–C19。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)
 
 ## 班次产能快照
 
-在按站点和唯一运行绑定的 `stdio --world-protocol --world-run <运行> --world-analysis-reads` 连接上，有已登记班次产能计划时，`world.describe` 会宣布 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@1"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 就是快照，`as_of` 为运行的最新已提交时刻。调用始终使用启动时授权的站点和唯一运行。
+在按站点和唯一运行绑定的 `mes-world` 连接上，有已登记班次产能计划时，`world.describe` 会启用 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@1"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 包含快照和 `time_base: "run_virtual_minute"`，`as_of` 为运行的最新已提交时刻。绑定运行有产能计划但找不到请求的产线、班次和日期组合时，返回 `NOT_VISIBLE`。运行未登记任何班次计划时，卡片显示 `not_connected`。
 
 部署方通过已有 `register-scenario` 入口登记或发布新的场景版本，在 `analysis_plan.shift_capacity` 写入每条产线和日期的班次计划。场景拓扑须把工位归入产线。用受信生产连接通过已有 `create_item` 登记计划引用的产品及 `base_unit`，如 `each`。设备节拍记录使用同一单位。旧运行继续使用各自的冻结设置与场景版本。
 
@@ -301,7 +300,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 - 设备节拍匹配已有 `analysis_plan.standards` 的设备类、工序 ID、工艺版本和产品单位。按每循环产出换算单件节拍，保留标准来源。人工工时以人分钟每单位登记，须有来源。工单交期仍由 `analysis_plan.due` 管理，快照按当前提交分钟读取对应版本。
 - 人数池只含班组编号、人数、资格工序和班内可用时段，合计最多 500 人。数字端点是距班次起点的实际分钟。缺班组、资格、节拍、人工工时或照看比时省略相应字段。大于 1 的照看比缺依据时保留已登记比值，由宿主标为无法核验。只有所有工序的实际分配人数和设备工序的启用设备数齐备，才返回 `currentAllocation`。
 - 班次以冻结站点时区换算为带偏移时刻。班内设备可用段取其各自工位日历，计划停机取 `analysis_plan.planned_stops`。故障从本运行已提交事件配对，跨班次开始的故障亦纳入，未恢复故障截至已提交时刻。已到班次起点时，`shiftEventCursor` 可交给同一连接的 `world.subscribe` 从该班次起点续读。产品主数据或锚点班次不可用时，返回不可用快照。查询不改动台账或游标。
-- 响应沿用 World Protocol 的 64 KiB 上限，超限返回明确错误。关闭分析读取或移除新场景版本的登记即可撤回发现与访问。 [P25-36 验收](acceptance/P25.md#班次产能事实快照)
+- 响应沿用 World Protocol 的 64 KiB 上限，超限返回明确错误。撤回访问时关闭绑定进程。新运行使用无产能登记的场景版本时，卡片将该操作标为 `not_connected`。 [P25-36 验收](acceptance/P25.md#班次产能事实快照)
 
 ## 离线生产归档读取
 

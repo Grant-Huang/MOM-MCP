@@ -8,7 +8,7 @@ spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
 # Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries
-# (including find/read_delay on --world-analysis-reads, #382; time_base on bound delay/plan reads, #386)
+# (including find/read_delay on mes-world, #382; time_base on bound delay/plan reads, #386)
 # and equipment discovery.
 tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
@@ -2259,7 +2259,7 @@ phase = "P25"
 spec = "acceptance/P25.md"
 features = ["F02", "F05", "F09", "F12"]
 layers = ["rust-integration"]
-tests = { rust-integration = "p25_55_mes_world_selects_one_source_and_scopes_references" }
+tests = { rust-integration = "p25_55_mes_world_requires_a_run_and_scopes_references" }
 
 [[case]]
 id = "P25-56"

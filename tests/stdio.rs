@@ -69,6 +69,22 @@ async fn connect_with_flags(
     )
 }
 
+async fn connect_mes_world(
+    db: &Path,
+    run: &Value,
+    flags: &[&str],
+) -> RunningService<RoleClient, ()> {
+    let mut command = Command::new(acceptance_binary());
+    command
+        .args(["mes-world", "--db"])
+        .arg(db)
+        .args(["--world-run", run.as_str().unwrap()])
+        .args(flags);
+    ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap())
+        .await
+        .unwrap()
+}
+
 tokio::task_local! {
     static ACCEPTANCE_CALLS: std::cell::RefCell<Vec<Value>>;
 }
@@ -18784,14 +18800,14 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     let (legacy, _legacy) = connect_with_flags(&db, "0", &args).await;
     let names = legacy.peer().list_tools(None).await.unwrap().tools;
     assert!(!names.iter().any(|tool| tool.name == "world.query"));
-    let (client, _client) =
-        connect_with_flags(&db, "0", &[&args[..], &["--world-analysis-reads"]].concat()).await;
+    let client = connect_mes_world(&db, &run, &args[3..]).await;
     let card = call(&client, "world.describe", json!({})).await;
     let operation = "mes.production.read_shift_capacity_snapshot";
     let ops = card["capabilities"]["operations"].as_array().unwrap();
     let declaration = ops.iter().find(|entry| entry["id"] == operation).unwrap();
     assert_eq!(declaration["produces"], "shift_capacity_snapshot@1");
     assert_eq!(declaration["kind"], "query");
+    assert_eq!(declaration["status"], "enabled");
     let query = async |arguments| {
         call(
             &client,
@@ -18820,6 +18836,8 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(output["ok"], true, "{output}");
     assert_eq!(output["as_of"], "2026-03-08T00:10:00-08:00");
     let snapshot = &output["data"];
+    assert_eq!(output["time_base"], "run_virtual_minute");
+    assert_eq!(snapshot["time_base"], "run_virtual_minute");
     assert_eq!(snapshot["asOf"], output["as_of"]);
     assert_eq!(
         snapshot["shift"],
@@ -20341,12 +20359,7 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
     ]
     .concat();
     let (legacy, _legacy) = connect_with_flags(&db, "0", &binding).await;
-    let (reader, _reader) = connect_with_flags(
-        &db,
-        "0",
-        &[&binding[..], &["--world-analysis-reads"]].concat(),
-    )
-    .await;
+    let reader = connect_mes_world(&db, run, &site).await;
     for (connection, target) in [(&legacy, run), (&reader, run)] {
         assert!(
             !connection
@@ -20381,11 +20394,9 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
     assert!(denied.is_err());
     for (site, target) in [("SITE-B", run.as_str().unwrap()), ("SITE-A", "absent-run")] {
         let invalid = Command::new(acceptance_binary())
-            .args(["stdio", "--db"])
+            .args(["mes-world", "--db"])
             .arg(&db)
             .args([
-                "--world-protocol",
-                "--world-analysis-reads",
                 "--world-run",
                 target,
                 "--production-site",
@@ -21675,19 +21686,9 @@ fn world_catalog_json_lists_mutex_site_and_reason_codes() {
         .unwrap();
     assert_eq!(archive["enable_flags"], json!(["--world-archive-reads"]));
     assert_eq!(archive["separate_connection"], true);
-    assert!(
-        archive["conflicts_with_flags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|flag| flag == "--world-analysis-reads")
-    );
-    assert!(
-        archive["conflicts_with_flags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|flag| flag == "--world-equipment-list")
+    assert_eq!(
+        archive["conflicts_with_flags"],
+        json!(["--world-equipment-list"])
     );
     assert!(
         archive["requires"]
@@ -21701,6 +21702,8 @@ fn world_catalog_json_lists_mutex_site_and_reason_codes() {
         .iter()
         .find(|row| row["id"] == "mes.production.read_shift_capacity_snapshot")
         .unwrap();
+    assert_eq!(capacity["enable_flags"], json!([]));
+    assert_eq!(capacity["accepted_by"], "mom-mcp mes-world");
     assert!(
         capacity["requires"]
             .as_array()
@@ -21984,25 +21987,8 @@ async fn p25_54_empty_production_windows_preserve_visibility() {
     .await;
     let empty = open(&host, "wa-window-quiet").await;
     let active = open(&host, "wa-window-active").await;
-    let bind = async |run: &Value| {
-        connect_with_flags(
-            &db,
-            "0",
-            &[
-                &[
-                    "--world-protocol",
-                    "--world-run",
-                    run.as_str().unwrap(),
-                    "--world-analysis-reads",
-                ][..],
-                &site,
-            ]
-            .concat(),
-        )
-        .await
-    };
-    let (reader, _reader) = bind(&empty).await;
-    let (active_reader, _active_reader) = bind(&active).await;
+    let reader = connect_mes_world(&db, &empty, &site).await;
+    let active_reader = connect_mes_world(&db, &active, &site).await;
     let shift_op = "mes.production.read_shift_capacity_snapshot";
     let calendar_op = "mes.equipment.read_calendar";
     let shift_args = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
@@ -22168,7 +22154,7 @@ async fn p25_54_empty_production_windows_preserve_visibility() {
 }
 
 #[tokio::test]
-async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
+async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("runs.sqlite");
     let settings = directory.path().join("settings.sqlite");
@@ -22183,78 +22169,42 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
         json!({"due":{"WO-123":[{"effective_minute":0,"due_minute":20}]}});
     let registered = register_definition(&db, definition);
     assert!(registered.status.success(), "{registered:?}");
-    let db = db.to_str().unwrap();
     let site = [
         "--production-site",
         "SITE-A",
         "--production-settings-db",
         settings,
     ];
-    let (host, _host) = connect_with_flags(
-        Path::new(db),
-        "0",
-        &[&["--world-execute"][..], &site].concat(),
-    )
-    .await;
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
     let run = open(&host, "wa-unified-world").await;
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/fixtures/work-order-delay-demo.json"
+    let runtime = connect_mes_world(&db, &run, &site).await;
+    let names: std::collections::BTreeSet<_> = runtime
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "world.describe",
+            "world.observe",
+            "world.query",
+            "world.subscribe"
+        ]
+        .map(Into::into)
+        .into_iter()
+        .collect()
     );
-    let run_args = [
-        &["--db", db, "--world-run", run.as_str().unwrap()][..],
-        &site,
-    ]
-    .concat();
-
-    let launch = async |arguments: &[&str]| {
-        let mut process = Command::new(acceptance_binary());
-        process.arg("mes-world").args(arguments);
-        ().serve(rmcp::transport::TokioChildProcess::new(process).unwrap())
-            .await
-            .unwrap()
-    };
-    let runtime = launch(&run_args).await;
-    let snapshot = launch(&["--snapshot", fixture]).await;
-    let mut operations = Vec::new();
-    for client in [&runtime, &snapshot] {
-        let names: std::collections::BTreeSet<_> = client
-            .list_all_tools()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|tool| tool.name)
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "world.describe",
-                "world.observe",
-                "world.query",
-                "world.subscribe"
-            ]
-            .map(Into::into)
-            .into_iter()
-            .collect()
-        );
-        let card = call(client, "world.describe", json!({})).await;
-        assert_eq!(card["capabilities"]["domain"]["id"], "mes");
-        operations.push(
-            card["capabilities"]["operations"]
-                .as_array()
-                .unwrap()
-                .clone(),
-        );
-    }
-    let ids = |ops: &[Value]| {
-        ops.iter()
-            .map(|op| op["id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(&operations[0]), ids(&operations[1]));
-    assert_eq!(operations[0].len(), 28);
-    for op in &operations[0] {
-        if op["id"] == "mes.production.read_shift_capacity_snapshot"
+    let card = call(&runtime, "world.describe", json!({})).await;
+    assert_eq!(card["capabilities"]["domain"]["id"], "mes");
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 28);
+    let shift_capacity = "mes.production.read_shift_capacity_snapshot";
+    for op in operations {
+        if op["id"] == shift_capacity
             || mom_mcp::mes_world::DESKTOP_OPERATIONS
                 .iter()
                 .any(|entry| op["id"] == entry.id)
@@ -22263,17 +22213,6 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
             assert_eq!(op["reason"], "source_lacks_capability");
         } else {
             assert_eq!(op["status"], "enabled", "{op}");
-        }
-    }
-    for op in &operations[1] {
-        if matches!(
-            op["id"].as_str(),
-            Some("mes.work_order.find" | "mes.work_order.read_delay")
-        ) {
-            assert_eq!(op["status"], "enabled");
-        } else {
-            assert_eq!(op["status"], "not_connected", "{op}");
-            assert_eq!(op["reason"], "source_lacks_capability");
         }
     }
     let query = async |client: &RunningService<RoleClient, ()>, operation: &str, arguments| {
@@ -22286,85 +22225,62 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
     };
     let find = "mes.work_order.find";
     let delay = "mes.work_order.read_delay";
-    let mut references = Vec::new();
-    for (client, time_base) in [
-        (&runtime, "run_virtual_minute"),
-        (&snapshot, "snapshot_observed_at"),
-    ] {
-        let found = query(client, find, json!({"order_number":"WO-123"})).await;
-        assert_eq!(found["ok"], true, "{found}");
-        assert_eq!(found["time_base"], time_base);
-        assert_eq!(found["data"]["work_order"], "WO-123");
-        let reference = found["data"]["reference"].clone();
-        let delayed = query(client, delay, json!({"reference":reference})).await;
-        assert_eq!(delayed["ok"], true, "{delayed}");
-        assert_eq!(delayed["time_base"], time_base);
-        assert_eq!(delayed["data"]["time_base"], time_base);
-        assert_eq!(delayed["data"]["reference"], reference);
-        if time_base == "snapshot_observed_at" {
-            assert!(delayed["data"]["evidence"]["due"]["production"]["deadline"].is_string());
-        } else {
-            assert_eq!(
-                delayed["data"]["evidence"]["due"]["production"]["deadline_minute"],
-                20
-            );
-            assert!(delayed["data"]["evidence"]["due"]["production"]["deadline"].is_null());
-        }
-        references.push(reference);
-    }
-    for (client, reference) in [(&snapshot, &references[0]), (&runtime, &references[1])] {
-        assert_eq!(
-            query(client, delay, json!({"reference":reference})).await["code"],
-            "INVALID_ARGUMENT"
-        );
-    }
+    let found = query(&runtime, find, json!({"order_number":"WO-123"})).await;
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["time_base"], "run_virtual_minute");
+    assert_eq!(found["data"]["work_order"], "WO-123");
+    let reference = &found["data"]["reference"];
+    let delayed = query(&runtime, delay, json!({"reference":reference})).await;
+    assert_eq!(delayed["ok"], true, "{delayed}");
+    assert_eq!(delayed["time_base"], "run_virtual_minute");
+    assert_eq!(delayed["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(delayed["data"]["reference"], *reference);
+    let due = &delayed["data"]["evidence"]["due"]["production"];
+    assert_eq!(due["deadline_minute"], 20);
+    assert!(due["deadline"].is_null());
     assert_eq!(
         query(&runtime, find, json!({"order_number":"WO-124"})).await["code"],
         "NOT_VISIBLE"
     );
     assert_eq!(
-        query(&snapshot, find, json!({"order_number":"WO-1"})).await["code"],
-        "NOT_VISIBLE"
-    );
-    assert_eq!(
-        query(&snapshot, "mes.equipment.list", json!({})).await["code"],
-        "UNSUPPORTED_CAPABILITY"
-    );
-    assert_eq!(
         query(
             &runtime,
-            "mes.production.read_shift_capacity_snapshot",
-            json!({})
+            shift_capacity,
+            json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"})
         )
         .await["code"],
         "UNSUPPORTED_CAPABILITY"
     );
     let events = call(&runtime, "world.subscribe", json!({"cursor":"0"})).await;
     assert_eq!(events["time_base"], "run_virtual_minute");
-    assert_eq!(
-        call(&snapshot, "world.subscribe", json!({"cursor":"0"})).await["code"],
-        "UNSUPPORTED_CAPABILITY"
-    );
+
     let second_run = open(&host, "wa-unified-world").await;
-    let second = launch(
-        &[
-            &["--db", db, "--world-run", second_run.as_str().unwrap()][..],
-            &site,
-        ]
-        .concat(),
-    )
-    .await;
+    let second = connect_mes_world(&db, &second_run, &site).await;
     assert_eq!(
-        query(&second, delay, json!({"reference": references[0]})).await["code"],
+        query(&second, delay, json!({"reference":reference})).await["code"],
         "INVALID_ARGUMENT"
     );
-    let mixed = Command::new(acceptance_binary())
-        .args(["mes-world", "--snapshot", fixture])
-        .args(run_args)
-        .output()
-        .await
-        .unwrap();
-    assert!(!mixed.status.success(), "{mixed:?}");
+    assert_eq!(
+        query(&second, find, json!({"order_number":"WO-123"})).await["ok"],
+        true
+    );
+
+    for (mode, removed) in [
+        ("mes-world", "--snapshot"),
+        ("stdio", "--world-analysis-reads"),
+    ] {
+        let rejected = Command::new(acceptance_binary())
+            .args([mode, removed])
+            .output()
+            .await
+            .unwrap();
+        assert!(!rejected.status.success(), "{rejected:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains("unexpected argument") && stderr.contains(removed),
+            "{stderr}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -22391,6 +22307,17 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":8}]}});
     definition["equipment_facts"] = json!({"devices":{"VMC-01":{},"VMC-02":{},"VMC-03":{}}});
     definition["work_order_stages"] = json!(true);
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("LINE-A");
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    definition["analysis_plan"]["shift_capacity"] = json!([{
+        "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+        "product":"FRAME","routing_version":"route-1","demand_quantity":10,
+        "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
+    }]);
     let registered = register_definition(&db, definition);
     assert!(registered.status.success(), "{registered:?}");
 
@@ -22400,10 +22327,31 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         "--production-settings-db",
         settings,
     ];
-    let (host, _host) =
-        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
     let run = open(&host, "wa-world-desktops").await;
     let sparse = open(&host, "wa-cnc").await;
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+        "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+            "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
     for minute in 1..=20 {
         let receipt = call(
             &host,
@@ -22421,16 +22369,7 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         "--world-lean-analysis",
     ];
     let bind = async |run: &Value, flags: &[&str]| {
-        let mut process = Command::new(acceptance_binary());
-        process
-            .args(["mes-world", "--db"])
-            .arg(&db)
-            .args(["--world-run", run.as_str().unwrap()])
-            .args(site)
-            .args(flags);
-        ().serve(rmcp::transport::TokioChildProcess::new(process).unwrap())
-            .await
-            .unwrap()
+        connect_mes_world(&db, run, &[site.as_slice(), flags].concat()).await
     };
     let query = async |client: &RunningService<RoleClient, ()>, operation: &str, arguments| {
         call(
@@ -22475,6 +22414,14 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         }
         assert_eq!(available, enabled, "{card}");
     }
+    let capacity = mom_mcp::mes_world::SHIFT_CAPACITY;
+    let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    let snapshot = query(&full, capacity, selection.clone()).await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    assert_eq!(snapshot["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(snapshot["data"]["product"]["unit"], "each");
+    assert_eq!(query(&lean_only, capacity, selection).await, snapshot);
+
     let lean = query(&lean_only, "mes.lean.read_overview", json!({})).await;
     assert_eq!(lean["ok"], true, "{lean}");
     assert!(lean["data"]["delivery"].is_null());
