@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify design charter and generate task brief
+        run: node scripts/check-design-charter.mjs --brief >> "$GITHUB_STEP_SUMMARY"
       - run: node scripts/periodic-audit.mjs weekly "$GITHUB_SHA" > weekly-audit.json
       - uses: actions/upload-artifact@v4
         with:

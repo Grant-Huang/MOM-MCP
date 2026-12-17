@@ -9,6 +9,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verify design charter and generate task brief
+        run: node scripts/check-design-charter.mjs --brief >> "$GITHUB_STEP_SUMMARY"
       - run: rustup show
       - run: cargo fmt --check
       - name: Verify advertised documentation routes
@@ -38,6 +40,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify design charter and generate task brief
+        run: node scripts/check-design-charter.mjs --brief >> "$GITHUB_STEP_SUMMARY"
       - name: Verify Rust adapter contracts
         run: cargo test --locked --test external_http --test external_observe --test external_order --test odoo_relation
       - name: Verify work-order snapshot and world protocol
@@ -73,6 +77,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verify design charter and generate task brief
+        run: node scripts/check-design-charter.mjs --brief >> "$GITHUB_STEP_SUMMARY"
       - run: npm ci
       - name: Verify trace check positive and negative cases
         id: trace

@@ -23,3 +23,9 @@
 <!-- - 验证命令、结果、跳过或未验证的项目。 -->
 
 <!-- 术语与编号首次出现时加简短说明或链接。 [术语表](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/GLOSSARY.md) -->
+
+## 设计宪章核验
+
+[开工必读的设计宪章](../docs/DESIGN_CHARTER.md)
+
+<!-- 填写适用条款、受影响的工作空间、验证命令及结果。变更边界时说明宪章决策。 -->
