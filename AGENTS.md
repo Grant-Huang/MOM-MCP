@@ -17,3 +17,5 @@ Use scripts/start_mom_mcp.py for paired publication. The workbench only reports 
 Verify external preheat evidence with python3 -B scripts/check_preheat_evidence.py. Keep source readback, DES calculations, scenario assumptions and unknown metrics distinct.
 
 Use the role and deployment matrix in docs/DESIGN.md for UI and authorization changes. Keep simulated role selection local to the static prototype.
+
+Use the loopback simulation laboratory at /lab for grouped W-A experiments. Run scripts/check-simulation-lab.mjs and scripts/check-preheat-receipt.py for changes to the lab lifecycle, frozen settings, or preheat receipts. Keep published site versions and the deployed MCP publication independent of experiment inputs and archive state.

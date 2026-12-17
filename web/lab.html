@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模拟实验室 · MOM-MCP</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script src="/ui.js" defer></script>
+  <script src="/lab.js" type="module"></script>
+</head>
+<body>
+<!-- ui-shell -->
+<main id="main" tabindex="-1" class="content page-stack">
+  <h1>模拟实验室</h1>
+  <details class="card">
+    <summary>能力与验收范围</summary>
+    <dl>
+      <dt>运行版</dt><dd>W-A 机加工实验、模拟预热、对照和复现。<a href="/docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#模拟实验室验收">浏览器验收</a>覆盖完整流程。</dd>
+      <dt>静态原型</dt><dd>七天周报和五类管理分析使用历史参考样例。<a href="/docs/ANALYSIS_WORKBENCH_DESIGN.md">查看原型与验收索引</a></dd>
+      <dt>规划中</dt><dd>跨工厂和多场景批量对照。</dd>
+    </dl>
+  </details>
+  <p id="lab-status" role="status" aria-live="polite"></p>
+  <section class="card stack" aria-labelledby="new-experiment">
+    <h2 id="new-experiment">创建实验</h2>
+    <form id="lab-form" class="stack">
+      <label>实验名称 <input name="name" required maxlength="100"></label>
+      <label>工厂与设置版本 <select name="factory" required><option value="">请选择</option><option value="sample">W-A 独立样例</option></select></label>
+      <div class="field-group"><label for="lab-scenario">场景</label><select name="scenario" id="lab-scenario" required><option value="">请选择</option><option value="wa-weekly-analysis">W-A 机加工</option></select></div>
+      <p>工厂选择决定班次与工作中心。两组共用时间窗和种子，显式填写的期初库存只覆盖干预组。</p>
+      <label>仿真分钟 <input name="minutes" type="number" min="1" max="19920" value="480" required></label>
+      <label>随机种子 <input name="seed" type="number" min="0" max="4294967295" value="43" required></label>
+      <label>干预组期初库存 <input name="initial_stock" type="number" min="0" max="1000000" required></label>
+      <div class="actions"><button type="submit" class="secondary">预览生效配置</button><button type="button" class="primary" id="lab-create" disabled>冻结输入并创建</button></div>
+    </form>
+    <div id="lab-preview"></div>
+  </section>
+  <section class="card stack" aria-labelledby="existing-experiments">
+    <h2 id="existing-experiments">实验记录</h2>
+    <label>选择实验 <select id="lab-selection"><option value="">请选择</option></select></label>
+    <div id="lab-detail"></div>
+  </section>
+</main>
+<!-- /ui-shell -->
+</body>
+</html>

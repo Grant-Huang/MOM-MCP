@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from preheat_evidence import external_metrics
-from run_weekly_des import configure_shifts, mcp, read_events, require, scenario, successful
+from run_weekly_des import advance_minute, configure_shifts, mcp, open_run, require, scenario, successful
 
 START = datetime.fromisoformat("2030-01-01T14:00:00+00:00")
 SCENARIO = "wa-odoo-preheat"
@@ -96,6 +96,32 @@ def bridge(folder, source="odoo"):
                 process.wait()
 
 
+@contextmanager
+def source_session(connect):
+    """Replay a committed source minute after losing its acknowledgement."""
+    with ExitStack() as connection:
+        exchange = connection.enter_context(connect())
+
+        def write(message, on_written, *, drop_receipt=False):
+            nonlocal exchange
+
+            def acknowledge():
+                if drop_receipt:
+                    raise ReceiptUnavailable("Acceptance test dropped the committed response")
+                on_written()
+
+            try:
+                return exchange(message, acknowledge), False
+            except (ReceiptUnavailable, BrokenPipeError):
+                connection.close()
+                exchange = connection.enter_context(connect())
+                receipt = exchange(message, on_written)
+                require(not drop_receipt or receipt["replayed"], "The committed receipt did not replay")
+                return receipt, True
+
+        yield write
+
+
 def prepare(binary, folder, publish):
     db = folder / "runs.sqlite"
     settings = folder / "settings.sqlite"
@@ -143,46 +169,28 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
     db, scope = prepare(binary, folder, publish)
     init = {"job": job, "minute": 0, "events": [], "raw": opening,
             "consumed": 0, "finished": 0}
-    with ExitStack() as stack, mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
-        connection = stack.enter_context(ExitStack())
-        exchange = connection.enter_context(bridge(folder, source))
-
+    with source_session(lambda: bridge(folder, source)) as send, \
+            mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
         def write(message, drop_receipt=False):
-            nonlocal exchange, retries
+            nonlocal retries
             minute = message["minute"]
 
             def publish_write():
                 if minute:
                     progress(minute, minute - 1, "reading", written=minute)
 
-            def accept_write():
-                if drop_receipt:
-                    # Drop the committed acknowledgement before the caller records it.
-                    raise ReceiptUnavailable("Acceptance test dropped the committed response")
-                publish_write()
-
-            try:
-                return exchange(message, accept_write)
-            except (ReceiptUnavailable, BrokenPipeError):
-                connection.close()
-                exchange = connection.enter_context(bridge(folder, source))
-                retries += 1
-                receipt = exchange(message, publish_write)
-                require(not drop_receipt or receipt["replayed"], "The committed receipt did not replay")
-                return receipt
+            receipt, retried = send(message, publish_write, drop_receipt=drop_receipt)
+            retries += int(retried)
+            return receipt
 
         first = write(init)
         require(first["observed"]["raw"] == opening and first["observed"]["orders"] == 0,
                 f"{source_label} opening stock or run isolation does not match the profile")
-        base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
-        run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
-                         idempotency_key="odoo-preheat")["run_id"]
+        run = open_run(call, SCENARIO, seed, "odoo-preheat")
         receipt = first
         for minute in range(1, minutes + 1):
-            result = successful(call, "advance_to", run_id=run, target_minute=minute)
-            require(result["committed_minute"] == minute, "Unexpected DES minute")
+            result, all_events = advance_minute(call, run, minute, cursor)
             progress(minute, minute - 1, "writing")
-            all_events = read_events(call, run, cursor, result["event_cursor"])
             events = [event for event in all_events if event["kind"] in BUSINESS_EVENTS]
             cursor = result["event_cursor"]
             current_raw, start = production_state(db, run, opening, need_start=not flow)
