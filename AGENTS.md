@@ -13,3 +13,5 @@ See [DEV_STANDARD.md](DEV_STANDARD.md) for the project development, verification
 For MES integration use world-adapter --binding with one deployment-owned mes entry. Verify discovery and direct calls with python3 -B scripts/check_world_adapter.py. Never substitute a local run for an unavailable source.
 
 Use scripts/start_mom_mcp.py for paired publication. The workbench only reports its listener receipt. Never infer deployment authority from the selected experiment or snapshot.
+
+Verify external preheat evidence with python3 -B scripts/check_preheat_evidence.py. Keep source readback, DES calculations, scenario assumptions and unknown metrics distinct.

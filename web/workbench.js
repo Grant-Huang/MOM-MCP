@@ -69,6 +69,19 @@ function evidenceLink(id, topic) {
   return `#evidence?snapshot=${encodeURIComponent(id)}&topic=${topic}`;
 }
 
+const evidenceTypes = {measured: "实测", derived: "推导", preset: "预设", unknown: "未知"};
+
+function metricValue(data, key, unit) {
+  const value = data.metrics?.[key] && data.totals[key];
+  return Number.isFinite(value) ? escape(value) + unit : "未知";
+}
+
+function metricLabel(data, key) {
+  const metric = data.metrics?.[key];
+  if (!metric) return "未知 · 缺少指标依据";
+  return [evidenceTypes[metric.kind], metric.scope, metric.basis, metric.reason].filter(Boolean).map(escape).join(" · ");
+}
+
 function home(page) {
   const data = state.evidence;
   const choices = state.jobs.filter(job => job.phase === "accepted");
@@ -80,21 +93,22 @@ function home(page) {
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
   if (!data) return title + selector + bindingSummary(page) + `<section class="empty"><p>${choices.length ?
     "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
-  const t = data.totals;
   const metrics = [
-    ["开工等待中位数", t.medianPrestart === null ? "无已开工工单" : `${t.medianPrestart} 分钟`, "flow"],
-    ["期末缺料", `${t.shortages} 张工单`, "stock"],
-    ["设备停机", `${t.stopMinutes} 分钟`, "equipment"],
-    ["一次通过率", t.firstPass === null ? "无首检结果" : `${t.firstPass}%`, "quality"],
+    ["开工等待中位数", "medianPrestart", " 分钟", "flow"],
+    ["期末缺料", "shortages", " 张工单", "stock"],
+    ["设备停机", "stopMinutes", " 分钟", "equipment"],
+    ["一次通过率", "firstPass", "%", "quality"],
   ];
-  return title + selector + bindingSummary(page) + scope(data) + `<div class="grid metrics">${metrics.map(([label, value, topic]) =>
-    link(`<span>${label}</span><strong>${value}</strong><small>查看记录</small>`, evidenceLink(page.snapshot, topic), "card metric")).join("")}</div>
+  return title + selector + bindingSummary(page) + scope(data) + `<div class="grid metrics">${metrics.map(([label, key, unit, topic]) =>
+    link(`<span>${label}</span><strong>${metricValue(data, key, unit)}</strong><small>${metricLabel(data, key)}</small>`, evidenceLink(page.snapshot, topic), "card metric")).join("")}</div>
     <div class="grid columns"><section class="card stack"><h2>产出与物料</h2>${table(["记录","结果"],
-      [["新进工单", `${t.orders} 张`], ["合格入库", `${t.good} 件`], ["期末原料", `${t.stockClosing} 件`]])}</section>
+      [["新进工单","orders"," 张"], ["合格入库","good"," 件"], ["期初原料","stockOpening"," 件"],
+       ["补货","stockReceived"," 件"], ["消耗","stockConsumed"," 件"], ["期末原料","stockClosing"," 件"]]
+        .map(([label,key,unit]) => [label, `${metricValue(data,key,unit)} · ${metricLabel(data,key)}`]))}</section>
     <section class="card stack"><h2>优先核查</h2>
-      ${link(`缺料工单 · ${t.shortages} 张`, evidenceLink(page.snapshot, "stock"), "plain")}
+      ${link(`缺料工单 · ${metricValue(data,"shortages"," 张")}`, evidenceLink(page.snapshot, "stock"), "plain")}
       ${link(`停机记录 · ${data.details.equipment.length} 条`, evidenceLink(page.snapshot, "equipment"), "plain")}
-      ${link(`首检未通过 · ${t.failed} 件`, evidenceLink(page.snapshot, "quality"), "plain")}
+      ${link(`首检未通过 · ${metricValue(data,"failed"," 件")}`, evidenceLink(page.snapshot, "quality"), "plain")}
     </section></div>`;
 }
 
@@ -103,7 +117,9 @@ function evidence(page) {
   const title = heading("异常明细", topics[page.topic], link("返回所选快照", `#home?snapshot=${encodeURIComponent(page.snapshot || "")}`));
   if (state.loading) return title + '<p class="note info" role="status">正在读取异常证据</p>';
   if (!data) return title + '<p class="empty">没有可读的已验收快照。</p>';
-  const rows = data.details[page.topic];
+  const keys = {stock:["shortages"], quality:["failed","firstPass"], equipment:["stopMinutes"], flow:["medianPrestart"]};
+  const available = keys[page.topic].every(key => data.metrics?.[key]?.kind && data.metrics[key].kind !== "unknown");
+  const rows = available ? data.details[page.topic] : null;
   const columns = {
     stock: ["工单", "期末观察分钟", "阻塞"],
     quality: ["工单", "检验分钟", "状态"],
@@ -124,9 +140,10 @@ function evidence(page) {
   };
   return title + scope(data) + `<div class="row-actions">${Object.entries(topics).map(([key, label]) =>
     link(label, evidenceLink(page.snapshot, key), key === page.topic ? "primary" : "secondary")).join("")}</div>
-    <section class="card stack workbench-evidence"><h2>${topics[page.topic]}记录 · ${rows.length} 条</h2>
-      <p class="muted">${note[page.topic]}</p>${rows.length ? table(columns[page.topic], rows.map(row =>
-        format[page.topic](row).map(escape))) : '<p class="empty">这个快照内没有相关记录。</p>'}</section>`;
+    <section class="card stack workbench-evidence"><h2>${topics[page.topic]}记录 · ${rows ? `${rows.length} 条` : "未知"}</h2>
+      <p class="muted">${keys[page.topic].map(key => metricLabel(data, key)).join("<br>")}</p>
+      ${rows ? `<p class="muted">${note[page.topic]}</p>` : ""}${rows?.length ? table(columns[page.topic], rows.map(row =>
+        format[page.topic](row).map(escape))) : `<p class="empty">${rows ? "这个快照内没有相关记录。" : "没有可核验的来源记录。"} </p>`}</section>`;
 }
 
 function des() {

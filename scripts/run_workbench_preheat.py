@@ -12,6 +12,7 @@ from statistics import median
 import threading
 
 from analyze_weekly_des import ORIGIN, QTY, QUANTITY_SCALE, group_orders
+from preheat_evidence import first_pass, metric
 from run_weekly_des import (
     DAY,
     END,
@@ -114,15 +115,32 @@ def reconcile(binary, folder, database, scope, evidence, end):
     failed = sum(row["kind"] == "quality" for row in details) * QTY
     inspected = passed + failed
     waiting = sorted(waits, key=lambda row: row["minutes"], reverse=True)
+    metrics = {
+        "orders": metric("measured", "恢复运行的工单记录"),
+        "good": metric("measured", "入库序列号与只读趋势对账"),
+        "failed": metric("measured", "首检失败与恢复运行的质量冻结对账"),
+        "firstPass": metric("derived", "首检通过件数除以首检总件数",
+                            reason=None if inspected else "窗口内无首检结果",
+                            numerator=passed, denominator=inspected),
+        "shortages": metric("measured", "恢复运行的工单缺料阻塞读回", "快照时点"),
+        "stockOpening": metric("measured", "运行起点库存", "运行起点"),
+        "stockReceived": metric("derived", "原料入库台账合计"),
+        "stockConsumed": metric("derived", "原料消耗台账合计"),
+        "stockClosing": metric("measured", "恢复运行的期末原料与台账对账", "快照时点"),
+        "medianPrestart": metric("derived", "工单到达与开工时间差的中位数",
+                                 reason=None if waiting else "窗口内无已开工工单"),
+        "stopMinutes": metric("derived", "运行事件中的停复机区间合计"),
+    }
     publish(folder / "evidence.json", {
         "snapshot": evidence["snapshot"], "source": "Mock MES", "site": "W-A",
         "from": ORIGIN.isoformat(), "until": (ORIGIN + timedelta(minutes=end)).isoformat(),
         "minutes": end, "totals": {"orders": len(orders), "good": len(serials), "failed": failed,
-            "firstPass": round(passed * 100 / inspected, 2) if inspected else None,
+            "firstPass": first_pass(passed, failed),
             "shortages": sum(row["kind"] == "stock" for row in details),
             "stockOpening": opening, "stockReceived": received, "stockConsumed": consumed,
             "stockClosing": closing, "medianPrestart": median(row["minutes"] for row in waiting) if waiting else None,
             "stopMinutes": sum((row["end"] if row["end"] is not None else end) - row["minute"] for row in faults)},
+        "metrics": metrics,
         "details": {"flow": waiting, "equipment": faults,
                     "stock": [row for row in details if row["kind"] == "stock"],
                     "quality": [row for row in details if row["kind"] == "quality"]},

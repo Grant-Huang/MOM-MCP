@@ -157,7 +157,23 @@ try {
   assert.equal(await waitPhase(short.id, ["accepted","failed"]), "accepted");
   const shortResponse = await api("snapshots/" + short.id);
   assert.equal(shortResponse.status, 200);
-  const quiet = (await shortResponse.json()).totals;
+  const quietEvidence = await shortResponse.json();
+  const quiet = quietEvidence.totals;
+  assert.equal(quietEvidence.metrics.firstPass.denominator,0);
+  assert.equal(quietEvidence.metrics.shortages.kind,"measured");
+  await page.goto(server.base + "/#evidence?snapshot=" + short.id + "&topic=stock");
+  await page.getByRole("heading",{name:"缺料记录 · 0 条"}).waitFor();
+  const stubs = spawnSync("python3", ["-B","scripts/check_preheat_evidence.py","--browser-fixtures",join(root,"jobs")],
+    {stdio:"inherit"});
+  assert.equal(stubs.status,0);
+  for (const number of [0x417,0x418]) {
+    const external = number.toString(16).padStart(32,"0");
+    await page.goto(server.base + "/#home?snapshot=" + external);
+    await page.getByRole("link",{name:/一次通过率.*未知/}).click();
+    await page.getByText("没有可核验的来源记录。").waitFor();
+    await page.getByRole("link",{name:"缺料",exact:true}).click();
+    await page.getByRole("heading",{name:"缺料记录 · 未知"}).waitFor();
+  }
   assert.equal(quiet.orders, 0);
   assert.equal(quiet.good, 0);
   assert.equal(quiet.stockOpening, quiet.stockClosing);
