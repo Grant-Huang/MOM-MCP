@@ -407,14 +407,19 @@ impl World {
                         "The connected source does not offer this operation",
                     ));
                 }
-                world_analysis::call(
+                let mut result = world_analysis::call(
                     &self.scenarios,
                     &self.run,
                     self.query_access,
                     &args,
                     self.reference_scope.as_ref(),
                     now_rfc3339,
-                )
+                )?;
+                if let Some(cursor) = result["data"]["shiftEventCursor"].as_str() {
+                    let cursor = format!("{}-{cursor}", self.cursor_scope);
+                    result["data"]["shiftEventCursor"] = json!(cursor);
+                }
+                Ok(result)
             }
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
         }
@@ -643,7 +648,7 @@ impl World {
         // 空页时 event_cursor 等于入参 after：游标不回退
         Ok(json!({
             "ok": true, "protocol_version": PROTOCOL_VERSION,
-            "events": out, "next_cursor": next.to_string(),
+            "events": out, "next_cursor": format!("{}-{next}", self.cursor_scope),
         }))
     }
 
