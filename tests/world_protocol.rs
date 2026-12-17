@@ -178,11 +178,15 @@ async fn world_02_describe() {
             "actions",
             "event_kinds",
             "object_types",
-            "snapshot_consistency"
+            "snapshot_consistency",
+            "source"
         ]
         .into_iter()
         .collect()
     );
+    let instance = caps["source"]["instance"].as_str().unwrap();
+    assert_eq!(instance.len(), 12);
+    assert!(instance.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert!(caps.get("operations").is_none());
     assert!(caps.get("card_version").is_none());
     assert!(d.get("entries").is_none());
