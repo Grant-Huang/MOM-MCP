@@ -6,7 +6,7 @@
 //!
 //! 约束：
 //! - 一个连接绑定一个运行，由启动参数 `--world-run` 决定；协议里没有 run 选择参数，调用方无法读别的运行。
-//! - 只读：内部只经只读网关（`ScenarioAccess::ReadOnly`）取数，不暴露任何写、推进、干预或评测工具。
+//! - 只读：普通观察使用只读网关，桌面命名查询只使用已授权的固定读操作。
 //! - 公开侧只用制造业务语义：对象类型 `work_order`，不出现种子、模型、夹具等。
 //! - 底层失败显式报错，不回退到缓存或其他运行。
 
@@ -233,13 +233,51 @@ pub(crate) fn observe_selection<'a>(
     Ok((id, limit))
 }
 
+fn desktop_parameters(tool: &str) -> Value {
+    let gateway = crate::catalog::gateway(tool).expect("desktop gateway");
+    let properties = gateway.input["properties"].as_object().expect("properties");
+    let required = gateway.input["required"]
+        .as_array()
+        .expect("required fields");
+    let parameters: Vec<_> = properties
+        .iter()
+        .filter(|(name, _)| name.as_str() != "run_id")
+        .map(|(name, rule)| {
+            let mut parameter = json!({"name":name,"type":rule["type"],
+                "required":required.iter().any(|key| key == name)});
+            for (schema_key, card_key) in [
+                ("maxLength", "max_length"),
+                ("enum", "enum"),
+                ("minimum", "min_value"),
+                ("maximum", "max_value"),
+            ] {
+                if let Some(value) = rule.get(schema_key) {
+                    parameter[card_key] = if schema_key == "maximum" {
+                        json!(
+                            value
+                                .as_u64()
+                                .expect("integer maximum")
+                                .min(mom_mcp::mes_world::MAX_EXACT_INTEGER)
+                        )
+                    } else {
+                        value.clone()
+                    };
+                }
+            }
+            parameter
+        })
+        .collect();
+    json!(parameters)
+}
+
 impl World {
     /// 绑定到指定运行；运行不存在则启动失败（不静默降级）。
     pub fn new(
-        scenarios: Scenarios,
+        mut scenarios: Scenarios,
         run: String,
         mut query_access: world_analysis::Access,
         reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
+        desktops: mom_mcp::mes_world::DesktopDomains,
     ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
         anyhow::ensure!(
@@ -252,6 +290,7 @@ impl World {
             query_access.analysis && scenarios.has_planning_interventions(&run)?;
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
+            scenarios.bind_desktop_reads(&run, desktops)?;
             use mom_mcp::mes_world::{
                 CALENDAR, DELAY, EQUIPMENT, FIND, ORDER, SHIFT_CAPACITY, STANDARD,
             };
@@ -321,6 +360,15 @@ impl World {
                 Ok(result)
             }
             world_analysis::QUERY if self.query_site.is_some() => {
+                if self.reference_scope.is_some()
+                    && args.len() == 2
+                    && let Some(arguments) = args.get("arguments").and_then(Value::as_object)
+                    && let Some(operation) = mom_mcp::mes_world::DESKTOP_OPERATIONS
+                        .iter()
+                        .find(|entry| args["operation"] == entry.id)
+                {
+                    return self.desktop_query(operation, arguments.clone());
+                }
                 if args.len() == 2
                     && args.get("arguments").is_some_and(Value::is_object)
                     && let Some(operation) = args.get("operation").and_then(Value::as_str)
@@ -342,6 +390,64 @@ impl World {
             }
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
         }
+    }
+
+    fn desktop_query(
+        &self,
+        operation: &mom_mcp::mes_world::DesktopOperation,
+        mut arguments: Map<String, Value>,
+    ) -> anyhow::Result<Value> {
+        use mom_mcp::mes_world::{MAX_EXACT_INTEGER, RUN_TIME_BASE};
+        let failure = |code, message| {
+            json!({"ok":false,"protocol_version":PROTOCOL_VERSION,
+            "code":code,"message":message})
+        };
+        if !self.scenarios.desktop_available(operation) {
+            return Ok(failure(
+                "UNSUPPORTED_CAPABILITY",
+                "The connected source does not offer this operation",
+            ));
+        }
+        if arguments.contains_key("run_id")
+            || arguments.values().any(|value| {
+                value
+                    .as_u64()
+                    .is_some_and(|value| value > MAX_EXACT_INTEGER)
+            })
+        {
+            return Ok(failure(
+                "INVALID_ARGUMENT",
+                "Invalid operation or arguments",
+            ));
+        }
+        let spec = crate::catalog::gateway(operation.tool)
+            .filter(|spec| spec.read_only(ScenarioAccess::Execute))
+            .expect("desktop operation maps to a read-only gateway");
+        arguments.insert("run_id".into(), json!(self.run));
+        if crate::catalog::validate(&spec.input, &arguments).is_err() {
+            return Ok(failure(
+                "INVALID_ARGUMENT",
+                "Invalid operation or arguments",
+            ));
+        }
+        let mut response =
+            self.scenarios
+                .invoke(operation.tool, arguments, ScenarioAccess::Execute)?;
+        if response["code"] == "RUN_NOT_FOUND" {
+            return Ok(failure("NOT_VISIBLE", "Production record is not visible"));
+        }
+        if response["ok"] == true {
+            response["operation"] = json!(operation.id);
+            response["data"]["time_base"] = json!(RUN_TIME_BASE);
+            response["time_base"] = json!(RUN_TIME_BASE);
+            if serde_json::to_vec(&response)?.len() > world_analysis::MAX_RESPONSE_BYTES {
+                return Ok(failure(
+                    "WORLD_UNAVAILABLE",
+                    "The result exceeds its size limit",
+                ));
+            }
+        }
+        Ok(response)
     }
 
     pub fn is_world_tool(&self, name: &str) -> bool {
@@ -373,6 +479,15 @@ impl World {
                             .is_none_or(|name| !self.disconnected_queries.contains(&name))
                     });
                 }
+                let operations = result["capabilities"]["operations"]
+                    .as_array_mut()
+                    .expect("operations array");
+                operations.extend(
+                    mom_mcp::mes_world::DESKTOP_OPERATIONS
+                        .iter()
+                        .filter(|entry| self.scenarios.desktop_available(entry))
+                        .map(|entry| entry.card(site, desktop_parameters(entry.tool))),
+                );
                 mom_mcp::mes_world::complete_card(
                     &mut result["capabilities"],
                     site,

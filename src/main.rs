@@ -72,6 +72,32 @@ impl From<WorldDomainArg> for odoo_world::OdooWorldDomain {
     }
 }
 
+#[derive(clap::Args)]
+struct DesktopArgs {
+    #[arg(long = "world-equipment-analysis", requires = "db")]
+    equipment: bool,
+    #[arg(long = "world-quality-analysis", requires = "db")]
+    quality: bool,
+    #[arg(long = "world-warehouse-analysis", requires = "db")]
+    warehouse: bool,
+    #[arg(long = "world-planning-analysis", requires = "db")]
+    planning: bool,
+    #[arg(long = "world-lean-analysis", requires = "db")]
+    lean: bool,
+}
+
+impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
+    fn from(value: DesktopArgs) -> Self {
+        Self {
+            equipment: value.equipment,
+            quality: value.quality,
+            warehouse: value.warehouse,
+            planning: value.planning,
+            lean: value.lean,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Mode {
     /// Start the MCP probe on stdin and stdout.
@@ -137,6 +163,8 @@ enum Mode {
         world_run: Option<String>,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
+        #[command(flatten)]
+        desktops: DesktopArgs,
     },
     /// Serve a read-only Odoo World Protocol world on stdin and stdout.
     OdooWorldStdio {
@@ -266,7 +294,7 @@ async fn main() -> anyhow::Result<()> {
                         shift_capacity: false,
                         planning_events: false,
                     },
-                    false,
+                    None,
                 )?
                 .serve(rmcp::transport::stdio())
                 .await?
@@ -307,6 +335,7 @@ async fn main() -> anyhow::Result<()> {
             db,
             world_run,
             production,
+            desktops,
         } => {
             if let Some(snapshot) = snapshot {
                 return mom_mcp::analysis_snapshot::serve_world(&snapshot).await;
@@ -321,7 +350,7 @@ async fn main() -> anyhow::Result<()> {
                     shift_capacity: false,
                     planning_events: false,
                 },
-                true,
+                Some(desktops.into()),
             )?
             .serve(rmcp::transport::stdio())
             .await?

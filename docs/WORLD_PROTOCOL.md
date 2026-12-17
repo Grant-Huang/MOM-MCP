@@ -107,9 +107,25 @@ AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该�
 
 两种来源使用相同的 `mes` 域及操作 ID 集合，覆盖工单查找、迟交、计划、单条和列表观察、设备清单、设备日历、标准节拍、班次产能和事件订阅。来源或当前运行缺少的操作保留在卡片中，标为 `not_connected`，原因是 `source_lacks_capability`。直接尝试该能力也会返回 `UNSUPPORTED_CAPABILITY`。快照继续读取授权的工单投影，运行从其冻结站点和定义读取。
 
-成功响应带 `time_base`。快照为 `wall_clock`，运行是 `run_virtual_minute`，站点日历仍可附带按冻结时区投影的日期和时刻。工单查找及迟交也在 `data.time_base` 声明时间基，供 AgentPod 状态条读取。查找返回的 `reference` 仅可在同一授权快照或同一绑定运行用于迟交读取。变更来源或替换快照后重新查找。跨来源引用返回 `INVALID_ARGUMENT`。
+成功响应带 `time_base`。快照为 `snapshot_observed_at`，运行是 `run_virtual_minute`，站点日历仍可附带按冻结时区投影的日期和时刻。工单查找及迟交也在 `data.time_base` 声明时间基，供 AgentPod 状态条读取。查找返回的 `reference` 仅可在同一授权快照或同一绑定运行用于迟交读取。变更来源或替换快照后重新查找。跨来源引用返回 `INVALID_ARGUMENT`。
 
 原 `analysis_snapshot` 命令、HTTP 工单接口和 `mom-mcp stdio` 参数继续支持各自原有调用方。AgentPod 迁移时将旧的两个 `mes` 连接替换成所选的一条，无需更改客户端代码。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
+
+### 统一入口的制造运营桌面
+
+`mom-mcp mes-world` 的 28 项操作包括基础 10 项和以下 18 项桌面读取。部署方在绑定运行的启动命令上逐域开启，AgentPod 在同一个 `mes` 世界读取。快照来源、未开启的域或缺少冻结场景前提的操作均声明 `not_connected` 和 `source_lacks_capability`。直接查询这些操作返回 `UNSUPPORTED_CAPABILITY`。
+
+| 桌面 | 启动参数 | 冻结场景前提 | `world.query` 操作 ID |
+| --- | --- | --- | --- |
+| 设备 | `--world-equipment-analysis` | 绑定站点、制造运行与设备拓扑。八态详情使用可用的设备状态证据。 | `mes.equipment.read_overview`、`mes.equipment.read_state_intervals` |
+| 质量 | `--world-quality-analysis` | 绑定站点与制造运行。返工、首件和检验依赖该运行启用的质量事实。 | `mes.quality.read_overview`、`mes.quality.read_cohort`、`mes.quality.read_disposition_queue`、`mes.quality.read_observation`、`mes.quality.read_batch_impact` |
+| 仓库 | `--world-warehouse-analysis` | `warehouse_plan` | `mes.warehouse.read_overview`、`mes.warehouse.read_stock_position`、`mes.warehouse.read_inventory_window`、`mes.warehouse.read_material_readiness`、`mes.warehouse.read_inventory_cycle_count` |
+| 计划 | `--world-planning-analysis` | 制造运行登记了 `analysis_plan.due`。趋势另需自动检验与已提交逐分钟历史。 | `mes.planning.read_overview`、`mes.planning.read_orders`、`mes.planning.read_changes`、`mes.production.read_trend` |
+| 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
+
+查询沿用已授权的冻结站点和唯一运行，参数只接受卡片公布的业务字段。附带 `run_id` 或站点参数会被拒绝。成功回包在 `data` 中返回原业务数据和 `time_base: "run_virtual_minute"`，分页沿用回包中的游标和水位。精益总览的设备、质量、库存、交期与在制汇总仅使用同一连接已授权的域，未获得的证据在 `gaps` 中标明。阶段下钻使用计划 `work_in_process` 或 `backlog` 返回的实例工单号。
+
+受信推进、写入和快照操作使用部署方私有执行入口。 [部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#3-agentpod-接入统一-mes-世界入口) · [P25-56 验收](acceptance/P25.md#制造运营桌面的统一读取)
 
 ### 绑定运行的分析查询
 

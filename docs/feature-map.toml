@@ -2260,3 +2260,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_55_mes_world_selects_one_source_and_scopes_references" }
+
+[[case]]
+id = "P25-56"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F09", "F10", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_56_mes_world_scopes_all_five_manager_desktops" }

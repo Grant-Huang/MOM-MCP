@@ -135,7 +135,13 @@ D9 另附实际端点和模型档位、片数与片长、引文匹配分子和�
 
 1. 将期望的快照或绑定运行按 [README 启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) 配成唯一的 `mes` 连接。分别用两套来源配置复跑。
 2. 用 `world.describe` 核对 `domain.id: "mes"` 和完整操作 ID。来源未提供的操作标为 `not_connected` 和 `source_lacks_capability`。
-3. 用 `mes.work_order.find` 查已知工单号，再将返回的引用交给 `mes.work_order.read_delay`。核对状态条与 `data.time_base` 一致，快照为 `wall_clock`，运行是 `run_virtual_minute`。
+3. 用 `mes.work_order.find` 查已知工单号，再将返回的引用交给 `mes.work_order.read_delay`。核对状态条与 `data.time_base` 一致，快照为 `snapshot_observed_at`，运行是 `run_virtual_minute`。
 4. 切换配置后，旧引用应被拒绝。同一工单号在两个来源都存在时，当前连接只返回所选来源的证据。重新查找后可以读当前来源。
 
 MOM-MCP 的协议覆盖由 [P25-55](P25.md#单一制造执行世界) 验证。实际部署验收使用目标环境的授权快照、运行和 AgentPod 配置。
+
+## 制造运营桌面的 AgentPod 验收
+
+1. 在获授权的部署环境绑定一条满足五域前提的模拟运行。逐域启用 [五桌面启动开关](../WORLD_PROTOCOL.md#统一入口的制造运营桌面)，核对唯一的 `mes` 连接始终发布 28 项操作。未开启的操作应为 `not_connected`，直接调用应返回 `UNSUPPORTED_CAPABILITY`。
+2. 提交运行分钟后，从同一 AgentPod 连接分别读取设备、质量、仓库、计划和精益总览，按[桌面对接指南](../EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)核对面板，记录来源时间基与提交水位。只开放精益时，确认缺少授权的跨域瓦片为空并标出缺口。
+3. 从计划的在制或积压行选取实例工单并打开精益阶段下钻。模板号应返回 `WORK_ORDER_NOT_FOUND`。记录部署版本、每域脱敏结果、至少一次拒绝回包和桌面截图。 [P25-56 本地对照](P25.md#制造运营桌面的统一读取)

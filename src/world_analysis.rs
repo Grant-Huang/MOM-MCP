@@ -15,7 +15,7 @@ pub(crate) use mom_mcp::mes_world::{
     FIND_LABEL, ORDER, ORDER_LABEL, SHIFT_CAPACITY_LABEL, STANDARD, STANDARD_LABEL,
 };
 use mom_mcp::mes_world::{RUN_TIME_BASE, ReferenceScope};
-const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +148,14 @@ impl Plan {
             row.standard_cycle_seconds as f64 / row.cycle_quantity as f64,
             &row.standard_source_ref,
         ))
+    }
+
+    pub(crate) fn has_registered_due(&self) -> bool {
+        self.due.values().any(|revisions| {
+            revisions
+                .iter()
+                .any(|revision| revision.due_minute.is_some())
+        })
     }
 
     pub(crate) fn due_history(&self, id: &str) -> &[Due] {
