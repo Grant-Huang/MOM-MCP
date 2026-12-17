@@ -1,6 +1,6 @@
 # 质量管理者桌面设计
 
-面向质量管理者的多维度看板。数据底座为 Mock MES + DES（离散事件仿真），不依赖第三方 MES。本文件定义桌面范围、看板清单、DES 与 Mock MES 分工，以及开发派工边界。
+本设计为质量管理桌面的参考原型，以 Mock MES 与 DES 的 W-A 隔离运行作为验收数据。正式桌面由 AgentPod 承载，授权及部署适用[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。
 
 相关已有工作：[#259](https://github.com/Grant-Huang/MOM-MCP/issues/259) 首件检验门禁、[#325](https://github.com/Grant-Huang/MOM-MCP/issues/325) 首件失败只读字段、P8D/P9D/P10 公共检验与隔离、P25-05 来料处置、P25-18 自动检验入库、[七天验收](acceptance/WEEKLY_DES_ANALYSIS.md)、[分析工作台](ANALYSIS_WORKBENCH_DESIGN.md)、[设备管理者桌面](EQUIPMENT_MANAGER_DESKTOP_DESIGN.md)、[同种子异常对照](acceptance/DES_KPI_COMPARISON.md)。
 

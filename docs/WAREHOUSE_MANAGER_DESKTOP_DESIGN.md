@@ -1,6 +1,6 @@
 # 物流 / 仓库管理者桌面设计
 
-面向物流与仓库管理者的多维度看板。数据底座为 Mock MES + DES（离散事件仿真），不依赖第三方 WMS/ERP。本文件定义桌面范围、看板清单、DES 与 Mock MES 分工，以及开发派工边界。
+本设计为物流与仓库桌面的参考原型，以 Mock MES 与 DES 的 W-A 隔离运行作为验收数据。正式桌面由 AgentPod 承载，授权及部署适用[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。
 
 相关已有工作：P9B/P9C 收货预留发料、P25-05 来料处置、P25-28 补料对照、[七天验收](acceptance/WEEKLY_DES_ANALYSIS.md)、[同种子异常对照](acceptance/DES_KPI_COMPARISON.md)（覆盖天数）、[分析工作台](ANALYSIS_WORKBENCH_DESIGN.md)、[Mock 能力缺口](MOCK_MES_SOURCE_GAP.md)、[设备管理者桌面](EQUIPMENT_MANAGER_DESKTOP_DESIGN.md)、[质量管理者桌面](QUALITY_MANAGER_DESKTOP_DESIGN.md)。
 

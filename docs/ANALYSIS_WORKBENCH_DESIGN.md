@@ -1,6 +1,6 @@
 # 制造运营分析工作台
 
-工作台从一个运营问题出发，沿指标、异常明细和来源证据下钻。[静态可交互原型](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/prototypes/analysis-workbench/index.html) 在同一个入口下提供「模拟工厂」和「MOM-MCP 提供者」两个视图。分析页面采用已核实的验收读数，工厂工具启用页使用独立自测样本。
+本机实验验收工作台从一个运营问题出发，沿指标、异常明细和来源证据下钻。[静态可交互原型](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/prototypes/analysis-workbench/index.html) 在同一个入口下提供「模拟工厂」和「MOM-MCP 提供者」两个视图。分析页面采用已核实的验收读数，工厂工具启用页使用独立自测样本。[产品职责与部署边界](DESIGN.md#产品职责与部署边界)定义角色、配置权与正式入口。
 
 ## 已实现的边界
 
@@ -107,9 +107,9 @@ W-A 的旧交接投影仍保留原口径。工单计划数量取已绑定 CNC �
 | **MOM-MCP 提供者** | 按软件版本和操作核对能力映射。原始厂商能力目录由厂商发布。MOM-MCP 维护已识别、映射和验证的部分。 | 只读查看 `业务域 → 能力 → 操作`，同一操作可列出 Odoo、OpenMES、Carbon 多个候选，分别显示原生入口和验证情况。原型展示代表性条目、调用观测和暂停映射的影响预览。 |
 | **模拟工厂** | 工厂启用配置和员工能看到的工具。 | 除业务分析页面外，可为 MES/MOM 和 ERP 各选一个系统，启停操作、切换员工角色。预览客户端工具列表、未出现的原因及本厂自测调用。仿真与预热管理运行准备及快照证据。 |
 
-工厂配置先定业务域来源，再决定操作是否启用。两个业务域可分别指向同一套 Odoo。MES/MOM 绑 OpenMES 且 ERP 绑 Odoo 时，`mes.work_order.read_status` 只从 OpenMES 出现一次，Odoo 盘点可同时出现在 ERP 域。MES/MOM 改绑 Carbon 后，未映射的日 OEE 操作显示「所选来源未接入此操作」。角色切换继续收窄工具范围。客户端可见工具由工厂启用、来源有映射且角色获准三者共同决定。原型中的工具 ID 用于预演目录，权限判断也在浏览器中模拟，未挂到现有 MCP 的正式发现或分发入口。
+静态原型先选择用于自测的业务域来源，再选择预览操作。两个业务域可分别指向同一套 Odoo。MES/MOM 绑 OpenMES 且 ERP 绑 Odoo 时，`mes.work_order.read_status` 只从 OpenMES 出现一次，Odoo 盘点可同时出现在 ERP 域。MES/MOM 改绑 Carbon 后，未映射的日 OEE 操作显示「所选来源未接入此操作」。角色切换继续收窄工具范围。客户端可见工具由工厂启用、来源有映射且角色获准三者共同决定。原型中的工具 ID 用于预演目录，权限判断也在浏览器中模拟，未挂到现有 MCP 的正式发现或分发入口。
 
-后续按权限拆开。提供者角色管理共享映射及版本，工厂管理员管理本厂业务域绑定、操作启用和角色范围，员工只浏览自己有权使用的工具和数据。正式服务在发现和直调两条路径校验，客户端菜单只消费授权结果。
+静态原型的角色选择仅更新页面内的测试状态。正式来源绑定由 MOM-MCP 部署方保存，工厂启用与员工授权由 AgentPod 保存。正式服务在发现和直调两条路径校验。
 
 左栏顶部放置模式切换与折叠按钮，主区从当前任务标题开始。窄轨保留模式切换及导航图标，键盘和辅助技术仍可读出完整名称。整体沿用 AgentPod 的浅灰蓝侧栏及蓝色选中态。 [AgentPod 侧栏参考](https://github.com/Grant-Huang/AgentPod/blob/d3590af/src/components/ChatHistorySidebar.tsx)
 
@@ -181,13 +181,7 @@ AgentPod 在当前员工与工厂授权范围内使用部署方配置的单条 `
 
 ## AgentPod 对接归属
 
-**MOM-MCP 管能力映射和源数据，AgentPod 管工厂启用和员工授权。** 工作台提供接入说明、可见能力和联调状态。若工厂用 AgentPod 管理接入，AgentPod 负责操作启用（只能收窄，不能拓宽或改道）、检查同一业务域只有一个世界，以及员工授权；业务域绑定哪个来源由 MOM-MCP 部署配置决定，AgentPod 不维护来源，也不在来源不可用时补位。MOM-MCP 的模拟工厂配置服务于自测。
-
-| 负责方 | 维护内容 |
-| --- | --- |
-| MOM-MCP 部署方 | Odoo、OpenMES、Carbon 来源地址及站点、公司、产线、运行和记录的受信绑定，可公开字段和指标口径，源身份凭据引用，健康与验证回执，对接令牌的签发与替换，授权快照的刷新、过期与撤权。 |
-| AgentPod 管理方 | 注册 MOM-MCP 的世界协议或独立 MCP 端点，发起调用的员工身份、租户和允许工具范围，超时、撤销员工的工具授权和审计（来源快照的撤权归部署方）。 |
-| 双方联调 | 用固定世界和两组授权范围验证允许、拒绝、来源不可用及过期身份。工单快照及事件续读按世界协议测试。若要统一展示库存和设备等对象，先会签对象类型、字段及错误口径。 |
+来源绑定和授权的权威方见[产品职责与部署边界](DESIGN.md#产品职责与部署边界)。联调使用固定世界和两组授权范围，核对允许、拒绝、来源不可用及过期身份。
 
 AgentPod 可以先通过世界协议消费同一运行的工单，分析需求可另外注册批准的只读 MCP 进程。两种入口分别展示，避免把十个分析读取误当成世界协议已开放的对象。工作台中的「数据来源与接入」只展示责任方、能力、状态和文档链接。密钥保留在受信部署配置，浏览器和 Agent 无需收到来源密钥。未来确需在 MOM-MCP 提供运维配置时，只做来源配置及端点说明，AgentPod 自己管理其连接和员工权限。
 
@@ -222,3 +216,24 @@ flowchart LR
 node --test docs/references/mcp/carbon-analysis-session-check.test.mjs
 node docs/references/mcp/carbon-analysis-session-check.mjs carbon-bindings.json > carbon-analysis-evidence.json
 ```
+
+## 桌面核对与菜单走查
+
+| 参考桌面 | MOM-MCP 验收数据 | 正式消费方 |
+| --- | --- | --- |
+| [设备](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md) | W-A 停复机、保养及设备区间 | AgentPod 设备管理桌面 |
+| [质量](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md) | W-A 首检、返工、质量冻结与谱系 | AgentPod 质量管理桌面 |
+| [仓库](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md) | W-A 收发、原料批次与库存台账 | AgentPod 仓库管理桌面 |
+| [计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/PLANNING_MANAGER_DESKTOP_DESIGN.md) | W-A 交期、在制、积压与齐套 | AgentPod 计划管理桌面 |
+| [精益](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md) | W-A 等待、准交、流动时间及覆盖缺口 | AgentPod 精益分析桌面 |
+
+五类设计用于参考呈现和验收读数。运行来源按部署方授权开放对应查询，正式桌面上线与员工授权适用架构总纲。
+
+| 菜单走查 | 验证口径 |
+| --- | --- |
+| 实验验收 → 运营概览、异常明细 | 选择对账快照并下钻，保留原快照选择 |
+| 受信管理 → DES 设置与预热、验证中心、站点设置 | 提交隔离运行，查看进度与核对结果。站点设置由启动配置启用 |
+| 接入验收、场景验收 | 在本机验收桥验证工具发现及隔离场景 |
+| MCP 接入 | 查看脱敏发布摘要，普通远端发现及直调均拒绝仿真控制和站点设置工具 |
+
+本机菜单由 `node scripts/check-workbench-preheat.mjs` 走查，远端控制边界由 `node scripts/check-default-start.mjs` 验证。 静态原型角色用 `node scripts/check-weekly-workbench.mjs <七天验收证据>` 核对切换、刷新复位和网络请求。

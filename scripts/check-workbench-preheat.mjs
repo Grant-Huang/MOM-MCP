@@ -64,6 +64,7 @@ try {
   page.on("pageerror", error=>pageErrors.push(error.message));
   await page.goto(server.base);
   await page.getByRole("heading", {name:"车间运营概览"}).waitFor();
+  await page.getByRole("navigation",{name:"实验验收",exact:true}).waitFor();
   await page.getByText("暂无已验收快照", {exact:false}).waitFor();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(()=>document.activeElement.textContent.trim()),"跳到主要内容");
@@ -73,7 +74,8 @@ try {
   await page.reload();
   assert.equal(await page.getByRole("button",{name:"展开侧栏"}).getAttribute("aria-expanded"),"false");
   await page.getByRole("button",{name:"展开侧栏"}).click();
-  await page.getByRole("link",{name:"管理后台"}).click();
+  await page.getByRole("link",{name:"受信管理"}).click();
+  await page.getByRole("navigation",{name:"受信管理与验收"}).waitFor();
   await page.getByRole("link",{name:"站点设置",exact:true}).click();
   await page.getByRole("heading",{name:"站点设置验收"}).waitFor();
   assert.equal(await page.locator('[data-nav="settings"]').getAttribute("aria-current"),"page");

@@ -17,6 +17,18 @@ MOM-MCP 对外履行制造运营适配器职责。它维护经过授权的业务
 
 真实适配的启动与读取可独立于 DES 和展示页面进行。DES 的仿真速度、模型参数及看板布局可各自调整，业务协议根据已会签的变化独立演进。不同部署可以显式选择模拟来源或真实来源，既有绑定的来源不可用时按协议报告故障。 [工作台设计](ANALYSIS_WORKBENCH_DESIGN.md)
 
+### 产品职责与部署边界
+
+| 角色 | 页面或入口 | 读取与写入 | 配置权威 | 部署边界 |
+| --- | --- | --- | --- | --- |
+| 适配器部署方 | MOM-MCP 接入页、部署配置 | 查看绑定与回执。核准来源范围、选择来源、刷新快照和轮换凭据 | MOM-MCP 部署方保存配置，适配器在发现和调用时施加上限 | 受信部署环境，凭据留在服务端 |
+| DES 调试人员 | MOM-MCP 受信后台、站点设置、受信执行通道 | 调试运行、推进模拟时间、提交预热，按显式配置编辑模拟设置 | MOM-MCP 本地场景、站点设置和已冻结运行 | 工作台仅回环访问，受信工具需显式启用 |
+| 内部实验验收人员 | MOM-MCP 实验验收、接入验收、场景验收及五类桌面参考 | 查看验收快照和下钻，在隔离桥上执行测试操作 | MOM-MCP 验收运行与测试数据 | 本机隔离验收，原型角色仅切换浏览器样本 |
+| 工厂管理员 | AgentPod 工厂管理及员工授权 | 注册已批准连接，启用操作，分配和撤销员工权限 | AgentPod 保存本厂启用、身份及授权，授权可收窄至适配器上限 | 正式客户端的管理面 |
+| 员工 | AgentPod 员工桌面与 AI 分析 | 消费经批准的业务操作与数据，写入须由业务工具及来源授权 | AgentPod 按员工身份限制，MOM-MCP 和来源系统校验各自授权 | 正式员工产品，经批准的 MCP 连接访问 |
+
+正式调用取来源权限、适配器绑定和 AgentPod 授权的交集。普通 MCP 客户端只能发现并调用绑定所列的业务工具。仿真控制和设置写入口留在受信通道。五类桌面的样本及已验证操作见[桌面核对与菜单走查](ANALYSIS_WORKBENCH_DESIGN.md#桌面核对与菜单走查)。AgentPod 的桌面设计态、运行态和身份范围参见其[桌面架构原则](https://github.com/Grant-Huang/AgentPod/blob/master/docs/DESKTOP_ARCHITECTURE_PRINCIPLES.md)。
+
 ### 双主轴与适用范围
 
 1. **模拟制造运营测试。** 模拟部署使用 MOM-MCP 提供的 Mock MES。DES 按模型规则生成制造运营事件并持有 run 的权威时钟，Mock MES 将已交付事件投影为业务状态，通过 MCP 提供查询、动作和结果复查。
@@ -96,7 +108,7 @@ MOM-MCP 是 DES 的客户端，随项目交付的行业示例也用与外部客�
 
 跨工具切换通过传入目标 `run_id` 完成。工具列表、描述和调用共用注册表，执行时再次验证 run 与场景能力。
 
-AgentPod 观察模拟运行时，用 `mom-mcp stdio --world-protocol --world-run` 绑定已创建的运行，并按该运行冻结的站点选择生产参数。查询授权工单快照时，用 `analysis_snapshot` 的 HTTP 接入或标准输入输出接入，两者读取部署方提供的 JSON 快照。标准输入输出的快照接入可加 `--world-card-v1-2` 启用命名查询。Odoo 实时工单观察使用由部署方绑定数据库和公司的只读 `odoo-world-stdio`；可用 `--world-domain` 与 `--token-env` 区分 MES/ERP 身份，ERP 入口另发布库存与计划用料命名查询。 [协议入口与站点绑定](WORLD_PROTOCOL.md#接入模式)
+AgentPod 经 `world-adapter --binding mes.json` 注册部署方选择的单一 MES 连接。ERP 单独注册，接入流程见[世界协议](WORLD_PROTOCOL.md#接入模式)。
 
 - 历史 AgentDeck 网关由其服务端启动。兼容读端使用 `stdio --world-read-only`，仅发现读取工具，直呼业务写工具或运行生命周期工具返回 `ACCESS_DENIED`。
 - 服务端独占 `stdio --world-execute` 的进程和 stdio 通道，并持有相同 run 数据库。World Adapter 校验案例卡批准后，通过 `call_tool` 的顶层 `authorization_ref` 传入宿主签发的批准关联，业务参数内仍使用 `idempotency_key`。批准关联为 1–256 字节的非空文本，禁止首尾空白和控制字符。写入成功回执带原值。同一 run 和幂等键须沿用原批准关联，发生冲突时返回 `IDEMPOTENCY_CONFLICT`。回执查询与生产读取使用既有业务投影。
