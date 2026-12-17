@@ -221,11 +221,11 @@ node docs/references/mcp/carbon-analysis-session-check.mjs carbon-bindings.json 
 
 | 参考桌面 | MOM-MCP 验收数据 | 正式消费方 |
 | --- | --- | --- |
-| [设备](EQUIPMENT_MANAGER_DESKTOP_DESIGN.md) | W-A 停复机、保养及设备区间 | AgentPod 设备管理桌面 |
-| [质量](QUALITY_MANAGER_DESKTOP_DESIGN.md) | W-A 首检、返工、质量冻结与谱系 | AgentPod 质量管理桌面 |
-| [仓库](WAREHOUSE_MANAGER_DESKTOP_DESIGN.md) | W-A 收发、原料批次与库存台账 | AgentPod 仓库管理桌面 |
-| [计划](PLANNING_MANAGER_DESKTOP_DESIGN.md) | W-A 交期、在制、积压与齐套 | AgentPod 计划管理桌面 |
-| [精益](LEAN_ANALYSIS_DESKTOP_DESIGN.md) | W-A 等待、准交、流动时间及覆盖缺口 | AgentPod 精益分析桌面 |
+| [设备](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EQUIPMENT_MANAGER_DESKTOP_DESIGN.md) | W-A 停复机、保养及设备区间 | AgentPod 设备管理桌面 |
+| [质量](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md) | W-A 首检、返工、质量冻结与谱系 | AgentPod 质量管理桌面 |
+| [仓库](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md) | W-A 收发、原料批次与库存台账 | AgentPod 仓库管理桌面 |
+| [计划](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/PLANNING_MANAGER_DESKTOP_DESIGN.md) | W-A 交期、在制、积压与齐套 | AgentPod 计划管理桌面 |
+| [精益](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md) | W-A 等待、准交、流动时间及覆盖缺口 | AgentPod 精益分析桌面 |
 
 五类设计用于参考呈现和验收读数。运行来源按部署方授权开放对应查询，正式桌面上线与员工授权适用架构总纲。
 
