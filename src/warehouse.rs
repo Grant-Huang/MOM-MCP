@@ -510,14 +510,18 @@ impl Run<'_> {
                     "reserved":totals.map(|n| quantity(n[1])),"quality_held":totals.map(|n| quantity(n[2])),
                     "available":totals.map(|n| quantity(n[0]-n[1]-n[2]))})
             }).collect::<Vec<_>>());
-            if !args.contains_key("item_id") && !args.contains_key("location") {
-                let (posted, rejected): (i64, i64) = tx.query_row(
-                    "SELECT COUNT(*) FILTER (WHERE status='posted'), COUNT(*) FILTER (WHERE status='rejected')
-                     FROM warehouse_event_postings WHERE run=?1 AND minute>?2 AND minute<=?3",
-                    params![self.id, from as i64, to as i64], |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                data["calendar_postings"] = json!({"posted":posted,"rejected":rejected});
-            }
+            // 过账计数是全局口径（事件表无物料/库位维度）：按物料或库位筛选时明确返回 null，
+            // 不把全局值冒充筛选结果，与「无法统计」和「真实零值」可区分（#413）。
+            let (posted, rejected): (i64, i64) = tx.query_row(
+                "SELECT COUNT(*) FILTER (WHERE status='posted'), COUNT(*) FILTER (WHERE status='rejected')
+                 FROM warehouse_event_postings WHERE run=?1 AND minute>?2 AND minute<=?3",
+                params![self.id, from as i64, to as i64], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            data["calendar_postings"] = if args.contains_key("item_id") || args.contains_key("location") {
+                Value::Null
+            } else {
+                json!({"posted":posted,"rejected":rejected})
+            };
             let orders = self.orders(tx, args, &positions)?;
             data["blocked_orders"] = json!(
                 orders

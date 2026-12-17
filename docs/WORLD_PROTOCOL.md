@@ -182,6 +182,12 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 成功返回产能快照且班次起点不晚于当前已提交时刻时，字段位于 `data.shiftEventCursor`。它取**严格早于班次起点**的最后一个已提交事件的游标，没有这样的事件时为字符串 `"0"`。将它传给同一连接的 `world.subscribe`，即可续读班次起点及之后的已发布事件。尚未开班的成功快照省略该字段。推进运行只影响开班条件，无法替代快照本身的可见性条件。 [P25-36 验收](acceptance/P25.md)
 
+事件游标绑定当前连接的运行与数据源：`world.observe` / `world.subscribe` 下发的游标带**来源实例别名**（单向哈希，同一绑定稳定、不同运行可区分，不暴露内部路径或原始运行编号），别名同时出现在能力卡片的 `source.instance`。`world.subscribe` 收到作用域不符或无法解析的游标时一律返回 `CURSOR_EXPIRED`——更换绑定运行后旧游标不会被静默沿用，客户端应重新 `world.observe` 获取新游标。卡片 `revision` 变化不代表换绑。 [#412](https://github.com/Grant-Huang/MOM-MCP/issues/412)
+
+#### 分页与一致性
+
+分页读取（如 `mes.planning.read_orders`、`mes.quality.read_overview`、`mes.warehouse.read_overview`）的终止信号是 **`data.next_offset` 缺省**；存在 `next_offset` 时以同一筛选与时间窗传入该偏移续读。顶层 `truncated` 只表示响应体积截断，**不是**分页终止信号。卡片为这些读取声明 `next_offset` 字段（integer，可空）；`read_calendar` 等游标型读取以 `next_cursor` 续读。固定已提交水位下分页无重无漏；运行推进改变水位后，结果基线随之变化，跨页一致性以同水位为前提，需要稳定基线时应重新读取。 [#414](https://github.com/Grant-Huang/MOM-MCP/issues/414)
+
 #### 已授权窗口无生产活动
 
 `mes.production.read_shift_capacity_snapshot` 和 `mes.equipment.read_calendar` 可在 `arguments` 中显式传入 `"report_empty_window": true`。只有查询通过原有的运行、站点、设备拓扑及适用的班次产能登记校验，且半开时间窗 `[开始, 结束)` 完整落在已提交运行历史内，才评估空窗。班次使用该次登记的起止时刻，设备日历使用冻结时区的当地整日。
