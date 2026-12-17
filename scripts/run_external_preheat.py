@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import time
 
+from preheat_evidence import external_metrics
 from run_weekly_des import configure_shifts, mcp, read_events, require, scenario, successful
 
 START = datetime.fromisoformat("2030-01-01T14:00:00+00:00")
@@ -240,16 +241,12 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
         "minutes": minutes, "seconds": round(time.monotonic() - started, 2), "lost_receipt_replays": retries,
         source: receipt["observed"], "faults": faults,
     })
+    totals, metrics = external_metrics(first["observed"]["raw"], receipt["observed"], flow, faults, minutes)
     publish(folder / "evidence.json", {
         "snapshot": snap["snapshot_id"], "source": f"{source_label} · 隔离模拟", "site": "W-A",
         "from": START.isoformat(), "until": (START + timedelta(minutes=minutes)).isoformat(),
-        "minutes": minutes, "totals": {
-            "orders": int(arrival is not None), "good": produced, "failed": 0,
-            "firstPass": 100 if produced else None, "shortages": 0,
-            "stockOpening": opening, "stockReceived": 0, "stockConsumed": opening - raw, "stockClosing": raw,
-            "medianPrestart": flow[0]["minutes"] if flow else None,
-            "stopMinutes": sum((fault["end"] or minutes) - fault["minute"] for fault in faults),
-        }, "details": {"flow": flow, "equipment": faults, "stock": [], "quality": []},
+        "minutes": minutes, "totals": totals, "metrics": metrics,
+        "details": {"flow": flow, "equipment": faults, "stock": None, "quality": None},
         "checks": [f"DES 与 {source_label} 已逐分钟读回对账",
                    "制造单、领料、成品批次与入库移动一致" if source == "odoo"
                    else "工单、原料批次领用与完工批量一致",
