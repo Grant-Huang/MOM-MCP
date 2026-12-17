@@ -31,3 +31,5 @@ Use scripts/start_mom_mcp.py for paired publication. The workbench only reports 
 Verify external preheat evidence with python3 -B scripts/check_preheat_evidence.py. Keep source readback, DES calculations, scenario assumptions and unknown metrics distinct.
 
 Use the role and deployment matrix in docs/DESIGN.md for UI and authorization changes. Keep simulated role selection local to the static prototype.
+
+Use the World Workspace for paired binding diagnostics. Run scripts/preview_world_binding.py before switching the authorized source and scripts/check-world-workspace.mjs before delivery. Probe results attest only to the local development bridge.

@@ -122,8 +122,8 @@ try {
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
   await capture("04-equipment-evidence");
-  await page.getByRole("link",{name:"MCP 接入"}).click();
-  await page.getByText(/发布绑定未知/).waitFor();
+  await page.getByRole("link",{name:"世界接入"}).click();
+  await page.getByText(/未配置/).first().waitFor();
   assert.equal(await (await api("publication")).json(), null);
   await page.getByRole("link",{name:"返回上一页"}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();

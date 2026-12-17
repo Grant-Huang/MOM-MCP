@@ -1,4 +1,5 @@
 """Executable examples for the three mutually exclusive MES deployments."""
+import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -78,6 +79,12 @@ def check(folder):
             server.server_close()
             assert call("world.observe", **args)["code"] == "WORLD_UNAVAILABLE"
 
+    source = run_binding(folder)
+    with connect(config, source, "run_virtual_minute", {"world.observe", "world.subscribe", "world.query"}) as call:
+        successful(call, "world.observe", selection={"type": "work_order"}, limit=1)
+
+
+def run_binding(folder):
     db, settings = folder / "runs.sqlite", folder / "settings.sqlite"
     definition = scenario()
     save_json(folder / "scenario.json", definition)
@@ -86,12 +93,17 @@ def check(folder):
     with mcp(binary, "stdio", "--db", str(db), "--world-execute", "--production-site", "SITE-A",
              "--production-settings-db", str(settings)) as (call, _):
         run = successful(call, "open_scenario", scenario_id=definition["scenario_id"], version=1)["run_id"]
-    source = dict(kind="run", instance="line-A", db=str(db), run=run, site="SITE-A", settings=str(settings))
-    with connect(config, source, "run_virtual_minute", {"world.observe", "world.subscribe", "world.query"}) as call:
-        successful(call, "world.observe", selection={"type": "work_order"}, limit=1)
+    return dict(kind="run", instance="line-A", db=str(db), run=run, site="SITE-A", settings=str(settings))
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory))
-    print("PASS: run, external and snapshot isolation")
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--run-binding", type=Path, help="Generate a runnable isolated fixture in this folder")
+    args = cli.parse_args()
+    if args.run_binding:
+        args.run_binding.mkdir(parents=True, exist_ok=True)
+        save_json(args.run_binding / "mes.json", {"mes": run_binding(args.run_binding.resolve())})
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            check(Path(directory))
+        print("PASS: run, external and snapshot isolation")

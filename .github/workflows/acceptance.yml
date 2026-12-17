@@ -25,6 +25,7 @@ jobs:
           cargo build --locked --bin mom-mcp --example analysis_snapshot
           node scripts/check-default-start.mjs
           python3 -B scripts/check_world_adapter.py
+          node scripts/check-world-workspace.mjs
           node scripts/check-workbench-preheat.mjs
       - if: always()
         uses: actions/upload-artifact@v4

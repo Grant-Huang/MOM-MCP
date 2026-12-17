@@ -62,7 +62,7 @@ try {
   await writeFile(tokenFile,credential+"\n",{mode:0o600});
   const launcher = [join(root,"scripts/start_mom_mcp.py"),"--web-port","0","--mcp-port","0",
     "--snapshot",join(root,"fixtures/work-order-delay-demo.json"),"--mcp-host",publicHost];
-  const pair = start("python3",[...launcher,"--db","pilot.sqlite","--token-file",tokenFile]);
+  const pair = start("python3",["-B",...launcher,"--db","pilot.sqlite","--token-file",tokenFile]);
   const [web,mcp] = await Promise.all([
     listen(pair,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/),
     listen(pair,"stderr",/on (127\.0\.0\.1:\d+)\/MCP/),
@@ -124,7 +124,7 @@ try {
   await page.reload();
   await page.getByLabel("运行快照").selectOption(id);
   await page.getByText(/查看与发布不匹配/).waitFor();
-  await page.getByRole("link",{name:"MCP 接入"}).click();
+  await page.getByRole("link",{name:"世界接入"}).click();
   await page.reload();
   await page.getByText(/查看与发布不匹配/).waitFor();
   const summary = page.getByRole("region",{name:"来源与范围"});
@@ -145,19 +145,19 @@ try {
   updated.source = "odoo";
   const other = join(scratch,"other.json");
   await writeFile(other,JSON.stringify(updated));
-  const replacement = start("python3",[
+  const replacement = start("python3",["-B",
     ...launcher.map(value => value.endsWith("work-order-delay-demo.json") ? other : value),
     "--db","pilot.sqlite","--token-file",tokenFile,"--no-world-card-v1-2",
   ]);
   const nextWeb = await listen(replacement,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
-  await page.goto(nextWeb + "/#mcp?snapshot=" + id);
+  await page.goto(nextWeb + "/#world?snapshot=" + id);
   await summary.getByText("Odoo",{exact:true}).waitFor();
   assert.doesNotMatch(await summary.innerText(),/世界查询|OpenMES/);
   assert.notDeepEqual((await (await fetch(nextWeb+"/api/preheat/publication")).json()).id,publication.id);
   replacement.child.kill();
   assert.deepEqual(await replacement.exit,[0,null]);
 
-  const bad = start("python3",[...launcher,"--db","bad.sqlite","--token-file",join(scratch,"missing-token")]);
+  const bad = start("python3",["-B",...launcher,"--db","bad.sqlite","--token-file",join(scratch,"missing-token")]);
   // A rejected credential file must prevent paired startup.
   const [exitCode] = await once(bad.child,"close",{signal:AbortSignal.timeout(5000)});
   assert.equal(exitCode,1);
