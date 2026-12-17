@@ -26,6 +26,15 @@ pub(crate) const OBJECT_WORK_ORDER: &str = "work_order";
 pub(crate) const LIMIT_MIN: u64 = 1;
 /// Inclusive upper bound for world.observe / world.subscribe / archive page size.
 pub(crate) const PROTOCOL_LIMIT_MAX: u64 = 1000;
+/// 解析绑定作用域的事件游标：必须是 `<作用域别名>-<纯数字位置>`，作用域不符返回 None（#412）。
+fn parse_scoped_cursor(scope: &str, cursor: &str) -> Option<u64> {
+    let (prefix, position) = cursor.rsplit_once('-')?;
+    if prefix != scope || position.is_empty() || !position.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    position.parse::<u64>().ok()
+}
+
 /// Inclusive upper bound for manager desktop read page size (equipment / quality / warehouse / planning).
 pub(crate) const MANAGER_LIMIT_MAX: u64 = 100;
 /// 单次 observe 默认返回的工单数与协议允许的上限。
@@ -49,6 +58,7 @@ pub(crate) fn integer_card_param(name: &str, required: bool, min: u64, max: u64)
 pub struct World {
     scenarios: Scenarios,
     run: String,
+    cursor_scope: String,
     query_site: Option<String>,
     query_access: world_analysis::Access,
     reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
@@ -308,9 +318,24 @@ impl World {
                 disconnected_queries.push(SHIFT_CAPACITY);
             }
         }
+        // 事件游标绑定运行身份：别名取自单向哈希（稳定、跨运行可区分、不暴露内部路径或原始编号），
+        // 跨运行的旧游标一律 CURSOR_EXPIRED（#412）。
+        let cursor_scope: String = {
+            use sha2::{Digest, Sha256};
+            let material = match &reference_scope {
+                Some(scope) => format!("{}{run}", scope.cursor_scope_material()),
+                None => format!("cursor-scope:{run}"),
+            };
+            Sha256::digest(material.as_bytes())
+                .iter()
+                .take(6)
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
         let world = Self {
             scenarios,
             run,
+            cursor_scope,
             query_site: site.filter(|_| query_access.enabled()),
             query_access,
             reference_scope,
@@ -494,6 +519,12 @@ impl World {
                 mom_mcp::mes_world::complete_run_card(&mut result["capabilities"], site);
             }
         }
+        // 公开的来源实例别名：同一绑定稳定、不同运行可区分，不暴露内部路径或原始运行编号（#412）。
+        // 事件游标以此作用域为前缀，换运行后旧游标必然无法解析（CURSOR_EXPIRED）。
+        if !result["capabilities"]["source"].is_object() {
+            result["capabilities"]["source"] = json!({"system":"mom-mcp"});
+        }
+        result["capabilities"]["source"]["instance"] = json!(self.cursor_scope);
         result
     }
 
@@ -542,7 +573,8 @@ impl World {
         let mut out = json!({
             "ok": true, "protocol_version": PROTOCOL_VERSION,
             "objects": objects, "as_of": observed_at,
-            "cursor": cursor.to_string(), "consistency": "per_source",
+            "cursor": format!("{}-{cursor}", self.cursor_scope),
+            "consistency": "per_source",
         });
         if let Some(clock) = run["clock"].as_u64() {
             out["clock"] = clock.into();
@@ -567,13 +599,9 @@ impl World {
                 None => return Ok(fail("INVALID_ARGUMENT", "limit out of range")),
             },
         };
-        // 游标是不透明字符串；本实现内部是事件位置。无法识别的一律按过期处理，不当成功
-        let Some(after) = cursor
-            .chars()
-            .all(|c| c.is_ascii_digit())
-            .then(|| cursor.parse::<u64>().ok())
-            .flatten()
-        else {
+        // 游标绑定本连接的运行与数据源（#412）：格式为 `<运行作用域别名>-<事件位置>`。
+        // 作用域不符或无法识别的一律按过期处理，不当成功；客户端应重新 observe。
+        let Some(after) = parse_scoped_cursor(&self.cursor_scope, cursor) else {
             return Ok(fail("CURSOR_EXPIRED", "cursor not recognised"));
         };
         // 经专用入口读取：不受公开网关 `after ≤ 10000` 的限制，长运行也能续读

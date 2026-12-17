@@ -114,7 +114,7 @@ small, .muted { color: var(--muted) }
 .card-head { display: flex; justify-content: space-between; align-items: start; gap: 12px }
 .metric { display: block; height: 100% }
 .metric:hover { border-color: #93b1f2 }
-.metric span, .metric small { display: block }
+.metric span, .metric small { display: block; white-space: normal; overflow-wrap: anywhere }
 .metric strong { display: block; margin: 5px 0; font-size: 26px; letter-spacing: -.045em; font-variant-numeric: tabular-nums }
 .context, .actions, .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
 .context { justify-content: space-between; border: 1px solid var(--line); background: white; padding: 8px 12px; border-radius: 8px; margin-bottom: 14px }
