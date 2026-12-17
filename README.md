@@ -1,6 +1,6 @@
 # MOM-MCP
 
-开工、评审和部署前阅读[设计宪章](docs/DESIGN_CHARTER.md)。
+参与开发、评审、测试或部署前，请先读适用于人和 Agent 的五项规则及验收方法。 [设计宪章](docs/DESIGN_CHARTER.md)
 
 MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统）、ERP（企业资源计划）和经审核的第三方 MCP 来源映射为一致的业务能力，并保留来源、权限、时间窗和证据。客户可通过普通 MCP 工具接入。支持 v1.2 的客户端可读取默认提供的世界能力卡片，发现连接上已启用的工单业务能力。 [架构设计](docs/DESIGN.md#适配器与组件边界) · [三源分析覆盖](docs/acceptance/NATIVE_ANALYSIS_READS.md)
 
@@ -19,12 +19,12 @@ python3 scripts/start_mom_mcp.py \
   --mcp-host mom.example.com
 ```
 
-- 「接入外部系统」和一级「世界接入」显示 MES、ERP 的来源、能力、发布和诊断。部署方用 `--binding` 启动获批来源，可同时指定独立 ERP 绑定。开发探针位于系统管理。参见[核验并发布绑定](docs/WORLD_PROTOCOL.md#世界接入工作空间)。
-- 首页和「世界接入」分别列出当前或最近预热任务、正在查看的验收快照和联合发布的工单快照。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
-- 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「实验验收」和「系统管理」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
+- 世界接入通过联合启动核对 MES、ERP 的来源与诊断。部署方用 `--binding` 启动获批来源，可同时指定独立 ERP 绑定。 [核验并发布绑定](docs/WORLD_PROTOCOL.md#世界接入工作空间)
+- 「对照与运营分析」和「MCP 接入」分别列出当前或最近预热任务、正在查看的验收快照和联合发布的工单快照。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
+- 本机默认打开「系统概览」。沿左栏进入「世界接入」核对授权来源、能力及发布，进入「仿真建模」查看 W-A 工厂和场景模板，或到「模拟实验室」创建实验。概览列出最近实验、预热任务与待处理问题。「系统管理」收纳高级验收，「帮助」提供项目说明。窄屏使用「展开导航」查看文字菜单。以 `--settings-site SITE-A` 启动后，仿真建模会提供获准站点的设置入口。 [导航与页面映射](docs/ANALYSIS_WORKBENCH_DESIGN.md#工作空间导航)
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
-- 快照中的指标标明实测、推导、预设或未知。Odoo 和 OpenMES 隔离预热的完工读回无法证明一次通过率或缺料工单数，首页和下钻均显示未知。
+- 快照中的指标标明实测、推导、预设或未知。Odoo 和 OpenMES 隔离预热的完工读回无法证明一次通过率或缺料工单数，运营分析和下钻均显示未知。
 - W-A 离线预热按检查点续跑，可对账 90 天小时历史与 83 天小时加 7 天分钟历史。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
 - 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 7 天预热（Carbon 写入待接入，上限同样按 7 天预留）。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
@@ -185,7 +185,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 
 ## P1 场景工具
 
-从首页进入「场景验收台」，加载 CNC、SMT 或按单装配夹具。每次打开生成独立的 `run_id`；切换后可重新搜索并复查各自的物料状态。P2 的虚拟时间由服务端持有，按评测控制请求和模型规则推进。
+从「系统管理」进入「场景验收台」，加载 CNC、SMT 或按单装配夹具。每次打开生成独立的 `run_id`；切换后可重新搜索并复查各自的物料状态。P2 的虚拟时间由服务端持有，按评测控制请求和模型规则推进。
 
 隔离测试可使用 [P1 示例配置](config/agentnexus.p1.toml) 启用场景工具。正式宿主使用 `stdio --world-read-only` 和私有的 `stdio --world-execute`，调用参数见 [接入设计](docs/DESIGN.md#mcp-与运行实例)。可信调用端可用 `register-scenario` 注册定义：
 

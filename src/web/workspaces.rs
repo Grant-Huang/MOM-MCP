@@ -10,7 +10,7 @@ pub(super) fn router(ui: super::Ui) -> Router {
             "/world",
             get(move || async move {
                 ui.page(
-                    include_str!("../../web/workspaces.html"),
+                    include_str!("../../web/workbench.html"),
                     "domains",
                     "世界接入 / 业务域与来源",
                     false,
@@ -25,6 +25,21 @@ pub(super) fn router(ui: super::Ui) -> Router {
                     "factory",
                     "仿真建模 / 工厂结构",
                     false,
+                )
+            }),
+        )
+        .route(
+            "/modeling/template.json",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            "attachment; filename=wa-cnc.json",
+                        ),
+                    ],
+                    SCENARIO,
                 )
             }),
         )
@@ -48,7 +63,10 @@ pub(super) fn router(ui: super::Ui) -> Router {
                 )
             }),
         )
-        .route("/api/workspaces", get(move || async move { capabilities(ui) }))
+        .route(
+            "/api/workspaces",
+            get(move || async move { capabilities(ui) }),
+        )
         .route_layer(middleware::from_fn(super::preheat::local_only))
 }
 

@@ -45,7 +45,8 @@ impl Ui {
         } else {
             match page {
                 "world" | "domains" | "capabilities" | "mcp" | "diagnostics" => "world",
-                "modeling" | "factory" | "rules" | "templates" | "versions" | "des" | "settings" => "modeling",
+                "modeling" | "factory" | "rules" | "templates" | "versions" | "des"
+                | "settings" => "modeling",
                 "lab" | "home" | "verify" | "evidence" => "lab",
                 "system" => "system",
                 _ => "overview",
@@ -69,8 +70,14 @@ impl Ui {
             .replace("{{lab-hidden}}", hidden(mode == "lab"))
             .replace("{{system-hidden}}", hidden(mode == "system"))
             .replace("{{workbench-hidden}}", hidden(self.workbench))
-            .replace("{{settings-hidden}}", hidden(self.workbench && self.settings))
-            .replace("{{legacy-settings-hidden}}", hidden(!self.workbench && self.settings));
+            .replace(
+                "{{settings-hidden}}",
+                hidden(self.workbench && self.settings),
+            )
+            .replace(
+                "{{legacy-settings-hidden}}",
+                hidden(!self.workbench && self.settings),
+            );
         Html(
             body.replace("<!-- ui-shell -->", &shell)
                 .replace("<!-- /ui-shell -->", "</div></div>"),
@@ -456,7 +463,11 @@ pub async fn serve(
                         .ui
                         .page(
                             &page,
-                            "settings",
+                            if bridge.ui.workbench {
+                                "settings"
+                            } else {
+                                "acceptance-settings"
+                            },
                             if bridge.ui.workbench {
                                 "仿真建模 / 站点设置"
                             } else {

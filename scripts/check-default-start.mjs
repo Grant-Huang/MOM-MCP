@@ -68,7 +68,7 @@ try {
     listen(pair,"stderr",/on (127\.0\.0\.1:\d+)\/MCP/),
   ]);
   const homepage = await (await fetch(web+"/")).text();
-  assert.match(homepage,/<title>MOM-MCP · 运营工作台<\/title>/);
+  assert.match(homepage,/<title>MOM-MCP · 系统概览<\/title>/);
   assert.match(homepage,/href="\/about"/);
   assert.match(await (await fetch(web+"/about")).text(),/<title>MOM-MCP · 制造场景模拟<\/title>/);
   assert.deepEqual(await (await fetch(web+"/api/preheat/jobs")).json(),[]);
@@ -76,6 +76,7 @@ try {
   assert.equal((await fetch(mcp+"/api/preheat/jobs")).status,404);
   assert.equal((await fetch(mcp+"/api/experiments")).status,404);
   assert.equal((await fetch(mcp+"/lab")).status,404);
+  assert.equal((await fetch(mcp+"/api/workspaces")).status,404);
   assert.equal((await fetch(mcp+"/ui.css")).status,404);
   assert.equal((await fetch(web+"/ui/fonts/not-a-font.woff2")).status,404);
   assert.equal((await fetch(web+"/settings")).status,404);
@@ -123,7 +124,7 @@ try {
     if (job.phase === "failed") throw Error("Preheat failed");
     return job.phase === "accepted";
   },id);
-  await page.reload();
+  await page.goto(web + "/#home");
   await page.getByLabel("运行快照").selectOption(id);
   await page.getByText(/查看与发布不匹配/).waitFor();
   await page.getByRole("link",{name:"世界接入"}).click();
