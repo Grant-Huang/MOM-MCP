@@ -57,11 +57,20 @@ impl Probe {
         production: Option<crate::production_settings::Source>,
         run: String,
         query_access: crate::world_analysis::Access,
+        unified: bool,
     ) -> anyhow::Result<Self> {
         let scenarios = crate::scenario::Scenarios::new(db.clone(), production)?;
+        let reference_scope = unified
+            .then(|| mom_mcp::mes_world::ReferenceScope::run(&db, &run))
+            .transpose()?;
         Ok(Self {
             scenarios: None,
-            world: Some(crate::world::World::new(scenarios, run, query_access)?),
+            world: Some(crate::world::World::new(
+                scenarios,
+                run,
+                query_access,
+                reference_scope,
+            )?),
             db,
             response_delay_ms: 0,
         })

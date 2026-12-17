@@ -124,6 +124,20 @@ enum Mode {
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
+    /// Serve one read-only MES world over stdio, backed by an authorized snapshot or site-bound run.
+    MesWorld {
+        /// Path to the authorized JSON snapshot.
+        #[arg(long, conflicts_with_all = ["db", "world_run", "production_site", "production_settings_db", "production_start"])]
+        snapshot: Option<PathBuf>,
+        /// Run database when serving a site-bound run.
+        #[arg(long, required_unless_present = "snapshot", requires_all = ["world_run", "production_site"])]
+        db: Option<PathBuf>,
+        /// Run authorized for this connection.
+        #[arg(long, requires = "db")]
+        world_run: Option<String>,
+        #[command(flatten)]
+        production: production_settings::ProductionArgs,
+    },
     /// Serve a read-only Odoo World Protocol world on stdin and stdout.
     OdooWorldStdio {
         /// Odoo origin (HTTPS, or HTTP on a loopback address).
@@ -252,6 +266,7 @@ async fn main() -> anyhow::Result<()> {
                         shift_capacity: false,
                         planning_events: false,
                     },
+                    false,
                 )?
                 .serve(rmcp::transport::stdio())
                 .await?
@@ -281,6 +296,32 @@ async fn main() -> anyhow::Result<()> {
                 production,
                 world_read_run,
                 world_quality_analysis,
+            )?
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
+        }
+        Mode::MesWorld {
+            snapshot,
+            db,
+            world_run,
+            production,
+        } => {
+            if let Some(snapshot) = snapshot {
+                return mom_mcp::analysis_snapshot::serve_world(&snapshot).await;
+            }
+            probe::Probe::world(
+                db.expect("run mode requires a database"),
+                production.source(),
+                world_run.expect("run mode requires a run"),
+                world_analysis::Access {
+                    analysis: true,
+                    equipment: true,
+                    shift_capacity: false,
+                    planning_events: false,
+                },
+                true,
             )?
             .serve(rmcp::transport::stdio())
             .await?

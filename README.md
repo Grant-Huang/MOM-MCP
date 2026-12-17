@@ -87,27 +87,39 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 ### AgentPod 接入方式
 
-标准输入输出（stdio）是 AgentPod 启动本机子进程并与它交换请求的方式。先根据用途选择可执行文件。
+AgentPod 的 `mes` 域只配置一个连接。标准入口为 `mom-mcp mes-world`，部署方为该连接选择授权快照或绑定运行。
 
 | 目的 | AgentPod 配置 | 数据输入 |
 | --- | --- | --- |
 | 远程查询工单快照 | 配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。 | 部署方提供已授权的 JSON 快照，HTTP 工单连接默认提供 v1.2 卡片。 |
-| 在本机查询工单快照 | `command` 指向 `analysis_snapshot`，`args` 为 `["<授权快照.json>", "--world-card-v1-2"]`。 | 已授权的 JSON 快照。用 `world.describe` 和 `world.query` 查工单及迟交证据。 |
+| 本机 `mes` 世界，授权快照 | `command` 指向 `mom-mcp`，`args` 为 `["mes-world", "--snapshot", "<授权快照.json>"]`。 | 已授权的 JSON 快照，按墙钟读取工单和迟交证据。 |
+| 本机 `mes` 世界，绑定运行 | `command` 指向 `mom-mcp`，`args` 从 `mes-world --db <运行库> --world-run <运行ID>` 开始，并提供 `--production-site` 和 `--production-settings-db`。 | 冻结站点和单个运行，按运行虚拟分钟读取已接入的制造能力。 |
 | 观察模拟运行、续读事件 | `command` 指向 `mom-mcp`，`args` 从 `stdio` 开始，按下方对应的运行类型填写。 | 包含该运行的 SQLite 数据库和实际运行 ID。用 `world.describe`、`world.observe`、`world.subscribe`。 |
 | 观察 Odoo 工单或读取 ERP 库存/用料 | `command` 指向 `mom-mcp`，`args` 从 `odoo-world-stdio` 开始，绑定 URL、数据库、`--company-id`；双身份时分别加 `--world-domain mes` / `erp`，并用 `--token-env` 指向各自只读令牌。 | 部署方提供的 Odoo JSON-2 只读账号。默认入口只观察工单；`erp` 入口另用 `world.query` 读库存行与计划用料。 [Odoo 入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口) |
 
-先在仓库根目录构建两个可执行文件：
+在仓库根目录构建统一入口。
 
 ```sh
-cargo build --locked --bin mom-mcp --example analysis_snapshot
+cargo build --locked --bin mom-mcp
 ```
+
+旧快照和 HTTP 启动方式继续使用 `cargo build --locked --example analysis_snapshot` 构建的可执行文件。
 
 **查询已授权的工单快照。** 本机示例使用脱敏快照，部署时替换成实际授权的 JSON 文件。
 
 ```sh
-target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
-  --world-card-v1-2
+target/debug/mom-mcp mes-world --snapshot fixtures/work-order-delay-demo.json
 ```
+
+**查询已绑定站点的运行。** 使用同一个子命令并替换为运行配置。
+
+```sh
+target/debug/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
+  --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
+  --production-settings-db /srv/mom-mcp/site-settings.sqlite3
+```
+
+两种配置返回同一套操作 ID。来源缺失的能力显示为 `not_connected`。迁移时，把旧的两个本地 `mes` 配置替换为所选的一条，并重新查找工单以取得该来源的引用。现有 `analysis_snapshot`、HTTP 及基础 `stdio` 启动方式仍可服务原调用方。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界)
 
 **观察未绑定站点的模拟运行。** 将 `MOM_UNBOUND_RUN_ID` 设为该数据库中已创建的未绑定运行 ID，并替换数据库路径。
 
@@ -126,7 +138,7 @@ target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
 
 站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
 
-需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询，避免为同一 `mes` 域挂两个世界。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照)
+需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照)
 
 班次产能和设备日历查询可显式要求报告已授权且完整提交的无活动窗口，便于部署时区分空窗和不可见范围。空窗报告仅依据可归属到该窗口的已提交活动。 [空窗查询约定](docs/WORLD_PROTOCOL.md#已授权窗口无生产活动)
 

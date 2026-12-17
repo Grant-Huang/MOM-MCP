@@ -130,3 +130,12 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 回传每项的通过、失败、阻塞或未执行状态，并附 MOM-MCP 与 AgentPod 版本、上游版本、时间、经脱敏的请求及结果、必要的截图或日志和复跑条件。D8 同时记录启用的开关、运行所属站点、场景版本以及允许与拒绝的实际回包。凭据留在部署方密钥设施，样本使用获授权或脱敏记录。任一部署项缺少前置条件时标为阻塞，保留本地验收结果供对照。
 
 D9 另附实际端点和模型档位、片数与片长、引文匹配分子和分母、按次的结束原因与 Token，以及至少一个成功和一个拒绝的桌面调用记录。真实部署结果与受控故障结果分别注明环境。只回传脱敏轨迹和用量，不记录密钥或完整原文。
+
+## 单一制造执行世界的 AgentPod 验收
+
+1. 将期望的快照或绑定运行按 [README 启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) 配成唯一的 `mes` 连接。分别用两套来源配置复跑。
+2. 用 `world.describe` 核对 `domain.id: "mes"` 和完整操作 ID。来源未提供的操作标为 `not_connected` 和 `source_lacks_capability`。
+3. 用 `mes.work_order.find` 查已知工单号，再将返回的引用交给 `mes.work_order.read_delay`。核对状态条与 `data.time_base` 一致，快照为 `wall_clock`，运行是 `run_virtual_minute`。
+4. 切换配置后，旧引用应被拒绝。同一工单号在两个来源都存在时，当前连接只返回所选来源的证据。重新查找后可以读当前来源。
+
+MOM-MCP 的协议覆盖由 [P25-55](P25.md#单一制造执行世界) 验证。实际部署验收使用目标环境的授权快照、运行和 AgentPod 配置。

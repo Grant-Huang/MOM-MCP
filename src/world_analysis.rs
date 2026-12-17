@@ -6,39 +6,16 @@ use chrono::NaiveDate;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{scenario::Scenarios, shift_capacity};
 
 pub(crate) const QUERY: &str = "world.query";
-pub(crate) const ORDER: &str = "mes.work_order.read_plan";
-pub(crate) const ORDER_LABEL: &str = "读取工单计划与交期";
-pub(crate) const FIND: &str = "mes.work_order.find";
-pub(crate) const FIND_LABEL: &str = "查找工单";
-pub(crate) const DELAY: &str = "mes.work_order.read_delay";
-pub(crate) const DELAY_LABEL: &str = "读取工单迟交证据";
-pub(crate) const STANDARD: &str = "mes.production.read_cycle_standard";
-pub(crate) const STANDARD_LABEL: &str = "读取标准节拍";
-pub(crate) const CALENDAR: &str = "mes.equipment.read_calendar";
-pub(crate) const CALENDAR_LABEL: &str = "读取设备计划日历";
-pub(crate) const EQUIPMENT: &str = "mes.equipment.list";
-pub(crate) const EQUIPMENT_LABEL: &str = "列出设备";
-pub(crate) const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
+pub(crate) use mom_mcp::mes_world::{
+    Access, CALENDAR, CALENDAR_LABEL, DELAY, DELAY_LABEL, EQUIPMENT, EQUIPMENT_LABEL, FIND,
+    FIND_LABEL, ORDER, ORDER_LABEL, SHIFT_CAPACITY_LABEL, STANDARD, STANDARD_LABEL,
+};
+use mom_mcp::mes_world::{RUN_TIME_BASE, ReferenceScope};
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-
-#[derive(Clone, Copy)]
-pub(crate) struct Access {
-    pub analysis: bool,
-    pub equipment: bool,
-    pub shift_capacity: bool,
-    pub planning_events: bool,
-}
-
-impl Access {
-    pub(crate) fn enabled(self) -> bool {
-        self.analysis || self.equipment
-    }
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -299,7 +276,12 @@ fn parse<T: DeserializeOwned>(value: &Value) -> Option<T> {
     serde_json::from_value(value.clone()).ok()
 }
 
-fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
+fn read_for(
+    access: Access,
+    operation: &str,
+    args: &Value,
+    scope: Option<&ReferenceScope>,
+) -> Option<Read> {
     match operation {
         shift_capacity::OPERATION if access.shift_capacity => {
             let args: shift_capacity::Selection = parse(args)?;
@@ -323,8 +305,12 @@ fn read_for(access: Access, operation: &str, args: &Value) -> Option<Read> {
         }
         DELAY if access.analysis => {
             let args: DelayArgs = parse(args)?;
-            identifier(&args.reference).then_some(Read::Delay {
-                reference: args.reference,
+            let reference = match scope {
+                Some(scope) => scope.resolve(&args.reference)?,
+                None => &args.reference,
+            };
+            identifier(reference).then(|| Read::Delay {
+                reference: reference.to_owned(),
             })
         }
         STANDARD if access.analysis => {
@@ -359,6 +345,7 @@ pub(crate) fn call(
     run: &str,
     access: Access,
     args: &Map<String, Value>,
+    scope: Option<&ReferenceScope>,
     now: impl FnOnce() -> String,
 ) -> anyhow::Result<Value> {
     let invalid = || error("INVALID_ARGUMENT", "Invalid operation or arguments");
@@ -371,11 +358,11 @@ pub(crate) fn call(
     };
     let Some(read) = args
         .get("arguments")
-        .and_then(|args| read_for(access, operation, args))
+        .and_then(|args| read_for(access, operation, args, scope))
     else {
         return Ok(invalid());
     };
-    let Some(data) = scenarios.read_world_analysis(run, read)? else {
+    let Some(mut data) = scenarios.read_world_analysis(run, read)? else {
         return Ok(error("NOT_VISIBLE", "Production record is not visible"));
     };
     if data["error"] == "INVALID_ARGUMENT" {
@@ -401,7 +388,18 @@ pub(crate) fn call(
     } else {
         now()
     };
-    let result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,"data":data,"truncated":false});
+    if let Some(scope) = scope {
+        if matches!(operation, FIND | DELAY)
+            && let Some(reference) = data["reference"].as_str()
+        {
+            data["reference"] = json!(scope.issue(reference));
+        }
+        data["time_base"] = json!(RUN_TIME_BASE);
+    }
+    let mut result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,"data":data,"truncated":false});
+    if scope.is_some() {
+        result["time_base"] = json!(RUN_TIME_BASE);
+    }
     if serde_json::to_vec(&result)?.len() > MAX_RESPONSE_BYTES {
         return Ok(error(
             "WORLD_UNAVAILABLE",
@@ -425,306 +423,6 @@ pub(crate) fn query_tool() -> Tool {
     tool
 }
 
-fn text_param(name: &str) -> Value {
-    json!({"name":name,"type":"string","required":true,"max_length":128})
-}
-
-fn empty_window_param() -> Value {
-    json!({"name":"report_empty_window","type":"boolean","required":false,
-        "description":"仅在已授权且完整提交的窗口无活动时返回 NO_DATA_IN_WINDOW"})
-}
-
-fn field(name: &str, kind: &str, meaning: &str, nullable: bool) -> Value {
-    json!({"name":name,"type":kind,"meaning":meaning,"nullable":nullable})
-}
-
-fn operation(
-    site: &str,
-    id: &str,
-    label: &str,
-    capability: &str,
-    parameters: Value,
-    fields: Value,
-) -> Value {
-    json!({"id":id,"label":label,"kind":"query","capability":capability,"status":"enabled",
-        "parameters":parameters,"fields":fields,"freshness":{"mode":"live"},
-        "scope":{"limits":[{"dimension":"site","value":site,"enforcement":"binding"},
-            {"dimension":"run","enforcement":"binding"}]}})
-}
-
 pub(crate) fn extend_card(capabilities: &mut Value, site: &str, access: Access) {
-    capabilities["card_version"] = json!("1.2");
-    capabilities["domain"] = json!({"id":"mes","label":"制造执行"});
-    capabilities["source"] = json!({"system":"mom-mcp","label":"MOM-MCP",
-        "version":env!("CARGO_PKG_VERSION"),"mapping_version":"production-reads-v1"});
-    capabilities["identifiers"] = json!([]);
-    // Explicitly keep the observation and subscription operations available on the upgraded card.
-    let mut operations = vec![
-        json!({"id":"mes.work_order.observe_get","label":"观察指定工单","kind":"observe","capability":"work_order","object_type":"work_order","mode":"get","status":"enabled"}),
-        json!({"id":"mes.work_order.observe_list","label":"观察工单列表","kind":"observe","capability":"work_order","object_type":"work_order","mode":"list","status":"enabled"}),
-        json!({"id":"mes.events.subscribe","label":"续读制造事件","kind":"subscribe","capability":"events","event_kinds":[
-            "work_order_arrival","cnc_equipment_stopped","cnc_repair_started","cnc_repair_completed",
-            "cnc_component_health_warning","cnc_changeover_started","cnc_changeover_completed"
-        ],"status":"enabled"}),
-    ];
-    if access.planning_events {
-        let event_kinds = operations[2]["event_kinds"].as_array_mut().unwrap();
-        event_kinds.extend(crate::planning_facts::EVENTS.map(Value::from));
-        capabilities["event_kinds"] = json!(event_kinds);
-    }
-    if access.shift_capacity {
-        let mut capacity = operation(
-            site,
-            shift_capacity::OPERATION,
-            SHIFT_CAPACITY_LABEL,
-            "shift_capacity",
-            json!([
-                text_param("line"),
-                text_param("shift"),
-                text_param("local_date"),
-                empty_window_param()
-            ]),
-            json!([
-                field("shift", "object", "班次起止时刻与站点时区", false),
-                field(
-                    "shiftEventCursor",
-                    "string",
-                    "从班次起点续读本运行的事件游标",
-                    true
-                ),
-                field("demand", "object", "已登记需求与计划版本", false),
-                field("processes", "array", "工序及已登记标准工时", false),
-                field("devices", "array", "设备与已提交日历扣减", false),
-                field("personnel", "object", "已登记班组人数与资格", true),
-                field("currentAllocation", "object", "已登记的班次分配", true)
-            ]),
-        );
-        capacity["produces"] = json!(shift_capacity::CONTRACT);
-        operations.push(capacity);
-    }
-    if access.analysis {
-        let mut find = operation(
-            site,
-            FIND,
-            FIND_LABEL,
-            "work_order",
-            json!([{
-                "name":"order_number","type":"string","required":true,"max_length":64,
-                "description":"完整工单号"
-            }]),
-            json!([
-                field(
-                    "reference",
-                    "string",
-                    "绑定运行内的工单引用，仅用于本连接传递",
-                    false
-                ),
-                field(
-                    "work_order",
-                    "string",
-                    "来源显示的工单号，供用户核对",
-                    false
-                ),
-                field(
-                    "line",
-                    "string",
-                    "工单产线别名；绑定运行暂无此证据时为 null",
-                    true
-                ),
-                field("site", "string", "连接绑定站点", false),
-                field("source", "string", "业务来源", false),
-                field(
-                    "committed_minute",
-                    "integer",
-                    "运行已提交水位，按虚拟分钟计",
-                    false
-                )
-            ]),
-        );
-        let mut delay = operation(
-            site,
-            DELAY,
-            DELAY_LABEL,
-            "work_order",
-            json!([{
-                "name":"reference","type":"string","required":true,"max_length":128,
-                "description":"查找工单返回的引用",
-                "from":{"operation":FIND,"field":"reference"}
-            }]),
-            json!([
-                field("reference", "string", "绑定运行内的工单引用", false),
-                field("site", "string", "连接绑定站点", false),
-                field("source", "string", "业务来源", false),
-                field(
-                    "committed_minute",
-                    "integer",
-                    "计算迟交所用的已提交水位",
-                    false
-                ),
-                field(
-                    "time_base",
-                    "string",
-                    "时间基；绑定运行固定为 run_virtual_minute",
-                    false
-                ),
-                field(
-                    "evidence",
-                    "object",
-                    "迟交证据。时间以运行虚拟分钟计；stops 为 null 表示工单停工史不可用",
-                    false
-                ),
-                field(
-                    "evidence.due.production.deadline_minute",
-                    "integer",
-                    "有效交期，按运行虚拟分钟计",
-                    true
-                ),
-                field(
-                    "evidence.due.production.completed_minute",
-                    "integer",
-                    "合格完工分钟；缺证据时为 null",
-                    true
-                ),
-                field(
-                    "evidence.due.outcome",
-                    "string",
-                    "按交期与完工记录计算的状态",
-                    false
-                ),
-                field(
-                    "evidence.late_seconds",
-                    "integer",
-                    "由超期分钟换算的秒数；缺交期或完工证据时为 null",
-                    true
-                ),
-                field(
-                    "evidence.stop_evidence_status",
-                    "string",
-                    "工单停工记录可用状态；绑定运行固定为 unavailable",
-                    false
-                ),
-                field(
-                    "evidence.missing",
-                    "array",
-                    "当前回包缺少、且未估算的证据项",
-                    false
-                ),
-                field(
-                    "evidence.root_cause",
-                    "string",
-                    "停工记录不单独证明迟交根因",
-                    false
-                )
-            ]),
-        );
-        find["maturity"] = json!("prototype");
-        delay["maturity"] = json!("prototype");
-        operations.extend([
-            find,
-            delay,
-            operation(
-                site,
-                ORDER,
-                ORDER_LABEL,
-                "work_order",
-                json!([
-                    text_param("work_order"), {"name":"at_minute","type":"integer","required":false}
-                ]),
-                json!([
-                    field("work_order", "string", "工单编号", false),
-                    field("planned_quantity", "integer", "计划生产数量", false),
-                    field("quantity_unit", "string", "计划数量单位", false),
-                    field("priority", "integer", "当前已提交优先级", false),
-                    field("due_minute", "integer", "有效交期，按运行虚拟分钟计", true),
-                    field(
-                        "time_base",
-                        "string",
-                        "时间基；绑定运行固定为 run_virtual_minute",
-                        false
-                    )
-                ]),
-            ),
-            operation(
-                site,
-                STANDARD,
-                STANDARD_LABEL,
-                "production_standard",
-                json!([
-                    text_param("equipment_class"),
-                    text_param("operation"),
-                    text_param("route_version")
-                ]),
-                json!([
-                    field(
-                        "standard_cycle_seconds",
-                        "integer",
-                        "已批准标准循环秒数",
-                        true
-                    ),
-                    field("cycle_quantity", "integer", "每循环计划产出", true),
-                    field("quantity_unit", "string", "循环产出单位", true),
-                    field(
-                        "standard_source_ref",
-                        "string",
-                        "已批准的工艺标准版本",
-                        true
-                    )
-                ]),
-            ),
-            operation(
-                site,
-                CALENDAR,
-                CALENDAR_LABEL,
-                "equipment_calendar",
-                json!([
-                    text_param("equipment_id"),
-                    text_param("local_date"),
-                    empty_window_param()
-                ]),
-                json!([
-                    field("equipment_id", "string", "设备编号", false),
-                    field("timezone", "string", "冻结站点时区", false),
-                    field(
-                        "shift_windows",
-                        "array",
-                        "当地日期内的班次窗口，按运行分钟计",
-                        false
-                    ),
-                    field(
-                        "planned_stop_windows",
-                        "array",
-                        "当地日期内的计划停机窗口，按运行分钟计",
-                        true
-                    )
-                ]),
-            ),
-        ]);
-    }
-    if access.equipment {
-        operations.push(operation(
-            site,
-            EQUIPMENT,
-            EQUIPMENT_LABEL,
-            "equipment",
-            json!([]),
-            json!([
-                field("run_id", "string", "绑定运行编号", false),
-                field("equipment", "array", "按设备编号排序的设备清单", false),
-                field("equipment.equipment_id", "string", "设备编号", false),
-                field(
-                    "equipment.equipment_type",
-                    "string",
-                    "核准配置中的机型",
-                    true
-                ),
-                field("equipment.work_center_id", "string", "所属工位编号", false)
-            ]),
-        ));
-    }
-    capabilities["operations"] = json!(operations);
-    let revision: String = Sha256::digest(capabilities.to_string())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    capabilities["card_revision"] = json!(revision);
+    mom_mcp::mes_world::extend_run_card(capabilities, site, access, &crate::planning_facts::EVENTS);
 }

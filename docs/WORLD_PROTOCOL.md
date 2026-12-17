@@ -101,6 +101,16 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 - 底层读取失败统一报 `WORLD_UNAVAILABLE`，不透传内部细节，也不以缓存或空结果顶替。
 - 与 `--scenario-tools`、`--world-read-only`、`--world-execute`、`--control-tools`、`--world-read-run` 互斥。
 
+### 单一制造执行世界
+
+AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方为该进程指定 `--snapshot <授权 JSON>`，或同时指定 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。启动时拒绝混用配置。查找只在当前配置的来源执行。跨来源的同号工单由部署方选择哪个来源作为当前连接的业务依据。同一来源的多条可见同号记录仍按原约定拒绝歧义。
+
+两种来源使用相同的 `mes` 域及操作 ID 集合，覆盖工单查找、迟交、计划、单条和列表观察、设备清单、设备日历、标准节拍、班次产能和事件订阅。来源或当前运行缺少的操作保留在卡片中，标为 `not_connected`，原因是 `source_lacks_capability`。直接尝试该能力也会返回 `UNSUPPORTED_CAPABILITY`。快照继续读取授权的工单投影，运行从其冻结站点和定义读取。
+
+成功响应带 `time_base`。快照为 `wall_clock`，运行是 `run_virtual_minute`，站点日历仍可附带按冻结时区投影的日期和时刻。工单查找及迟交也在 `data.time_base` 声明时间基，供 AgentPod 状态条读取。查找返回的 `reference` 仅可在同一授权快照或同一绑定运行用于迟交读取。变更来源或替换快照后重新查找。跨来源引用返回 `INVALID_ARGUMENT`。
+
+原 `analysis_snapshot` 命令、HTTP 工单接口和 `mom-mcp stdio` 参数继续支持各自原有调用方。AgentPod 迁移时将旧的两个 `mes` 连接替换成所选的一条，无需更改客户端代码。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
+
 ### 绑定运行的分析查询
 
 在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。基础连接默认使用三个只读工具，设备清单可独立启用。
