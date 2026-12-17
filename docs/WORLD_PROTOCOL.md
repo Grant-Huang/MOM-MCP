@@ -4,7 +4,7 @@
 
 | 用途 | 服务入口 | 握手预期 |
 | --- | --- | --- |
-| AgentPod 制造执行 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>`，提供冻结站点及设置库。 | `mes` 域，卡片 v1.2，可观察、续读及执行已开放的命名查询。 |
+| AgentPod 制造执行 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>`，提供冻结站点及设置库。默认 stdio，加 HTTP 参数可经 TLS 代理远程使用。 | `mes` 域，卡片 v1.2，可观察、续读及执行已开放的命名查询。 |
 | 公网授权工单快照 | `analysis_snapshot` HTTP 发布 `/mcp` 和 `/MCP`，客户端使用集成令牌。 | 卡片 v1.2，支持工单查找与迟交查询。 |
 | 运维观察模拟运行、续读事件 | `mom-mcp stdio --db <运行库> --world-protocol --world-run <运行ID>`。 | 基础卡片，提供 `world.observe` 与 `world.subscribe`。绑定站点时可开启设备清单。 |
 | 受信执行及管理者读取 | 部署方启动 `mom-mcp stdio --db <运行库> --world-execute` 并提供站点设置。 | 部署方推进或读取运行。管理者只读调用返回协议信封。 |
@@ -109,6 +109,14 @@ AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方启动�
 能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。
 
 成功响应的 `time_base` 为 `run_virtual_minute`。命名查询也在 `data.time_base` 声明时间基，站点日历和班次快照可附带按冻结时区投影的日期和时刻。工单查找给出的 `reference` 只适用于该运行库中的绑定运行。跨运行引用返回 `INVALID_ARGUMENT`。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
+
+#### 绑定运行的 Streamable HTTP
+
+`mes-world` 加 `--http-listen 127.0.0.1:<端口> --http-token-file <文件>` 启动 HTTP，`--http-host <公网域名>` 可额外允许代理转发的 Host。端点只监听回环，只提供 `/mcp` 和 `/MCP`。服务逐请求校验专用 Bearer 令牌，文件须为私有权限并包含 64 个十六进制字符。缺失与错误令牌返回相同的 401。带 `Origin` 的请求返回 403，响应使用 `Cache-Control: no-store`。
+
+HTTP 和 stdio 使用相同的运行绑定、v1.2 卡片、命名查询与 `run_virtual_minute` 时间基。HTTP 是无状态传输，无 `Mcp-Session-Id`。同一绑定进程的不同已认证客户端可使用同一个查找引用。引用按数据库规范路径和运行编号确定，重启后只要仍绑定同一数据库路径及运行即可使用。引用格式无效或来自另一绑定时返回 `INVALID_ARGUMENT`。通过引用选中的记录不可见或运行已关闭时返回 `NOT_VISIBLE`。客户端可在当前连接重新查找再读取。
+
+HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线、班次、当地日期、空窗选项和设备日历的设备、日期、空窗选项均可按卡片参数在限额内传入。限额针对整个 JSON-RPC 请求体。 [公网部署](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#运行入口的-http-发布)
 
 ### 统一入口的制造运营桌面
 

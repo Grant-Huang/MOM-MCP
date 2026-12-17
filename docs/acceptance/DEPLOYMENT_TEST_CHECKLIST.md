@@ -72,6 +72,12 @@ AgentPod 是当前对接平台。以下项目交由部署 Agent 在获授权的�
 
 D9 另附实际端点和模型档位、片数与片长、引文匹配分子和分母、按次的结束原因与 Token，以及至少一个成功和一个拒绝的桌面调用记录。真实部署结果与受控故障结果分别注明环境。只回传脱敏轨迹和用量，不记录密钥或完整原文。
 
+## 绑定运行的远程 MCP 验收
+
+以与 stdio 相同的运行、站点及桌面开关启动 HTTP 候选入口。对比两条测试连接的 v1.2 能力卡片和班次产能回包。用独立的已认证客户端交叉复用同运行的工单引用，并用跨运行参数验证拒绝。
+
+使用 AgentPod `server/world/conformance-cli.ts --url <验收地址> --token-env MOM_MCP_TOKEN` 检查 C01–C19。复跑 D1 的两个公开路径、缺失及错误令牌、未授权 Host 及带 `Origin` 请求。记录不含令牌的结果，验证卡片与 stdio 一致，响应为 `no-store`，超出 8192 字节请求体得到 413。公网源站切换须核对数据范围并获得负责人确认。 [发布与回退步骤](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#运行入口的-http-发布)
+
 ## 制造运营桌面的 AgentPod 验收
 
 1. 在获授权的部署环境绑定一条满足五域前提的模拟运行。逐域启用 [五桌面启动开关](../WORLD_PROTOCOL.md#统一入口的制造运营桌面)，核对唯一的 `mes` 连接始终发布 28 项操作。未开启的操作应为 `not_connected`，直接调用应返回 `UNSUPPORTED_CAPABILITY`。

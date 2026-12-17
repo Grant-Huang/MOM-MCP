@@ -1,4 +1,4 @@
-//! Protected Streamable HTTP endpoint for one already authorized snapshot.
+//! Authenticated Streamable HTTP for an already authorized MCP service.
 use std::{io::Read, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
@@ -9,13 +9,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use clap::Args;
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+use rmcp::{
+    ServerHandler,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::Analysis;
+const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024;
 
 #[derive(Args)]
 pub struct Options {
@@ -59,7 +62,10 @@ async fn authorize(State(expected): State<[u8; 32]>, mut request: Request, next:
             .into_response();
     }
     request.headers_mut().remove(header::AUTHORIZATION);
-    let mut response = next.run(request).await;
+    next.run(request).await
+}
+
+async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -67,7 +73,11 @@ async fn authorize(State(expected): State<[u8; 32]>, mut request: Request, next:
     response
 }
 
-pub async fn serve(service: Analysis, listen: SocketAddr, options: Options) -> anyhow::Result<()> {
+pub async fn serve(
+    service: impl ServerHandler + Clone,
+    listen: SocketAddr,
+    options: Options,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         listen.ip().is_loopback(),
         "HTTP must bind to loopback behind a TLS proxy"
@@ -98,7 +108,7 @@ pub async fn serve(service: Analysis, listen: SocketAddr, options: Options) -> a
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .enforce_origin_validation()
-        .with_max_request_body_bytes(8192);
+        .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES);
     if let Some(host) = options.http_host {
         anyhow::ensure!(
             host.parse::<axum::http::uri::Authority>().is_ok() && !host.contains('@'),
@@ -114,7 +124,8 @@ pub async fn serve(service: Analysis, listen: SocketAddr, options: Options) -> a
     let app = Router::new()
         .route_service("/MCP", mcp.clone())
         .route_service("/mcp", mcp)
-        .route_layer(middleware::from_fn_with_state(digest, authorize));
+        .route_layer(middleware::from_fn_with_state(digest, authorize))
+        .layer(middleware::map_response(no_store));
     let listener = tokio::net::TcpListener::bind(listen).await?;
     eprintln!("MCP listening on {}/MCP", listener.local_addr()?);
     axum::serve(listener, app).await?;

@@ -22283,6 +22283,222 @@ async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
     }
 }
 
+async fn assert_mes_world_http(
+    db: &Path,
+    run: &Value,
+    flags: &[&str],
+    expected_card: &Value,
+    expected_capacity: &Value,
+    selection: &Value,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let token_file = scratch.path().join("http-token");
+    let token = "ac".repeat(32);
+    std::fs::write(&token_file, &token).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut process = Command::new(acceptance_binary())
+        .args(["mes-world", "--db"])
+        .arg(db)
+        .args(["--world-run", run.as_str().unwrap()])
+        .args(flags)
+        .args(["--http-listen", "127.0.0.1:0", "--http-host", "mes.example"])
+        .arg("--http-token-file")
+        .arg(token_file)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(process.stderr.take().unwrap());
+    let mut line = String::new();
+    timeout(WAIT, stderr.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let address = line
+        .trim()
+        .strip_prefix("MCP listening on ")
+        .unwrap()
+        .strip_suffix("/MCP")
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .unwrap();
+    let request = |client: &reqwest::Client, path: &str| {
+        client
+            .post(format!("http://{address}{path}"))
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-11-25")
+            .header("host", "mes.example")
+    };
+    let payload = |method: &str, params: Value| json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    let init = payload(
+        "initialize",
+        json!({
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"mes-http-acceptance","version":"1"}
+        }),
+    );
+    for path in ["/mcp", "/MCP"] {
+        let missing = request(&client, path).json(&init).send().await.unwrap();
+        let wrong = request(&client, path)
+            .bearer_auth("0".repeat(64))
+            .json(&init)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 401);
+        assert_eq!(wrong.status(), missing.status());
+        for key in ["cache-control", "www-authenticate", "content-type"] {
+            assert_eq!(missing.headers().get(key), wrong.headers().get(key));
+        }
+        assert_eq!(missing.bytes().await.unwrap(), wrong.bytes().await.unwrap());
+    }
+    for path in ["/", "/about", "/mcp/", "/api/preheat/jobs"] {
+        let denied = request(&client, path)
+            .bearer_auth(&token)
+            .json(&init)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 404);
+        assert_eq!(denied.headers()["cache-control"], "no-store");
+    }
+    let wrong_host = client
+        .post(format!("http://{address}/mcp"))
+        .header("host", "untrusted.example")
+        .header("accept", "application/json, text/event-stream")
+        .bearer_auth(&token)
+        .json(&init)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_host.status(), 403);
+    let origin = request(&client, "/mcp")
+        .header("origin", "https://mes.example")
+        .bearer_auth(&token)
+        .json(&init)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin.status(), 403);
+
+    let another_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .unwrap();
+    for caller in [&client, &another_client] {
+        let response = request(caller, "/MCP")
+            .bearer_auth(&token)
+            .json(&init)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(!response.headers().contains_key("mcp-session-id"));
+    }
+    let call_http = async |caller: &reqwest::Client, tool: &str, args: Value| {
+        let response = request(caller, "/mcp")
+            .bearer_auth(&token)
+            .json(&payload(
+                "tools/call",
+                json!({"name":tool,"arguments":args}),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = response.text().await.unwrap();
+        assert!(
+            !body.contains(&token),
+            "HTTP response exposed the integration token"
+        );
+        serde_json::from_str::<Value>(&body).unwrap()["result"]["structuredContent"].clone()
+    };
+    assert_eq!(
+        call_http(&client, "world.describe", json!({})).await,
+        *expected_card
+    );
+    let shift_args =
+        json!({"operation":"mes.production.read_shift_capacity_snapshot","arguments":selection});
+    assert_eq!(
+        call_http(&client, "world.query", shift_args.clone()).await,
+        *expected_capacity
+    );
+    let mut cross_run = shift_args.clone();
+    cross_run["arguments"]["run_id"] = json!("other");
+    assert_eq!(
+        call_http(&client, "world.query", cross_run).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let calendar = call_http(&client, "world.query", json!({"operation":"mes.equipment.read_calendar",
+        "arguments":{"equipment_id":"VMC-01","local_date":"2026-03-08","report_empty_window":true}})).await;
+    assert_eq!(calendar["data"]["time_base"], "run_virtual_minute");
+    let found = call_http(
+        &client,
+        "world.query",
+        json!({"operation":"mes.work_order.find",
+        "arguments":{"order_number":"WO-1"}}),
+    )
+    .await;
+    assert_eq!(found["ok"], true, "{found}");
+    let delay = call_http(
+        &another_client,
+        "world.query",
+        json!({"operation":"mes.work_order.read_delay",
+        "arguments":{"reference":found["data"]["reference"]}}),
+    )
+    .await;
+    assert_eq!(delay["ok"], true, "{delay}");
+    assert_eq!(delay["data"]["time_base"], "run_virtual_minute");
+
+    let mut body = payload(
+        "tools/call",
+        json!({"name":"world.query","arguments":shift_args}),
+    )
+    .to_string();
+    body.extend(std::iter::repeat_n(' ', 8192 - body.len()));
+    assert_eq!(
+        request(&client, "/MCP")
+            .bearer_auth(&token)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    body.push(' ');
+    assert_eq!(
+        request(&client, "/MCP")
+            .bearer_auth(&token)
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    process.kill().await.unwrap();
+    let mut remaining_logs = String::new();
+    stderr.read_to_string(&mut remaining_logs).await.unwrap();
+    assert!(
+        !line.contains(&token) && !remaining_logs.contains(&token),
+        "HTTP server logged the integration token"
+    );
+}
+
 #[tokio::test]
 async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     use mom_mcp::mes_world::DESKTOP_OPERATIONS;
@@ -22420,7 +22636,20 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     assert_eq!(snapshot["ok"], true, "{snapshot}");
     assert_eq!(snapshot["data"]["time_base"], "run_virtual_minute");
     assert_eq!(snapshot["data"]["product"]["unit"], "each");
-    assert_eq!(query(&lean_only, capacity, selection).await, snapshot);
+    assert_eq!(
+        query(&lean_only, capacity, selection.clone()).await,
+        snapshot
+    );
+    let full_card = call(&full, "world.describe", json!({})).await;
+    assert_mes_world_http(
+        &db,
+        &run,
+        &[site.as_slice(), &flags].concat(),
+        &full_card,
+        &snapshot,
+        &selection,
+    )
+    .await;
 
     let lean = query(&lean_only, "mes.lean.read_overview", json!({})).await;
     assert_eq!(lean["ok"], true, "{lean}");

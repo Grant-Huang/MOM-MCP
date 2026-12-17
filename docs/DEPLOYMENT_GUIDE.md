@@ -88,6 +88,26 @@ target/release/examples/analysis_snapshot <核准快照.json> \
 - 常驻用 launchd（服务只监听回环；公网入口只有隧道一条路）。
 - [代理配置与验收](acceptance/REMOTE_MCP.md) · 清单 D1 要求：代理只转发两个 MCP 路径，工作台/预热/文档在公网域名上为 403/404。
 
+### 运行入口的 HTTP 发布
+
+先让候选 `mes-world` 进程使用独立回环端口与令牌。下例中的站点、运行、设置库和公网 Host 必须由部署方核对。五桌面开关按该连接获批的范围加入。
+
+```sh
+target/release/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
+  --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
+  --production-settings-db /srv/mom-mcp/site-settings.sqlite3 \
+  --http-listen 127.0.0.1:4185 --http-token-file /run/secrets/mom-mcp-run \
+  --http-host mom-mcp.inkpath.cc
+```
+
+通过测试入口执行 AgentPod 的 `server/world/conformance-cli.ts --url <验收地址> --token-env MOM_MCP_TOKEN`，核对 v1.2 卡片、允许的桌面查询、班次产能与身份边界。代理仅允许 `/mcp` 和 `/MCP`，保留批准的 Host 和 Authorization，并避免在访问日志和请求转储中记录令牌。AgentPod 的 `mes` 域配置一个 URL，令牌通过 `tokenEnv` 读取。
+
+#### 旧公网快照入口的下线方案
+
+1. 由项目负责人确认对外数据口径和范围。切换后公网连接读取获批的模拟运行数据，现有授权快照所代表的上游工单、权限范围和墙钟证据可能不同。核对运行所属站点、可见工单、班次与五桌面授权，并在隔离入口通过 D1 和 D2。
+2. 获批后只将原公网域名的两个 MCP 路径转发至运行入口。更新 AgentPod 的单条 `mes` 配置和环境令牌，重新发现卡片和查找工单并复跑 D1。保持原快照进程的回环配置，直至部署验收完成。
+3. 若验收失败，恢复原代理目标与原连接配置，再以获授权身份验证快照工单。验收通过后由部署方停用旧公网快照服务并撤销其专用令牌。 [部署验收清单](acceptance/DEPLOYMENT_TEST_CHECKLIST.md)
+
 ## 5. 令牌管理
 
 生成（必须 64 位十六进制）：
