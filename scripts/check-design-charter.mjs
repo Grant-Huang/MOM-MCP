@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = path => readFileSync(resolve(root, path), "utf8");
 const charter = resolve(root, "docs/DESIGN_CHARTER.md");
-const entries = ["AGENTS.md", "README.md", "DEV_STANDARD.md", "docs/DESIGN.md", ".github/pull_request_template.md"];
+const entries = ["AGENTS.md", "README.md", "DEV_STANDARD.md", "docs/DESIGN.md", ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/work_assignment.md"];
 for (const file of entries) {
   const link = read(file).match(/\]\(([^)]*DESIGN_CHARTER\.md)\)/)?.[1];
   assert.ok(link, `${file} needs a charter link`);

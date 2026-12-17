@@ -27,3 +27,7 @@ about: 说明预期结果、原因与验收条件
 <!-- - 验收条件、依赖、风险与回滚。 -->
 
 <!-- 术语与编号首次出现时加简短说明或链接。 [术语表](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/GLOSSARY.md) -->
+
+## 开工规则
+
+先读 [根目录 Agent 指引](../../AGENTS.md) 及 [设计宪章](../../docs/DESIGN_CHARTER.md)。从仓库根目录运行 `node scripts/check-design-charter.mjs --brief` 生成可随独立任务发送的核心规则。交付时列出适用条款、影响工作空间和回归证据。
