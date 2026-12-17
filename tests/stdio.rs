@@ -20410,8 +20410,9 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         assert!(!invalid.status.success());
         assert!(String::from_utf8_lossy(&invalid.stderr).contains("Cannot bind the world"));
     }
-    let start = before["event_cursor"].to_string();
     let card = call(&reader, "world.describe", json!({})).await;
+    let scope = card["capabilities"]["source"]["instance"].as_str().unwrap();
+    let start = format!("{scope}-{}", before["event_cursor"]);
     assert!(
         card["capabilities"]["event_kinds"]
             .as_array()
@@ -20426,8 +20427,13 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
             .iter()
             .any(|spec| spec.name == tool)
     );
+    let legacy_card = call(&legacy, "world.describe", json!({})).await;
+    let legacy_scope = legacy_card["capabilities"]["source"]["instance"]
+        .as_str()
+        .unwrap();
+    let legacy_start = format!("{legacy_scope}-{}", before["event_cursor"]);
     assert!(
-        call(&legacy, "world.subscribe", json!({"cursor":start})).await["events"]
+        call(&legacy, "world.subscribe", json!({"cursor":legacy_start})).await["events"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -22251,7 +22257,18 @@ async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
         .await["code"],
         "UNSUPPORTED_CAPABILITY"
     );
-    let events = call(&runtime, "world.subscribe", json!({"cursor":"0"})).await;
+    let observation = call(
+        &runtime,
+        "world.observe",
+        json!({"selection":{"type":"work_order"}}),
+    )
+    .await;
+    let events = call(
+        &runtime,
+        "world.subscribe",
+        json!({"cursor":observation["cursor"]}),
+    )
+    .await;
     assert_eq!(events["time_base"], "run_virtual_minute");
 
     let second_run = open(&host, "wa-unified-world").await;

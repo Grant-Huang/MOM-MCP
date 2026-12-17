@@ -224,7 +224,14 @@ async fn world_03_observe() {
         assert!(o["observed_at"].as_str().unwrap().ends_with('Z'));
     }
     // 游标 = 当前事件游标（先取游标再取数据）
-    assert_eq!(all["cursor"], event_cursor(&ctl, &run).await.to_string());
+    let described = call(&w, "world.describe", json!({})).await;
+    let scope = described["capabilities"]["source"]["instance"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        all["cursor"],
+        format!("{scope}-{}", event_cursor(&ctl, &run).await)
+    );
     assert!(all["clock"].is_u64());
 
     let one = call(
@@ -298,7 +305,12 @@ async fn world_04_subscribe() {
     let (w, _b) = world(&db, &run).await;
 
     let mut ids = Vec::new();
-    let mut cursor = "0".to_owned();
+    let described = call(&w, "world.describe", json!({})).await;
+    let scope = described["capabilities"]["source"]["instance"]
+        .as_str()
+        .unwrap();
+    let start = format!("{scope}-0");
+    let mut cursor = start.clone();
     for _ in 0..100 {
         let page = call(&w, "world.subscribe", json!({"cursor":cursor,"limit":1})).await;
         assert_eq!(page["ok"], true, "{page}");
@@ -325,7 +337,7 @@ async fn world_04_subscribe() {
     assert!(ids.iter().all(|id| id.starts_with(&format!("{run}:"))));
 
     // 重放：同一游标再读，id 与顺序不变
-    let again = call(&w, "world.subscribe", json!({"cursor":"0","limit":2})).await;
+    let again = call(&w, "world.subscribe", json!({"cursor":start,"limit":2})).await;
     let first: Vec<_> = again["events"]
         .as_array()
         .unwrap()
@@ -336,7 +348,7 @@ async fn world_04_subscribe() {
 
     // 无效游标：超过总数、非数字、空串内容，都不得当作成功
     for bad in [
-        (total + 1).to_string(),
+        format!("{scope}-{}", total + 1),
         "abc".to_owned(),
         "-1".to_owned(),
         "1.5".to_owned(),
@@ -349,11 +361,18 @@ async fn world_04_subscribe() {
     }
     // 公开网关对 `after` 有 10000 的上限，协议续读不受其限制：超大游标是"过期"而不是"参数非法"
     assert_eq!(
-        code(&call(&w, "world.subscribe", json!({"cursor":"99999"})).await),
+        code(
+            &call(
+                &w,
+                "world.subscribe",
+                json!({"cursor":format!("{scope}-99999")})
+            )
+            .await
+        ),
         "CURSOR_EXPIRED"
     );
     assert_eq!(
-        code(&call(&w, "world.subscribe", json!({"cursor":"0","limit":0})).await),
+        code(&call(&w, "world.subscribe", json!({"cursor":start,"limit":0})).await),
         "INVALID_ARGUMENT"
     );
 }
@@ -367,7 +386,24 @@ async fn world_05_run_binding() {
     let a = make_run(&ctl, 6).await;
     let b = make_run(&ctl, 12).await;
     let (wa, _x) = world(&db, &a).await;
-    let page = call(&wa, "world.subscribe", json!({"cursor":"0","limit":1000})).await;
+    let described = call(&wa, "world.describe", json!({})).await;
+    let scope = described["capabilities"]["source"]["instance"]
+        .as_str()
+        .unwrap();
+    let page = call(
+        &wa,
+        "world.subscribe",
+        json!({"cursor":format!("{scope}-0"),"limit":1000}),
+    )
+    .await;
+    let (wb, _y) = world(&db, &b).await;
+    let foreign = call(
+        &wb,
+        "world.subscribe",
+        json!({"cursor":page["next_cursor"]}),
+    )
+    .await;
+    assert_eq!(code(&foreign), "CURSOR_EXPIRED");
     let total_a = event_cursor(&ctl, &a).await as usize;
     assert_eq!(page["events"].as_array().unwrap().len(), total_a);
     assert!(
