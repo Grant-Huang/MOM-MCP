@@ -125,6 +125,8 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 例如，运行第 0 分钟为 Vancouver 当地时间 2026-01-15 08:00 时，运行分钟 `[1506, 1518)` 落在当地 2026-01-16 09:06–09:18。日历查询使用设备 ID 和 `2026-01-16`，将 `analysis_plan.planned_stops` 中该设备的区间裁到当日本地日期。设备有登记但当天没有重叠区间时，`planned_stop_windows` 为 `[]`。该设备没有计划停机登记时为 `null`。如果查到 `[]`，先核对场景版本、登记区间和冻结时间锚。
 
+**时间锚核对**：每个运行的锚来自启动时的 `--production-start`，同一部署里不同运行可以不同。部署侧可用设置快照的 `start_seconds`（或首次 `world.subscribe` 的回包时间）核对锚，再据此换算登记与查询日期。锚错配的识别特征：`approximate`（`local_date` UTC 零点与锚的分钟差）为负或超出运行水位时，扫描区间被钳为空，`shift_windows` 与 `planned_stop_windows` **同时**为 `[]`。例如锚为 `2030-01-01T06:00:00Z` 时查询 `2026-01-16`，`approximate` 约为 `-2082600`，两组窗口均为空数组。此时应改用锚点可达的日期：同锚下 A 班（当地 06:00–14:00）在 2030-01-02 对应运行分钟 `[1920, 2400)`，计划停机登记在该区间内（如 `[2000, 2018)`，当地 08:40–08:58）并将 `shift_capacity.local_date` 设为 `2030-01-02`。运行分钟是运行绝对分钟，换算当地时刻落在班外（本例 1500–1518 → 当地 23:00–23:18）时，无论 `local_date` 如何选择都不会与班次窗相交。
+
 #### 班次产能快照的可见性条件
 
 在启用分析查询的站点绑定连接上，通过 `world.describe` 发现 `mes.production.read_shift_capacity_snapshot`。查询要求运行存在且未关闭、具有冻结设置，连接站点与冻结站点一致，并在该场景版本的 `analysis_plan.shift_capacity` 中精确匹配 `line`、`shift`、`local_date`。锚点班次所属工位须在 `production_flow` 中映射到登记的产线。运行、站点、计划、登记或拓扑匹配条件缺失时，统一返回 `NOT_VISIBLE`。
