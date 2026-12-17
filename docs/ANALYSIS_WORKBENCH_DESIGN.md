@@ -236,4 +236,4 @@ node docs/references/mcp/carbon-analysis-session-check.mjs carbon-bindings.json 
 | 接入验收、场景验收 | 在本机验收桥验证工具发现及隔离场景 |
 | MCP 接入 | 查看脱敏发布摘要，普通远端发现及直调均拒绝仿真控制和站点设置工具 |
 
-本机菜单由 `node scripts/check-workbench-preheat.mjs` 走查，远端控制边界由 `node scripts/check-default-start.mjs` 验证。
+本机菜单由 `node scripts/check-workbench-preheat.mjs` 走查，远端控制边界由 `node scripts/check-default-start.mjs` 验证。 静态原型角色用 `node scripts/check-weekly-workbench.mjs <七天验收证据>` 核对切换、刷新复位和网络请求。

@@ -68,6 +68,23 @@ try {
   await page.getByLabel("车间方案").selectOption("weekly");
   assert.match(await page.locator("#preheat-plan").innerText(), /已验收.*7 个日历日/s);
   assert.equal(await page.getByLabel("推进分钟").inputValue(), String(evidence.minutes));
+  const deploymentRequests = [];
+  const recordRequest = request => {
+    if (request.method() !== "GET" || !request.url().startsWith(url)) {
+      deploymentRequests.push(request.method());
+    }
+  };
+  await page.goto(`${url}#factory-tools`);
+  const role = page.getByLabel("样本角色");
+  await role.selectOption("operator");
+  assert.equal(await role.inputValue(),"operator");
+  page.on("request",recordRequest);
+  await role.selectOption("inventory");
+  assert.equal(await role.inputValue(),"inventory");
+  await page.reload();
+  assert.equal(await role.inputValue(),"analyst");
+  page.off("request",recordRequest);
+  assert.deepEqual(deploymentRequests,[]);
   if (comparison) {
     await page.getByRole("button", { name: "展开侧栏" }).click();
     await page.getByRole("link", { name: "异常影响对照", exact: true }).click();
