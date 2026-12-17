@@ -199,6 +199,7 @@ impl DesktopOperation {
                 ("quality", "object", "首过率、结案良率及质量样本覆盖"),
                 ("rework", "object", "返工占机及处理结果"),
                 ("items", "array", "按工序、设备、日期和班次的分组证据"),
+                ("next_offset", "integer", "还有明细时使用的下一页偏移；缺省表示已到末页"),
             ],
             "read_warehouse_overview" => &[
                 (
@@ -207,7 +208,8 @@ impl DesktopOperation {
                     "按单位汇总在手、预留、隔离和可发量",
                 ),
                 ("blocked_orders", "integer", "已确认缺料工单数"),
-                ("calendar_postings", "object", "到货和补货过账计数"),
+                ("calendar_postings", "object", "到货和补货过账计数；按物料或库位过滤时为 null（计数为全局口径）"),
+                ("next_offset", "integer", "还有明细时使用的下一页偏移；缺省表示已到末页"),
             ],
             "read_planning_overview" => &[
                 ("delivery", "object", "到期集合和准交率"),
@@ -236,7 +238,7 @@ impl DesktopOperation {
                 name,
                 kind,
                 meaning,
-                matches!(*name, "next_cursor" | "next_offset" | "delivery"),
+                matches!(*name, "next_cursor" | "next_offset" | "delivery" | "calendar_postings"),
             )
         }));
         operation(
@@ -656,5 +658,10 @@ impl ReferenceScope {
 
     pub fn resolve<'a>(&self, reference: &'a str) -> Option<&'a str> {
         reference.strip_prefix(&self.0)
+    }
+
+    /// 事件游标的作用域材料：同库同运行的绑定稳定，不同运行可区分（#412）。
+    pub fn cursor_scope_material(&self) -> &str {
+        &self.0
     }
 }
