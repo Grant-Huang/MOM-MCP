@@ -3,6 +3,13 @@ status = "planned"
 requirements = "FEATURES.md"
 
 [[adapter_case]]
+id = "ADAPTER-MES-BINDING-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["scripts/check_world_adapter.py", "tests/world_protocol.rs"]
+
+[[adapter_case]]
 id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
@@ -10,7 +17,7 @@ workflow = ".github/workflows/acceptance.yml"
 # Covers scoped snapshots, startup binding, trusted upstream diagnostics and bound analysis queries
 # (including find/read_delay on mes-world, #382; time_base on bound delay/plan reads, #386)
 # and equipment discovery.
-tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "examples/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
+tests = ["scripts/check-remote-mcp.mjs", "scripts/check-default-start.mjs", "src/analysis_snapshot/world_query.rs", "tests/world_protocol.rs", "docs/references/mcp/analysis-live-snapshot.test.mjs", "tests/external_http.rs", "tests/external_observe.rs"]
 
 [[adapter_case]]
 id = "ADAPTER-ODOO-WORLD-01"

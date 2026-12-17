@@ -45,8 +45,13 @@ def connect(config, source, clock, names):
 def check(folder):
     config = folder / "binding.json"
     snapshot = dict(kind="snapshot", instance="release-A", path=str(ROOT / "fixtures/work-order-delay-demo.json"))
-    for invalid in ["{}", '{"mes":%s,"mes":%s}' % (json.dumps(snapshot), json.dumps(snapshot)), json.dumps({"mes": dict(snapshot, db="other")}),
-                    json.dumps({"mes": dict(snapshot, path=str(folder / "missing"))})]:
+    encoded = json.dumps(snapshot)
+    for invalid in [
+        "{}",
+        '{"mes":%s,"mes":%s}' % (encoded, encoded),
+        json.dumps({"mes": dict(snapshot, db="other")}),
+        json.dumps({"mes": dict(snapshot, path=str(folder / "missing"))}),
+    ]:
         config.write_text(invalid)
         assert subprocess.run([binary, "world-adapter", "--binding", config],
                               stdin=subprocess.DEVNULL, timeout=5).returncode != 0
@@ -54,6 +59,10 @@ def check(folder):
         query = dict(operation="mes.work_order.find", arguments={"order_number": "WO-123"})
         assert successful(call, "world.query", **query)["work_order"] == "WO-123"
         assert not call("world.query", **query, site="outside")["ok"]
+        assert not call("world.query", operation="mes.work_order.read_plan",
+                        arguments={"work_order": "WO-123"})["ok"]
+        assert not call("world.query", operation="mes.work_order.find",
+                        arguments={"order_number": "EXT-1"})["ok"]
 
     with HTTPServer(("127.0.0.1", 0), Orders) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
