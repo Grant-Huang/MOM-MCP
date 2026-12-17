@@ -78,7 +78,7 @@ function home(page) {
       W-A · ${targetLabel(plan.target)} · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
   const title = heading("车间运营概览", "查看已验收的本地模拟运行及异常证据。", link("去后台预热", "#des"));
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
-  if (!data) return title + selector + `<section class="empty"><p>${choices.length ?
+  if (!data) return title + selector + bindingSummary(page) + `<section class="empty"><p>${choices.length ?
     "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
   const t = data.totals;
   const metrics = [
@@ -87,7 +87,7 @@ function home(page) {
     ["设备停机", `${t.stopMinutes} 分钟`, "equipment"],
     ["一次通过率", t.firstPass === null ? "无首检结果" : `${t.firstPass}%`, "quality"],
   ];
-  return title + selector + scope(data) + `<div class="grid metrics">${metrics.map(([label, value, topic]) =>
+  return title + selector + bindingSummary(page) + scope(data) + `<div class="grid metrics">${metrics.map(([label, value, topic]) =>
     link(`<span>${label}</span><strong>${value}</strong><small>查看记录</small>`, evidenceLink(page.snapshot, topic), "card metric")).join("")}</div>
     <div class="grid columns"><section class="card stack"><h2>产出与物料</h2>${table(["记录","结果"],
       [["新进工单", `${t.orders} 张`], ["合格入库", `${t.good} 件`], ["期末原料", `${t.stockClosing} 件`]])}</section>
@@ -177,8 +177,36 @@ function verify() {
          link("查看状态",`#des?job=${encodeURIComponent(plan.id)}`,"plain")])) : '<p class="empty">暂无运行记录。</p>'}</section>`;
 }
 
-function mcp() {
-  return heading("MCP 接入","服务到服务的独立接入入口。",link("返回上一页",state.returnFromMcp)) +
+function bindingSummary(page) {
+  const recent = [...state.jobs].sort((a,b) => b.created.localeCompare(a.created));
+  const run = recent.find(job => !terminal(job.phase)) || recent[0];
+  const data = state.evidence;
+  const publication = state.publication;
+  const row = (title, id, source, time, capabilities) =>
+    [title, ...[id,source,time,capabilities].map(value => escape(value ?? "未知"))];
+  const rows = [
+    run ? row("实验运行", "R-" + run.plan.id.slice(0,12), targetLabel(run.plan.target),
+      `0 至 ${run.minute} 模拟分钟（计划 ${run.plan.minutes}）`, phases[run.phase]) : row("实验运行"),
+    data ? row("查看快照", "S-" + page.snapshot.slice(0,12), data.source,
+      `${data.from} 至 ${data.until}`, "运营指标、异常明细") : row("查看快照"),
+  ];
+  if (publication) {
+    const digest = publication.id.map(byte => byte.toString(16).padStart(2,"0")).join("");
+    rows.push(row("对外 MCP 发布", "P-" + digest, publication.source === "Unknown" ? "未知" : publication.source,
+      "观测于 " + publication.observed_at, "工单查找、迟交证据" + (publication.world_query ? "、世界查询" : "")));
+  } else rows.push(row("对外 MCP 发布"));
+  const local = !run || !data ? "未知" : run.plan.id === page.snapshot ? "匹配" : "不匹配";
+  // Local acceptance evidence and published work-order projections are distinct artifacts.
+  const published = !publication ? "发布绑定未知" : !data ? "查看与发布是否匹配未知" :
+    "查看与发布不匹配（本地验收快照与授权工单快照）";
+  return `<section class="card stack" aria-label="来源与范围"><h2>来源与范围</h2>
+    <p>当前或最近实验与查看快照：${local} · ${published}</p>
+    ${table(["对象","标识","来源","时间范围","状态与能力"],rows)}
+    <small>预热和查看快照不会改变对外授权。发布信息仅对应本机联合启动的监听服务。</small></section>`;
+}
+
+function mcp(page) {
+  return heading("MCP 接入","服务到服务的独立接入入口。",link("返回上一页",state.returnFromMcp)) + bindingSummary(page) +
     '<section class="card stack"><h2>连接地址</h2><p><code>https://&lt;部署域名&gt;/MCP</code></p><p>兼容小写 /mcp。使用 Streamable HTTP 及部署方发放的集成令牌。</p></section>';
 }
 
@@ -207,18 +235,21 @@ async function navigate() {
   const page = route();
   if (["des","verify"].includes(page.page)) state.lastAdmin = location.hash || "#des";
   if (["home","evidence"].includes(page.page)) state.lastWork = location.hash || "#home";
-  state.loading = page.page !== "mcp";
+  state.loading = true;
+  state.publication = null;
   state.evidence = null;
   state.job = null;
   render(page);
-  if (page.page === "mcp") return;
+
   try {
-    const [jobs, targets] = await Promise.all([api("/jobs"), api("/targets")]);
+    const [jobs, targets, publication] = await Promise.all([api("/jobs"), api("/targets"),
+      ["home","mcp"].includes(page.page) ? api("/publication").catch(() => null) : null]);
     if (version !== routeVersion) return;
+    state.publication = publication;
     state.jobs = jobs;
     state.targets = targets;
     if (!targets[state.draft.target]) state.draft.target = "mock";
-    if (["home","evidence"].includes(page.page) && page.snapshot) {
+    if (["home","evidence","mcp"].includes(page.page) && page.snapshot) {
       const candidate = jobs.find(job => job.plan.id === page.snapshot && job.phase === "accepted");
       if (candidate) {
         const data = await api(`/snapshots/${encodeURIComponent(page.snapshot)}`);
@@ -298,7 +329,8 @@ document.addEventListener("click", event=>{
     location.hash = action.dataset.view === "admin" ? state.lastAdmin : state.lastWork;
   } else if (route().page !== "mcp") {
     state.returnFromMcp = location.hash || "#home";
-    location.hash = "mcp";
+    const selected = new URLSearchParams(state.lastWork.split("?")[1]).get("snapshot");
+    location.hash = selected ? `mcp?snapshot=${encodeURIComponent(selected)}` : "mcp";
   }
 });
 document.addEventListener("change",event=>{

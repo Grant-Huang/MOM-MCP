@@ -114,6 +114,7 @@ impl Workbench {
                 }),
             )
             .route("/api/preheat/jobs", get(jobs).post(submit))
+            .route("/api/preheat/publication", get(publication))
             .route("/api/preheat/targets", get(targets))
             .route("/api/preheat/jobs/{id}", get(job))
             .route("/api/preheat/snapshots/{id}", get(snapshot))
@@ -224,6 +225,14 @@ async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
         }
     }
     Ok(Json(jobs))
+}
+
+async fn publication() -> Json<Option<mom_mcp::analysis_snapshot::Publication>> {
+    Json(
+        std::env::var("MOM_PUBLICATION")
+            .ok()
+            .and_then(|receipt| serde_json::from_str(&receipt).ok()),
+    )
 }
 
 async fn targets(State(service): State<Workbench>) -> Json<Value> {

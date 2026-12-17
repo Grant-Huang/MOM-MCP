@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chromium } from "playwright";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +16,7 @@ const credential = randomBytes(32).toString("hex");
 const tokenFile = join(scratch, "mcp-token");
 const publicHost = "mom-mcp.example";
 const processes = [];
+let browser;
 
 function start(binary, args) {
   const child = spawn(binary, args, {cwd:scratch, stdio:["ignore","pipe","pipe"]});
@@ -86,12 +88,70 @@ try {
     assert.equal(JSON.parse(described.body).result.structuredContent.capabilities.card_version,"1.2");
   }
   assert.equal((await fetch(web+"/mcp")).status,404);
+  const query = async () => {
+    const reply = await exchange(mcp,"/MCP",credential,publicHost,"tools/call",{
+      name:"world.query",arguments:{operation:"mes.work_order.find",arguments:{order_number:"WO-123"}},
+    });
+    const result = JSON.parse(reply.body).result.structuredContent;
+    assert.equal(result.data.work_order,"WO-123");
+    return result.data;
+  };
+  const before = await query();
+  const publication = await (await fetch(web+"/api/preheat/publication")).json();
+  assert.deepEqual(Object.keys(publication).sort(),["id","observed_at","source","world_query"]);
+  assert.equal(publication.source,"OpenMES");
+  assert.equal((await fetch(mcp+"/api/preheat/publication")).status,404);
+  const id = "b".repeat(32);
+  const submitted = await fetch(web+"/api/preheat/jobs", {method:"POST",
+    headers:{"content-type":"application/json","x-mom-workbench":"1"},
+    body:JSON.stringify({id,minutes:1,seed:43,target:"mock"})});
+  assert.equal(submitted.status,200);
+  browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
+  const page = await browser.newPage();
+  await page.goto(web);
+  await page.waitForFunction(async id => {
+    const job = await (await fetch("/api/preheat/jobs/"+id)).json();
+    if (job.phase === "failed") throw Error("Preheat failed");
+    return job.phase === "accepted";
+  },id);
+  await page.reload();
+  await page.getByLabel("运行快照").selectOption(id);
+  await page.getByText(/查看与发布不匹配/).waitFor();
+  await page.getByRole("link",{name:"MCP 接入"}).click();
+  await page.reload();
+  await page.getByText(/查看与发布不匹配/).waitFor();
+  const summary = page.getByRole("region",{name:"来源与范围"});
+  const text = await summary.innerText();
+  for (const field of ["R-bbbbbbbbbbbb","S-bbbbbbbbbbbb","OpenMES","Mock MES","世界查询"]) {
+    assert.ok(text.includes(field), text);
+  }
+  for (const secret of [credential, scratch, root, "WO-123"]) {
+    assert.ok(!(await page.locator("body").innerText()).includes(secret));
+    assert.ok(!JSON.stringify(publication).includes(secret));
+  }
+  assert.deepEqual(await query(),before);
   pair.child.kill();
   assert.deepEqual(await pair.exit,[0,null]);
   for (const origin of [web,mcp]) await assert.rejects(fetch(origin,{signal:AbortSignal.timeout(3000)}));
 
+  const updated = JSON.parse(await readFile(join(root,"fixtures/work-order-delay-demo.json"),"utf8"));
+  updated.source = "odoo";
+  const other = join(scratch,"other.json");
+  await writeFile(other,JSON.stringify(updated));
+  const replacement = start("python3",[
+    ...launcher.map(value => value.endsWith("work-order-delay-demo.json") ? other : value),
+    "--db","pilot.sqlite","--token-file",tokenFile,"--no-world-card-v1-2",
+  ]);
+  const nextWeb = await listen(replacement,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
+  await page.goto(nextWeb + "/#mcp?snapshot=" + id);
+  await summary.getByText("Odoo",{exact:true}).waitFor();
+  assert.doesNotMatch(await summary.innerText(),/世界查询|OpenMES/);
+  assert.notDeepEqual((await (await fetch(nextWeb+"/api/preheat/publication")).json()).id,publication.id);
+  replacement.child.kill();
+  assert.deepEqual(await replacement.exit,[0,null]);
+
   const bad = start("python3",[...launcher,"--db","bad.sqlite","--token-file",join(scratch,"missing-token")]);
-  // Both children inherit these streams, so close also confirms the workbench stops on MCP failure.
+  // A rejected credential file must prevent paired startup.
   const [exitCode] = await once(bad.child,"close",{signal:AbortSignal.timeout(5000)});
   assert.equal(exitCode,1);
 
@@ -101,8 +161,9 @@ try {
   const old = await listen(legacy,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
   assert.match(await (await fetch(old+"/")).text(),/<title>MOM-MCP · 制造场景模拟<\/title>/);
   assert.equal((await fetch(old+"/api/preheat/jobs")).status,404);
-  console.log("PASS: workbench /, /about, both MCP paths with public Host and token, isolated routes, shutdown, legacy opt-out");
+  console.log("PASS: paired publication, independent preheat, reload, redeployment, authenticated routes and shutdown");
 } finally {
+  await browser?.close();
   for (const {child} of processes) child.kill();
   await Promise.all(processes.map(({exit})=>exit));
   await rm(scratch,{recursive:true,force:true});

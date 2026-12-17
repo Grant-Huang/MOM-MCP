@@ -16,6 +16,7 @@ python3 scripts/start_mom_mcp.py \
   --mcp-host mom.example.com
 ```
 
+- 首页和「MCP 接入」分别列出当前或最近实验、正在查看的验收快照和联合发布的工单快照。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
 - 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「工作台」和「管理后台」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
@@ -53,7 +54,7 @@ python3 scripts/start_mom_mcp.py \
 
 同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径；设备域就绪时拼装 OEE，缺仓库/质量域以缺口标明，并附 WIP/瓶颈旁注。计划列表可带当前阶段归因。到达模板壳（未下达的 `WO-1`）不进入到期/超期与分桶；`view=work_in_process` 分页给出可 flow 下钻的 `ARRIVAL-*` 实例。 [精益流动验收 P25-48/49](docs/acceptance/P25.md#精益流动准交与总览拼装) · [计划实例下钻 P25-51](docs/acceptance/P25.md#计划管理者看板)
 
-外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从绑定运行的 `mes-world` 读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
+外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从 `world-adapter` 的运行绑定读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
 ## 外部系统接入
 
@@ -141,7 +142,7 @@ cargo run --locked -- web --acceptance-only --db probe.sqlite3
 
 ## 当前对接与历史兼容
 
-AgentPod 是当前对接平台。部署方按[接入方式](#agentpod-接入方式)配置绑定运行的 `mes-world` 连接。工厂配置、员工授权与来源绑定的职责见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。上线前按[部署验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md)在目标 AgentPod 复跑。
+AgentPod 是当前对接平台。部署方按[接入方式](#agentpod-接入方式)配置唯一的 `world-adapter` 连接。工厂配置、员工授权与来源绑定的职责见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。上线前按[部署验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md)在目标 AgentPod 复跑。
 
 AgentDeck 的 R1 到 R10 专项需求、旧接口和固定版本验收保留为历史兼容与追溯资料。带 `MOM_AGENTNEXUS` 的命令用于旧版回归。 [历史需求与会签](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [跨仓验收依赖](docs/acceptance/LEGACY_HOST_GATE.md)
 

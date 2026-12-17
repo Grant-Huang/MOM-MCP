@@ -2,6 +2,7 @@
 """Start the local workbench and its separate authorized MCP listener."""
 
 import argparse
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -68,10 +69,17 @@ def main():
     signal.signal(signal.SIGINT, stop)
     children = []
     try:
-        children.append(subprocess.Popen(web, stdin=subprocess.DEVNULL))
-        children.append(subprocess.Popen(mcp, stdin=subprocess.DEVNULL))
+        # Receive only the validated projection after the authenticated listener binds.
+        publisher = subprocess.Popen(mcp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     env={**os.environ, "MOM_EMIT_PUBLICATION": "1"}, text=True)
+        children.append(publisher)
+        receipt = publisher.stdout.readline(1024)
+        if not receipt.endswith("\n"):
+            return 1
+        children.append(subprocess.Popen(web, stdin=subprocess.DEVNULL,
+                                         env={**os.environ, "MOM_PUBLICATION": receipt.strip()}))
         while not stopping:
-            for child, name in zip(children, ("workbench", "MCP")):
+            for child, name in zip(children, ("MCP", "workbench")):
                 result = child.poll()
                 if result is not None:
                     print(f"{name} exited with status {result}", flush=True)

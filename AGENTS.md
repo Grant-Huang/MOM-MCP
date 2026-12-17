@@ -11,3 +11,5 @@ Implement all MES behavior with mocks. Public MCP metadata, schemas, calls and e
 See [DEV_STANDARD.md](DEV_STANDARD.md) for the project development, verification, and review workflow.
 
 For MES integration use world-adapter --binding with one deployment-owned mes entry. Verify discovery and direct calls with python3 -B scripts/check_world_adapter.py. Never substitute a local run for an unavailable source.
+
+Use scripts/start_mom_mcp.py for paired publication. The workbench only reports its listener receipt. Never infer deployment authority from the selected experiment or snapshot.

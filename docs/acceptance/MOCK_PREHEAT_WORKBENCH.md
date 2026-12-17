@@ -41,8 +41,10 @@ curl --fail-with-body -sS "$mom_workbench_url/api/preheat/jobs" \
 | 状态与恢复 | 未配置的写入目标不可选。失败说明快照不可用。运行历史读取失败时，清除故障后使用页面内重试恢复历史。 |
 | 重启与兼容 | 重启后已验收快照仍可读取。旧验收 URL 保留。独立 `/MCP` 服务使用原接入命令、路由和令牌。 |
 | 联合启动 | 默认首页为运营工作台，「关于」可达。MCP 监听器能以部署 Host 和有效令牌访问两个路径，拒绝无令牌或错误令牌。预热路由只出现在本机工作台监听器。 |
+| 发布隔离 | 单独 Web 返回未知。联合发布 A，预热并查看 B 后刷新 MCP 接入页，核对两份范围并重查 A。更换来源和卡片开关后重启，核对摘要与能力变化。 |
 
 ```sh
+cargo build --locked --bin mom-mcp --example analysis_snapshot
 node scripts/check-default-start.mjs
 node scripts/check-workbench-preheat.mjs
 cargo build --locked --example analysis_snapshot
