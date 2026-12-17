@@ -56,6 +56,12 @@ mom-mcp mes-world --db <运行库> --world-run <运行ID> \
 - 登记约定与锚点换算（`local_date` 必须锚点可达、`planned_stops` 为运行绝对分钟、锚错配识别特征）见 [WORLD_PROTOCOL](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)。
 - 兼容：旧 `analysis_snapshot`、HTTP `/mcp`、基础 `stdio` 启动方式继续服务原调用方，无需强制迁移。
 
+### 制造运营桌面
+
+在站点绑定运行的启动参数中按授权加入 `--world-equipment-analysis`、`--world-quality-analysis`、`--world-warehouse-analysis`、`--world-planning-analysis`、`--world-lean-analysis`。可在同一条连接组合五个开关。先为运行冻结设备拓扑、质量证据、`warehouse_plan`、`analysis_plan.due` 和 `work_order_stages` 中需要的配置，然后由受信执行连接推进。
+
+在 AgentPod 通过 `world.describe` 核对 28 项操作及各自状态。在同一 `mes` 连接用 `world.query` 分别读取五个桌面总览。计划列表使用 `work_in_process` 或 `backlog`，以回包中的实例工单号读取精益流动。快照形态的桌面操作均为 `not_connected`。 [开关与操作 ID](WORLD_PROTOCOL.md#统一入口的制造运营桌面) · [桌面拼装与核对](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)
+
 ## 4. 公网发布（Cloudflare 隧道）
 
 前置：域名托管在 Cloudflare；`cloudflared` 已安装并完成 `tunnel login`。

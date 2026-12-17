@@ -57,11 +57,11 @@ impl Probe {
         production: Option<crate::production_settings::Source>,
         run: String,
         query_access: crate::world_analysis::Access,
-        unified: bool,
+        desktops: Option<mom_mcp::mes_world::DesktopDomains>,
     ) -> anyhow::Result<Self> {
         let scenarios = crate::scenario::Scenarios::new(db.clone(), production)?;
-        let reference_scope = unified
-            .then(|| mom_mcp::mes_world::ReferenceScope::run(&db, &run))
+        let reference_scope = desktops
+            .map(|_| mom_mcp::mes_world::ReferenceScope::run(&db, &run))
             .transpose()?;
         Ok(Self {
             scenarios: None,
@@ -70,6 +70,7 @@ impl Probe {
                 run,
                 query_access,
                 reference_scope,
+                desktops.unwrap_or_default(),
             )?),
             db,
             response_delay_ms: 0,

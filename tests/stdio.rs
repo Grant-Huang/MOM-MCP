@@ -22252,9 +22252,13 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(&operations[0]), ids(&operations[1]));
-    assert_eq!(operations[0].len(), 10);
+    assert_eq!(operations[0].len(), 28);
     for op in &operations[0] {
-        if op["id"] == "mes.production.read_shift_capacity_snapshot" {
+        if op["id"] == "mes.production.read_shift_capacity_snapshot"
+            || mom_mcp::mes_world::DESKTOP_OPERATIONS
+                .iter()
+                .any(|entry| op["id"] == entry.id)
+        {
             assert_eq!(op["status"], "not_connected");
             assert_eq!(op["reason"], "source_lacks_capability");
         } else {
@@ -22283,7 +22287,10 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
     let find = "mes.work_order.find";
     let delay = "mes.work_order.read_delay";
     let mut references = Vec::new();
-    for (client, time_base) in [(&runtime, "run_virtual_minute"), (&snapshot, "wall_clock")] {
+    for (client, time_base) in [
+        (&runtime, "run_virtual_minute"),
+        (&snapshot, "snapshot_observed_at"),
+    ] {
         let found = query(client, find, json!({"order_number":"WO-123"})).await;
         assert_eq!(found["ok"], true, "{found}");
         assert_eq!(found["time_base"], time_base);
@@ -22294,7 +22301,7 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
         assert_eq!(delayed["time_base"], time_base);
         assert_eq!(delayed["data"]["time_base"], time_base);
         assert_eq!(delayed["data"]["reference"], reference);
-        if time_base == "wall_clock" {
+        if time_base == "snapshot_observed_at" {
             assert!(delayed["data"]["evidence"]["due"]["production"]["deadline"].is_string());
         } else {
             assert_eq!(
@@ -22358,4 +22365,258 @@ async fn p25_55_mes_world_selects_one_source_and_scopes_references() {
         .await
         .unwrap();
     assert!(!mixed.status.success(), "{mixed:?}");
+}
+
+#[tokio::test]
+async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
+    use mom_mcp::mes_world::DESKTOP_OPERATIONS;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("desktop.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-world-desktops");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["manufacturing"]["initial_stock"] = json!(80);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+        "cycle_counts":[{"count_id":"RAW-COUNT","key":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+            "minute":8,"counted":"70"}]
+    });
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":8}]}});
+    definition["equipment_facts"] = json!({"devices":{"VMC-01":{},"VMC-02":{},"VMC-03":{}}});
+    definition["work_order_stages"] = json!(true);
+    let registered = register_definition(&db, definition);
+    assert!(registered.status.success(), "{registered:?}");
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-world-desktops").await;
+    let sparse = open(&host, "wa-cnc").await;
+    for minute in 1..=20 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let flags = [
+        "--world-equipment-analysis",
+        "--world-quality-analysis",
+        "--world-warehouse-analysis",
+        "--world-planning-analysis",
+        "--world-lean-analysis",
+    ];
+    let bind = async |run: &Value, flags: &[&str]| {
+        let mut process = Command::new(acceptance_binary());
+        process
+            .args(["mes-world", "--db"])
+            .arg(&db)
+            .args(["--world-run", run.as_str().unwrap()])
+            .args(site)
+            .args(flags);
+        ().serve(rmcp::transport::TokioChildProcess::new(process).unwrap())
+            .await
+            .unwrap()
+    };
+    let query = async |client: &RunningService<RoleClient, ()>, operation: &str, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await
+    };
+    let (lean_only, full, sparse) = tokio::join!(
+        bind(&run, &["--world-lean-analysis"]),
+        bind(&run, &flags),
+        bind(&sparse, &flags),
+    );
+    for (client, enabled) in [(&lean_only, 2), (&full, 18), (&sparse, 7)] {
+        let tools = client.list_all_tools().await.unwrap();
+        assert_eq!(tools.len(), 4);
+        assert!(tools.iter().all(|tool| tool.name.starts_with("world.")));
+        let card = call(client, "world.describe", json!({})).await;
+        let ops = card["capabilities"]["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 28);
+        let mut available = 0;
+        for entry in DESKTOP_OPERATIONS {
+            let op = ops.iter().find(|op| op["id"] == entry.id).unwrap();
+            if op["status"] == "enabled" {
+                available += 1;
+                assert!(
+                    op["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|p| p["name"] != "run_id")
+                );
+            } else {
+                assert_eq!(op["status"], "not_connected", "{op}");
+                assert_eq!(op["reason"], "source_lacks_capability", "{op}");
+                assert_eq!(
+                    query(client, entry.id, json!({})).await["code"],
+                    "UNSUPPORTED_CAPABILITY"
+                );
+            }
+        }
+        assert_eq!(available, enabled, "{card}");
+    }
+    let lean = query(&lean_only, "mes.lean.read_overview", json!({})).await;
+    assert_eq!(lean["ok"], true, "{lean}");
+    assert!(lean["data"]["delivery"].is_null());
+    assert!(lean["data"]["oee"].is_null());
+    assert!(lean["data"]["available"].is_null());
+    assert!(lean["data"]["fpy"].is_null());
+
+    let waterline = call(&host, "get_run", json!({"run_id":run})).await;
+    let wip = query(
+        &full,
+        "mes.planning.read_orders",
+        json!({"view":"work_in_process"}),
+    )
+    .await;
+    let instances = wip["data"]["items"].as_array().unwrap();
+    assert!(!instances.is_empty(), "{wip}");
+    assert!(
+        instances
+            .iter()
+            .all(|row| row["work_order"].as_str().unwrap().starts_with("ARRIVAL-"))
+    );
+    let order = &instances[0]["work_order"];
+    let cases = [
+        (
+            "mes.equipment.read_overview",
+            json!({"from_minute":0}),
+            "groups",
+        ),
+        (
+            "mes.equipment.read_state_intervals",
+            json!({"from_minute":0}),
+            "items",
+        ),
+        (
+            "mes.quality.read_overview",
+            json!({"from_minute":0}),
+            "outstanding_orders",
+        ),
+        (
+            "mes.quality.read_cohort",
+            json!({"from_minute":0}),
+            "committed_minute",
+        ),
+        ("mes.quality.read_disposition_queue", json!({}), "items"),
+        (
+            "mes.quality.read_observation",
+            json!({"work_order":order}),
+            "items",
+        ),
+        ("mes.quality.read_batch_impact", json!({}), "items"),
+        ("mes.warehouse.read_overview", json!({}), "summary_by_unit"),
+        ("mes.warehouse.read_stock_position", json!({}), "items"),
+        ("mes.warehouse.read_inventory_window", json!({}), "items"),
+        (
+            "mes.warehouse.read_material_readiness",
+            json!({"work_order":order}),
+            "items",
+        ),
+        (
+            "mes.warehouse.read_inventory_cycle_count",
+            json!({}),
+            "items",
+        ),
+        ("mes.planning.read_overview", json!({}), "delivery"),
+        (
+            "mes.planning.read_orders",
+            json!({"view":"backlog"}),
+            "items",
+        ),
+        (
+            "mes.planning.read_changes",
+            json!({"work_order":order}),
+            "items",
+        ),
+        (
+            "mes.production.read_trend",
+            json!({"after_minute":0}),
+            "trend",
+        ),
+        ("mes.lean.read_overview", json!({}), "waiting"),
+        (
+            "mes.lean.read_work_order_flow",
+            json!({"work_order":order}),
+            "flow",
+        ),
+    ];
+    for (op, args, field) in cases {
+        let response = query(&full, op, args).await;
+        assert_eq!(response["ok"], true, "{op}: {response}");
+        assert_eq!(response["operation"], op);
+        assert_eq!(response["protocol_version"], 1);
+        assert!(
+            response["as_of"]
+                .as_str()
+                .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+        );
+        assert_eq!(response["data"]["time_base"], "run_virtual_minute");
+        assert_eq!(response["data"]["committed_minute"], 20);
+        assert!(response["data"].get(field).is_some(), "{op}: {response}");
+    }
+    assert_eq!(
+        query(
+            &full,
+            "mes.lean.read_work_order_flow",
+            json!({"work_order":"WO-1"})
+        )
+        .await["code"],
+        "WORK_ORDER_NOT_FOUND"
+    );
+    for (op, args) in [
+        (
+            "mes.equipment.read_overview",
+            json!({"from_minute":0,"limit":101}),
+        ),
+        ("mes.warehouse.read_overview", json!({"run_id":"other"})),
+        (
+            "mes.warehouse.read_overview",
+            json!({"site_id":"elsewhere"}),
+        ),
+        ("advance_to", json!({"target_minute":21})),
+        (
+            "mes.production.read_trend",
+            json!({"after_minute":9007199254740992_u64}),
+        ),
+    ] {
+        assert_eq!(query(&full, op, args).await["code"], "INVALID_ARGUMENT");
+    }
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":run})).await,
+        waterline
+    );
+    assert_eq!(
+        call(&host, "close_run", json!({"run_id":run})).await["closed"],
+        true
+    );
+    assert_eq!(
+        query(
+            &full,
+            "mes.production.read_trend",
+            json!({"after_minute":0})
+        )
+        .await["code"],
+        "NOT_VISIBLE"
+    );
 }

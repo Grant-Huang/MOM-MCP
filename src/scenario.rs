@@ -282,11 +282,19 @@ const fn model_version() -> u32 {
 }
 
 #[derive(Clone)]
+struct DesktopScope {
+    run: String,
+    domains: mom_mcp::mes_world::DesktopDomains,
+    trend: bool,
+}
+
+#[derive(Clone)]
 pub struct Scenarios {
     db: PathBuf,
     production: Option<Source>,
     read_only_run: Option<String>,
     quality_reads: bool,
+    desktop_scope: Option<DesktopScope>,
 }
 
 pub struct Rejection {
@@ -1107,6 +1115,7 @@ impl Scenarios {
             production,
             read_only_run: None,
             quality_reads: false,
+            desktop_scope: None,
         };
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
@@ -1552,6 +1561,61 @@ impl Scenarios {
         )?)
     }
 
+    pub(crate) fn bind_desktop_reads(
+        &mut self,
+        run: &str,
+        requested: mom_mcp::mes_world::DesktopDomains,
+    ) -> anyhow::Result<()> {
+        let definition: String = self.connect()?.query_row(
+            "SELECT d.definition FROM scenario_runs r JOIN scenario_definitions d
+             ON d.id=r.scenario AND d.version=r.version WHERE r.id=?1 AND NOT r.closed",
+            [run],
+            |row| row.get(0),
+        )?;
+        let definition: Definition = serde_json::from_str(&definition)?;
+        let manufacturing = definition.manufacturing.is_some();
+        let domains = mom_mcp::mes_world::DesktopDomains {
+            equipment: requested.equipment && manufacturing && definition.production_flow.is_some(),
+            quality: requested.quality && manufacturing,
+            warehouse: requested.warehouse && definition.warehouse_plan.is_some(),
+            planning: requested.planning
+                && manufacturing
+                && definition
+                    .analysis_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.has_registered_due()),
+            lean: requested.lean && manufacturing && definition.work_order_stages,
+        };
+        let trend = domains.planning
+            && definition
+                .manufacturing
+                .as_ref()
+                .is_some_and(|setup| setup.automatic_inspection.is_some());
+        self.quality_reads = domains.quality;
+        self.desktop_scope = Some(DesktopScope {
+            run: run.into(),
+            domains,
+            trend,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn desktop_available(
+        &self,
+        operation: &mom_mcp::mes_world::DesktopOperation,
+    ) -> bool {
+        self.desktop_scope.as_ref().is_some_and(|scope| {
+            scope.domains.enabled(operation.domain)
+                && (operation.tool != PRODUCTION_TREND || scope.trend)
+        })
+    }
+
+    fn desktop_tile_available(&self, domain: mom_mcp::mes_world::DesktopDomain) -> bool {
+        self.desktop_scope
+            .as_ref()
+            .is_none_or(|scope| scope.domains.enabled(domain))
+    }
+
     pub(crate) fn has_shift_capacity(&self, run: &str) -> anyhow::Result<bool> {
         let has_plan = self.connect()?.query_row(
             "SELECT EXISTS(
@@ -1914,6 +1978,19 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
+        if access == ScenarioAccess::Execute
+            && let Some(scope) = &self.desktop_scope
+        {
+            if args.get("run_id").and_then(Value::as_str) != Some(scope.run.as_str()) {
+                return Ok(reject("RUN_NOT_FOUND", "run_id").json());
+            }
+            if !mom_mcp::mes_world::DESKTOP_OPERATIONS
+                .iter()
+                .any(|op| op.tool == name && self.desktop_available(op))
+            {
+                return Ok(reject("ACCESS_DENIED", "name").json());
+            }
+        }
         let Some(tool) = catalog::gateway(name).filter(|tool| {
             tool.available(access, self.has_read_only_binding())
                 && (!crate::quality_analysis::is_read(name) || self.quality_reads)
@@ -2240,6 +2317,12 @@ impl Scenarios {
             .map(|snapshot| serde_json::from_str(&snapshot))
             .transpose()?;
         let frozen_site = snapshot.as_ref().map(RunSettings::site);
+        if access == ScenarioAccess::Execute
+            && self.desktop_scope.is_some()
+            && (closed || frozen_site.is_none())
+        {
+            return Ok(Err(reject("RUN_NOT_FOUND", "run_id")));
+        }
         if (frozen_site.is_some()
             || (access == ScenarioAccess::ReadOnly && self.has_read_only_binding()))
             && self.production.as_ref().map(|source| source.site.id()) != frozen_site
@@ -2652,6 +2735,15 @@ impl Scenarios {
             if !lean_reads {
                 return Ok(Err(reject("LEAN_ANALYSIS_UNAVAILABLE", "run_id")));
             }
+            if self.desktop_scope.is_some()
+                && name == crate::lean_analysis::FLOW
+                && definition
+                    .order_arrival_template
+                    .as_deref()
+                    .is_some_and(|template| args["work_order"].as_str() == Some(template))
+            {
+                return Ok(Err(reject("WORK_ORDER_NOT_FOUND", "work_order")));
+            }
             let settings = snapshot.as_ref().expect("lean reads require snapshot");
             let setup = definition
                 .manufacturing
@@ -2668,7 +2760,8 @@ impl Scenarios {
                 .min(clock);
             let mut assembly = crate::lean_analysis::Assembly::default();
             let mut delivery = None;
-            if planning_reads {
+            use mom_mcp::mes_world::DesktopDomain;
+            if planning_reads && self.desktop_tile_available(DesktopDomain::Planning) {
                 let plan = crate::planning::Run {
                     id: run,
                     site: settings.site(),
@@ -2687,6 +2780,7 @@ impl Scenarios {
                 }
             }
             if equipment_reads
+                && self.desktop_tile_available(DesktopDomain::Equipment)
                 && let (Some(topology), Some(setup)) =
                     (&definition.production_flow, &definition.manufacturing)
             {
@@ -2723,7 +2817,10 @@ impl Scenarios {
                     assembly.oee = crate::lean_analysis::oee_tile(&overview);
                 }
             }
-            if warehouse_reads && let Some(config) = &definition.warehouse_plan {
+            if warehouse_reads
+                && self.desktop_tile_available(DesktopDomain::Warehouse)
+                && let Some(config) = &definition.warehouse_plan
+            {
                 let mut orders = definition.work_orders.clone();
                 if definition.order_arrival_template.is_some() {
                     let mut query =

@@ -18,14 +18,244 @@ pub const EQUIPMENT_LABEL: &str = "列出设备";
 pub const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
 pub const SHIFT_CAPACITY: &str = "mes.production.read_shift_capacity_snapshot";
 pub const SHIFT_CAPACITY_CONTRACT: &str = "shift_capacity_snapshot@1";
+pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
-pub const SNAPSHOT_TIME_BASE: &str = "wall_clock";
+pub const SNAPSHOT_TIME_BASE: &str = "snapshot_observed_at";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopDomain {
+    Equipment,
+    Quality,
+    Warehouse,
+    Planning,
+    Lean,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DesktopDomains {
+    pub equipment: bool,
+    pub quality: bool,
+    pub warehouse: bool,
+    pub planning: bool,
+    pub lean: bool,
+}
+
+impl DesktopDomains {
+    pub fn enabled(self, domain: DesktopDomain) -> bool {
+        match domain {
+            DesktopDomain::Equipment => self.equipment,
+            DesktopDomain::Quality => self.quality,
+            DesktopDomain::Warehouse => self.warehouse,
+            DesktopDomain::Planning => self.planning,
+            DesktopDomain::Lean => self.lean,
+        }
+    }
+}
+
+pub struct DesktopOperation {
+    pub id: &'static str,
+    pub tool: &'static str,
+    label: &'static str,
+    pub domain: DesktopDomain,
+}
+
+pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
+    use DesktopDomain::*;
+    [
+        DesktopOperation {
+            id: "mes.equipment.read_overview",
+            tool: "read_equipment_overview",
+            label: "读取设备总览",
+            domain: Equipment,
+        },
+        DesktopOperation {
+            id: "mes.equipment.read_state_intervals",
+            tool: "read_equipment_state_intervals",
+            label: "读取设备状态区间",
+            domain: Equipment,
+        },
+        DesktopOperation {
+            id: "mes.quality.read_overview",
+            tool: "read_quality_overview",
+            label: "读取质量总览",
+            domain: Quality,
+        },
+        DesktopOperation {
+            id: "mes.quality.read_cohort",
+            tool: "read_quality_cohort",
+            label: "读取质量分组",
+            domain: Quality,
+        },
+        DesktopOperation {
+            id: "mes.quality.read_disposition_queue",
+            tool: "read_quality_disposition_queue",
+            label: "读取质量待处置工单",
+            domain: Quality,
+        },
+        DesktopOperation {
+            id: "mes.quality.read_observation",
+            tool: "read_quality_observation",
+            label: "读取工单检验和处置",
+            domain: Quality,
+        },
+        DesktopOperation {
+            id: "mes.quality.read_batch_impact",
+            tool: "read_batch_impact",
+            label: "读取批次影响",
+            domain: Quality,
+        },
+        DesktopOperation {
+            id: "mes.warehouse.read_overview",
+            tool: "read_warehouse_overview",
+            label: "读取仓库总览",
+            domain: Warehouse,
+        },
+        DesktopOperation {
+            id: "mes.warehouse.read_stock_position",
+            tool: "read_stock_position",
+            label: "读取库存可发与批次",
+            domain: Warehouse,
+        },
+        DesktopOperation {
+            id: "mes.warehouse.read_inventory_window",
+            tool: "read_inventory_window",
+            label: "读取库存收发存",
+            domain: Warehouse,
+        },
+        DesktopOperation {
+            id: "mes.warehouse.read_material_readiness",
+            tool: "read_material_readiness",
+            label: "读取工单齐套",
+            domain: Warehouse,
+        },
+        DesktopOperation {
+            id: "mes.warehouse.read_inventory_cycle_count",
+            tool: "read_inventory_cycle_count",
+            label: "读取盘点差异",
+            domain: Warehouse,
+        },
+        DesktopOperation {
+            id: "mes.planning.read_overview",
+            tool: "read_planning_overview",
+            label: "读取计划总览",
+            domain: Planning,
+        },
+        DesktopOperation {
+            id: "mes.planning.read_orders",
+            tool: "read_planning_orders",
+            label: "读取计划工单队列",
+            domain: Planning,
+        },
+        DesktopOperation {
+            id: "mes.planning.read_changes",
+            tool: "read_planning_changes",
+            label: "读取交期和优先级变更",
+            domain: Planning,
+        },
+        DesktopOperation {
+            id: "mes.production.read_trend",
+            tool: "read_production_trend",
+            label: "读取已提交生产趋势",
+            domain: Planning,
+        },
+        DesktopOperation {
+            id: "mes.lean.read_overview",
+            tool: "read_lean_overview",
+            label: "读取精益总览",
+            domain: Lean,
+        },
+        DesktopOperation {
+            id: "mes.lean.read_work_order_flow",
+            tool: "read_work_order_flow",
+            label: "读取工单流动时间",
+            domain: Lean,
+        },
+    ]
+};
+
+impl DesktopOperation {
+    pub fn card(&self, site: &str, parameters: Value) -> Value {
+        let capability = match self.domain {
+            DesktopDomain::Equipment => "equipment",
+            DesktopDomain::Quality => "quality",
+            DesktopDomain::Warehouse => "warehouse",
+            DesktopDomain::Planning => "planning",
+            DesktopDomain::Lean => "lean",
+        };
+        let mut fields = vec![
+            field("time_base", "string", "运行虚拟分钟", false),
+            field("committed_minute", "integer", "本次读数的已提交分钟", false),
+        ];
+        let evidence: &[(&str, &str, &str)] = match self.tool {
+            "read_equipment_overview" => &[
+                ("groups", "array", "站点、产线和工位的效率及设备故障汇总"),
+                ("items", "array", "设备的故障、维修及效率证据"),
+                ("next_cursor", "string", "设备行下一页游标"),
+            ],
+            "read_equipment_state_intervals" => &[
+                ("items", "array", "设备状态、时间区间及证据缺口"),
+                ("next_cursor", "string", "状态区间下一页游标"),
+            ],
+            "read_quality_overview" | "read_quality_cohort" => &[
+                ("quality", "object", "首过率、结案良率及质量样本覆盖"),
+                ("rework", "object", "返工占机及处理结果"),
+                ("items", "array", "按工序、设备、日期和班次的分组证据"),
+            ],
+            "read_warehouse_overview" => &[
+                (
+                    "summary_by_unit",
+                    "array",
+                    "按单位汇总在手、预留、隔离和可发量",
+                ),
+                ("blocked_orders", "integer", "已确认缺料工单数"),
+                ("calendar_postings", "object", "到货和补货过账计数"),
+            ],
+            "read_planning_overview" => &[
+                ("delivery", "object", "到期集合和准交率"),
+                ("backlog", "object", "积压、急单、超期和不可开工数量"),
+                ("buckets", "array", "按时窗汇总到期与生产负荷"),
+            ],
+            "read_production_trend" => &[
+                ("trend", "object", "累计合格产出、在制和超期序列"),
+                ("next_after_minute", "integer", "续页起点分钟"),
+                ("has_more", "boolean", "是否仍有已提交数据"),
+            ],
+            "read_lean_overview" => &[
+                ("waiting", "object", "各阶段的等待结构"),
+                ("delivery", "object", "已授权计划域的准交证据"),
+                ("bottleneck", "object", "等待及其他已授权域的瓶颈证据"),
+                ("gaps", "object", "缺少的证据和汇总项"),
+            ],
+            "read_work_order_flow" => &[("flow", "object", "工单阶段分钟、未归类时间与阶段区段")],
+            _ => &[
+                ("items", "array", "查询匹配的业务明细"),
+                ("next_offset", "integer", "还有明细时使用的下一页偏移"),
+            ],
+        };
+        fields.extend(evidence.iter().map(|(name, kind, meaning)| {
+            field(
+                name,
+                kind,
+                meaning,
+                matches!(*name, "next_cursor" | "next_offset" | "delivery"),
+            )
+        }));
+        operation(
+            site,
+            self.id,
+            self.label,
+            capability,
+            parameters,
+            json!(fields),
+        )
+    }
+}
 
 pub fn is_query(operation: &str) -> bool {
     matches!(
         operation,
         FIND | DELAY | ORDER | STANDARD | CALENDAR | EQUIPMENT | SHIFT_CAPACITY
-    )
+    ) || DESKTOP_OPERATIONS.iter().any(|entry| entry.id == operation)
 }
 
 #[derive(Clone, Copy)]
@@ -376,12 +606,17 @@ pub fn complete_card(capabilities: &mut Value, site: &str, time_base: &str) {
     let operations = capabilities["operations"]
         .as_array_mut()
         .expect("operations array");
-    for entry in manifest["operations"].as_array().expect("manifest array") {
+    let templates = manifest["operations"].as_array().expect("manifest array");
+    for entry in templates.iter().cloned().chain(
+        DESKTOP_OPERATIONS
+            .iter()
+            .map(|entry| entry.card(site, json!([]))),
+    ) {
         if operations
             .iter()
             .all(|current| current["id"] != entry["id"])
         {
-            let mut unavailable = entry.clone();
+            let mut unavailable = entry;
             unavailable["status"] = json!("not_connected");
             unavailable["reason"] = json!("source_lacks_capability");
             operations.push(unavailable);

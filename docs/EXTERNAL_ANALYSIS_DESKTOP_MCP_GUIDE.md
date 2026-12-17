@@ -19,11 +19,12 @@
 
 ## 2. 连接方式怎么选
 
-MOM-MCP 有多条入口，**能力集合不同**。外部分析桌面若要读齐五套管理者工具，当前应使用 **受信执行 stdio**（部署方私有通道），而不是公开绑定只读。
+AgentPod 的外部分析桌面使用一个 `mes-world` 绑定运行连接。部署方通过各桌面启动开关授权读取，另用自己的受信执行连接创建和推进运行。
 
 | 入口 | 启动要点 | 适合 | 五桌面管理者汇总 |
 | --- | --- | --- | --- |
-| 受信执行 | `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis` | 部署方/联调方拉齐分析读数、推进与快照；**AgentPod 可直连管理者读工具**（回包带 World Protocol 信封） | **可用**（场景开关齐时） |
+| 五桌面统一读取 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>` 加站点绑定与桌面开关 | AgentPod 在同一个 `mes` 世界发现并调用 18 项命名查询 | [操作与开关](WORLD_PROTOCOL.md#统一入口的制造运营桌面) |
+| 受信执行 | `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis` | 部署方/联调方拉齐分析读数、推进与快照；管理者读回包带 World Protocol 信封 | **可用**（场景开关齐时） |
 | 绑定只读 | `--world-read-only --world-read-run <RUN> …` | Agent 正式只读面 | 趋势与已会签事件字段；**管理者汇总工具默认不可发现** |
 | 世界协议观察 | `--world-protocol --world-run <RUN> …`，可选 `--world-analysis-reads` | AgentPod 观察工单/计划日历/班次产能 | 命名查询与事件续读，不是五桌面全套 overview；与 `--world-execute` **互斥** |
 | HTTP 快照 | `https://<域名>/MCP` + Bearer；或本机 `analysis_snapshot` | 工单迟交、快照原型工具 | 与 Mock run 五桌面不是同一工具面 |
@@ -34,20 +35,17 @@ MOM-MCP 有多条入口，**能力集合不同**。外部分析桌面若要读�
 2. **公开发现、描述、错误**只用制造业务语义；不要依赖种子、夹具名、内部模型字段做 UI。
 3. `null` / `gaps` 表示缺证据，**禁止客户端用推断填充分母**。
 4. 时间窗一律半开或工具文档声明的边界；最长常见为 **7 日**；结束分钟不超过已提交分钟。
-5. AgentPod mcp-world：对受信执行的管理者读回包按 `ok` + `protocol_version` unwrap，业务字段在 `data`（与 `world.query` 同形；`data` 仍含普通入口的内层 `ok`）。详见 [世界协议 · 受信执行信封](WORLD_PROTOCOL.md#受信执行通道的管理者读回包)。
+5. AgentPod 用 `world.describe` 发现已接入的命名查询，消费 `world.query` 回包的 `data` 和 `data.time_base`。本指南表格使用既有业务读工具名称，调用时按[统一入口操作表](WORLD_PROTOCOL.md#统一入口的制造运营桌面)选择对应操作 ID。
 
 ## 3. 推荐联调拓扑（Mock）
 
 ```text
-[部署方受信进程]  --world-execute (+ quality-analysis)
-        │
-        ├─ open_scenario / open_from_base   → run_id
-        ├─ advance_to                      → 提交虚拟分钟
-        └─ search_tools / describe_tool / 直接工具名
-                │
-                ├─ 设备 / 质量 / 仓库 / 计划 overview
-                ├─ read_lean_overview / read_work_order_flow
-                └─ read_production_trend / read_events
+[部署方受信进程]  --world-execute
+        ├─ open_scenario / open_from_base → run_id
+        └─ advance_to → 提交虚拟分钟
+[AgentPod]  mes-world --world-run <run_id> + 桌面开关
+        ├─ world.describe → 查询操作与参数
+        └─ world.query → 五桌面业务读数
 ```
 
 构建：
@@ -56,7 +54,7 @@ MOM-MCP 有多条入口，**能力集合不同**。外部分析桌面若要读�
 cargo build --locked --bin mom-mcp
 ```
 
-最小受信启动（站点须与运行冻结站点一致）：
+创建和推进运行的受信进程使用以下命令。AgentPod 使用[部署示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#3-agentpod-接入统一-mes-世界入口)绑定同一运行和冻结站点。
 
 ```sh
 target/debug/mom-mcp stdio \
@@ -155,8 +153,8 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 外部桌面拼装四象限时：
 
 1. 先调 `read_lean_overview`。
-2. 若 `gaps.oee` 等非空，再用同 `run_id`、同窗调用对应域 overview **自行拼装**（在服务端下一里程碑完成同工具内拼装之前）。
-3. WIP / 超期旁注：同 run 调 `read_production_trend`（需冻结 `analysis_plan` 才有在制/超期序列）。
+2. 直接使用已开放域的总览瓦片。若 `gaps.oee` 等有值，显示相应证据缺口。
+3. 在制和超期旁注使用同一连接的 `read_production_trend`，需要已登记交期和已提交的逐分钟历史。
 4. 瓶颈线索：等待结构中的等料/等设备/待检 + 设备 `states` 中的待料/堵塞 + 质量待处置队列长度。
 5. 无阶段证据的时间进「未归类」，**不要**改写成某一等待类。
 6. 单工单 flow 下钻标识来自计划 `work_in_process` / `backlog` 实例行，**不要**使用场景模板工单号。
@@ -179,9 +177,8 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 
 | 边界 | 表现 | Client 做法 |
 | --- | --- | --- |
-| 精益总览三域瓦片 | 可能 `oee/available/coverage_days/fpy = null` + `gaps.*` | 显示缺口，或同 run 调三域工具拼装 |
-| 精益/多数管理者工具 | 绑定只读不可发现 | 正式 Agent 面扩权需 R3 会签；联调/AgentPod 走受信执行（读回包已带协议信封） |
-| `--world-protocol` 与 `--world-execute` | CLI 互斥 | 五桌面读走 execute 信封；工单观察走 protocol 入口 |
+| 精益总览的跨域瓦片 | 域未开放或缺证据时，对应瓦片为空且 `gaps` 标明缺口 | 显示缺口 |
+| 五桌面命名查询 | `world.describe` 按冻结场景前提和启动开关声明能力 | AgentPod 通过 `mes-world` 调用已开放操作 |
 | 阶段事件 | 绑定只读默认不可见 | 流动读 `read_work_order_flow`；事件深潜用控制/`inspect_run` |
 | 到达模板工单号 | `WO-1` 等定义壳无释放/阶段证据 | 用 `work_in_process`/`backlog` 里的 `ARRIVAL-*`；模板号会 `WORK_ORDER_NOT_FOUND` |
 | 动线空走 / 技能闲置 | 首版不做假数 | 展示「证据覆盖不足」 |
@@ -190,13 +187,13 @@ UI 注意：可发/覆盖天数缺证据时为 `null`；负库存显式暴露。
 
 ## 8. 最小联调检查清单
 
-1. `tools/list` 或 `search_tools` 能看到目标桌面工具（受信执行 + 场景开关）；**无**额外 `world.*` 工具。
+1. `tools/list` 返回四个 `world.*` 工具。调用 `world.describe` 查看目标桌面操作和可用状态。
 2. 打开 run → `advance_to` 若干分钟 → 各 overview 外层 `protocol_version: 1` 且 `data.ok: true`，`data.committed_minute` 一致。
 3. 人为缺料：等料分钟或齐套缺口上升；未归类不吞掉等料。
 4. 准交分母含到期未完工；无交期单不进分母。
-5. 绑定只读连接调用管理者新工具应被拒绝（`UNKNOWN_TOOL` / 不可发现）。
+5. `mes-world` 卡片列出 28 项操作，缺少前置配置或开关的桌面操作为 `not_connected`。直接查询这些操作返回 `UNSUPPORTED_CAPABILITY`。
 6. 错 `run_id` / 错站点无数据泄露；失败回包含 `protocol_version` 与稳定 `code`。
-7. AgentPod 直连受信执行时，管理者读可通过 `ok` + `protocol_version` 校验（无需外部包装桥）。
+7. AgentPod 只配置一条 `mes-world`，五个命名总览的 `data.committed_minute` 一致，且按本节各桌面的建议拼装业务卡片。
 
 验收对照（仓库内）：[P25 设备/质量/仓库/计划/精益小节](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/acceptance/P25.md)。
 
