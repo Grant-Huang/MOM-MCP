@@ -87,11 +87,9 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 ### AgentPod 接入方式
 
-AgentPod 的 `mes` 域使用一个 `mom-mcp mes-world` 连接，绑定部署方选定的站点和运行。
+部署方通过 `target/debug/mom-mcp world-adapter --binding mes.json` 发布唯一的 `mes` 连接。可用 stdio 或加 HTTP 参数经 TLS 代理发布。AgentPod 先调用 `world.describe`，仅使用当前绑定开放的操作。[三种配置与可执行验收](docs/WORLD_PROTOCOL.md#接入模式)覆盖冻结运行、本机 Odoo 替身和授权快照，未验证生产 Odoo。
 
-| 目的 | AgentPod 配置 | 数据输入 |
-| --- | --- | --- |
-| 绑定运行的 `mes` 世界 | 本机用 `command` 启动 `mom-mcp mes-world`。远程使用 `url: https://<部署域名>/mcp` 和 `tokenEnv`，连部署方启动的同一运行入口。 | 冻结站点和单个运行，按运行虚拟分钟读取制造数据。 |
+以下是运行来源的独立运维命令，仅用于核对冻结运行及桌面授权。
 
 ```sh
 cargo build --locked --bin mom-mcp

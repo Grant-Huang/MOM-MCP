@@ -18,7 +18,7 @@ pub struct Probe {
     db: PathBuf,
     response_delay_ms: u64,
     scenarios: Option<(crate::scenario::Scenarios, ScenarioAccess)>,
-    /// 世界协议模式：设置后只暴露 world.* 三个工具
+    /// 世界协议模式：只暴露已绑定的 world.* 工具
     world: Option<crate::world::World>,
 }
 

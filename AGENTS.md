@@ -9,3 +9,5 @@ For every delivery, update `README.md` and the relevant design documents in the 
 Implement all MES behavior with mocks. Public MCP metadata, schemas, calls and errors use manufacturing business terminology only. Keep mock provenance, fixtures, random seeds, model details and evaluation data behind the trusted control boundary. Verify both public discovery and direct calls.
 
 See [DEV_STANDARD.md](DEV_STANDARD.md) for the project development, verification, and review workflow.
+
+For MES integration use world-adapter --binding with one deployment-owned mes entry. Verify discovery and direct calls with python3 -B scripts/check_world_adapter.py. Never substitute a local run for an unavailable source.
