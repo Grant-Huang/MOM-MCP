@@ -14,13 +14,12 @@ pub(crate) const MATURITY_PROTOTYPE: &str = "prototype";
 
 /// Clap long names shared with `mom-mcp stdio` / `analysis_snapshot`.
 pub(crate) mod switches {
-    pub const ANALYSIS_READS: &str = "world-analysis-reads";
     pub const EQUIPMENT_LIST: &str = "world-equipment-list";
     pub const ARCHIVE_READS: &str = "world-archive-reads";
     /// Accepted only by `analysis_snapshot`; rejected by `mom-mcp stdio`.
     pub const WORLD_CARD_V1_2: &str = "world-card-v1-2";
 
-    pub const STDIO_ENABLE: &[&str] = &[ANALYSIS_READS, EQUIPMENT_LIST, ARCHIVE_READS];
+    pub const STDIO_ENABLE: &[&str] = &[EQUIPMENT_LIST, ARCHIVE_READS];
 }
 
 pub(crate) mod requires {
@@ -34,6 +33,7 @@ pub(crate) mod requires {
 pub(crate) mod launchers {
     pub const STDIO: &str = "mom-mcp stdio";
     pub const ANALYSIS_SNAPSHOT: &str = "analysis_snapshot";
+    pub const MES_WORLD: &str = "mom-mcp mes-world";
 }
 
 fn flag(long: &str) -> String {
@@ -53,12 +53,6 @@ struct Switch {
 /// Canonical enable-switch table. New opt-in world switches must be added here.
 const SWITCHES: &[Switch] = &[
     Switch {
-        long: switches::ANALYSIS_READS,
-        conflicts: &[switches::ARCHIVE_READS],
-        separate_connection: false,
-        accepted_by: launchers::STDIO,
-    },
-    Switch {
         long: switches::EQUIPMENT_LIST,
         conflicts: &[switches::ARCHIVE_READS],
         separate_connection: false,
@@ -66,7 +60,7 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         long: switches::ARCHIVE_READS,
-        conflicts: &[switches::ANALYSIS_READS, switches::EQUIPMENT_LIST],
+        conflicts: &[switches::EQUIPMENT_LIST],
         separate_connection: true,
         accepted_by: launchers::STDIO,
     },
@@ -90,7 +84,7 @@ struct Entry {
     id: &'static str,
     label: &'static str,
     kind: &'static str,
-    enable: &'static str,
+    enable: Option<&'static str>,
     requires: &'static [&'static str],
 }
 
@@ -102,101 +96,101 @@ const ENTRIES: &[Entry] = &[
         id: world_analysis::FIND,
         label: world_analysis::FIND_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: world_analysis::DELAY,
         label: world_analysis::DELAY_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: world_analysis::ORDER,
         label: world_analysis::ORDER_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: world_analysis::STANDARD,
         label: world_analysis::STANDARD_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: world_analysis::CALENDAR,
         label: world_analysis::CALENDAR_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: shift_capacity::OPERATION,
         label: world_analysis::SHIFT_CAPACITY_LABEL,
         kind: "query",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
     },
     Entry {
         id: "mes.events.subscribe_planning",
         label: PLANNING_EVENTS_LABEL,
         kind: "subscribe",
-        enable: switches::ANALYSIS_READS,
+        enable: None,
         requires: &[requires::SITE_BINDING, requires::PLANNING_INTERVENTIONS],
     },
     Entry {
         id: world_analysis::EQUIPMENT,
         label: world_analysis::EQUIPMENT_LABEL,
         kind: "query",
-        enable: switches::EQUIPMENT_LIST,
+        enable: Some(switches::EQUIPMENT_LIST),
         requires: &[requires::SITE_BINDING],
     },
     Entry {
         id: archive_world::OBSERVE_ARCHIVE,
         label: archive_world::OBSERVE_ARCHIVE_LABEL,
         kind: "observe",
-        enable: switches::ARCHIVE_READS,
+        enable: Some(switches::ARCHIVE_READS),
         requires: &[requires::SITE_BINDING, requires::APPROVED_ARCHIVE],
     },
     Entry {
         id: archive_world::QUERY,
         label: archive_world::QUERY_LABEL,
         kind: "query",
-        enable: switches::ARCHIVE_READS,
+        enable: Some(switches::ARCHIVE_READS),
         requires: &[requires::SITE_BINDING, requires::APPROVED_ARCHIVE],
     },
     Entry {
         id: world_analysis::FIND,
         label: world_analysis::FIND_LABEL,
         kind: "query",
-        enable: switches::WORLD_CARD_V1_2,
+        enable: Some(switches::WORLD_CARD_V1_2),
         requires: &[requires::ANALYSIS_SNAPSHOT],
     },
     Entry {
         id: world_analysis::DELAY,
         label: world_analysis::DELAY_LABEL,
         kind: "query",
-        enable: switches::WORLD_CARD_V1_2,
+        enable: Some(switches::WORLD_CARD_V1_2),
         requires: &[requires::ANALYSIS_SNAPSHOT],
     },
 ];
 
 fn entry_json(entry: &Entry) -> Value {
-    let sw = switch(entry.enable);
+    let sw = entry.enable.map(switch);
     let mut row = json!({
         "id": entry.id,
         "label": entry.label,
         "kind": entry.kind,
         "maturity": MATURITY_PROTOTYPE,
         "reason_code": REASON_NOT_ENABLED,
-        "enable_flags": [flag(entry.enable)],
+        "enable_flags": entry.enable.into_iter().map(flag).collect::<Vec<_>>(),
         "requires": entry.requires,
-        "conflicts_with_flags": sw.conflicts.iter().map(|name| flag(name)).collect::<Vec<_>>(),
-        "separate_connection": sw.separate_connection,
-        "accepted_by": sw.accepted_by,
+        "conflicts_with_flags": sw.into_iter().flat_map(|sw| sw.conflicts).map(|name| flag(name)).collect::<Vec<_>>(),
+        "separate_connection": sw.is_some_and(|sw| sw.separate_connection),
+        "accepted_by": sw.map_or(launchers::MES_WORLD, |sw| sw.accepted_by),
     });
     if entry.id == "mes.events.subscribe_planning" {
         row["event_kinds"] = json!(planning_facts::EVENTS);
@@ -246,8 +240,8 @@ mod tests {
     #[test]
     fn site_binding_is_required_for_stdio_enable_ops() {
         for entry in ENTRIES {
-            let sw = switch(entry.enable);
-            if sw.accepted_by == launchers::STDIO {
+            let sw = entry.enable.map(switch);
+            if sw.is_none_or(|sw| sw.accepted_by == launchers::STDIO) {
                 assert!(
                     entry.requires.contains(&requires::SITE_BINDING),
                     "{} must require site binding",
@@ -258,20 +252,14 @@ mod tests {
     }
 
     #[test]
-    fn archive_mutex_against_analysis_and_equipment() {
+    fn archive_mutex_against_equipment() {
         let archive = switch(switches::ARCHIVE_READS);
-        assert_eq!(
-            archive.conflicts,
-            &[switches::ANALYSIS_READS, switches::EQUIPMENT_LIST]
-        );
+        assert_eq!(archive.conflicts, &[switches::EQUIPMENT_LIST]);
         assert!(archive.separate_connection);
-        let expected = [
-            flag(switches::ANALYSIS_READS),
-            flag(switches::EQUIPMENT_LIST),
-        ];
+        let expected = [flag(switches::EQUIPMENT_LIST)];
         for entry in ENTRIES
             .iter()
-            .filter(|e| e.enable == switches::ARCHIVE_READS)
+            .filter(|e| e.enable == Some(switches::ARCHIVE_READS))
         {
             let row = entry_json(entry);
             assert_eq!(row["separate_connection"], true);
@@ -283,9 +271,11 @@ mod tests {
                 .collect();
             assert_eq!(conflicts, expected.iter().cloned().collect::<BTreeSet<_>>());
         }
-        for long in [switches::ANALYSIS_READS, switches::EQUIPMENT_LIST] {
-            assert!(switch(long).conflicts.contains(&switches::ARCHIVE_READS));
-        }
+        assert!(
+            switch(switches::EQUIPMENT_LIST)
+                .conflicts
+                .contains(&switches::ARCHIVE_READS)
+        );
     }
 
     #[test]
@@ -308,7 +298,7 @@ mod tests {
     fn every_switch_has_at_least_one_entry() {
         for sw in SWITCHES {
             assert!(
-                ENTRIES.iter().any(|e| e.enable == sw.long),
+                ENTRIES.iter().any(|e| e.enable == Some(sw.long)),
                 "switch --{} has no catalog entry",
                 sw.long
             );
@@ -337,7 +327,7 @@ mod tests {
             .collect();
         let cataloged: BTreeSet<_> = ENTRIES
             .iter()
-            .filter(|e| e.kind == "query" && e.enable != switches::WORLD_CARD_V1_2)
+            .filter(|e| e.kind == "query" && e.enable != Some(switches::WORLD_CARD_V1_2))
             .map(|e| e.id)
             .collect();
         assert!(
@@ -360,7 +350,7 @@ mod tests {
             assert!(
                 ENTRIES
                     .iter()
-                    .any(|e| e.id == id && e.enable == switches::ARCHIVE_READS)
+                    .any(|e| e.id == id && e.enable == Some(switches::ARCHIVE_READS))
             );
         }
     }

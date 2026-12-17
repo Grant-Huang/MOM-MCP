@@ -2,7 +2,7 @@
 
 首版覆盖 OpenMES 的工单制造交期及源关联停工，AgentPod 和其他 MCP 客户端可通过本地标准输入输出接入候选服务。前端联调页用规则从员工问句提取一个工单号，经本地桥实际调用两个 MCP 工具。用户在界面选择样例或输入工单号，页面显示事实、时间、来源与证据状态。
 
-绑定运行的 `--world-analysis-reads` 连接复用同一操作标识 `mes.work_order.find` / `mes.work_order.read_delay`（参数 `order_number` / `reference`），从运行库的计划交期与合格完工分钟计算迟交，与班次产能等分析查询同世界，避免 AgentPod 为同一 `mes` 域挂两个入口。该路径无 OpenMES 式工单停工史与产线别名时标明 `unavailable` / `missing`，不以设备计划停机或估算顶替。`read_delay` 与同类虚拟分钟读数（如 `read_plan`）回包顶层带 `time_base: "run_virtual_minute"`，供消费侧透传；快照入口仍按墙钟证据，不加该取值。 [绑定运行分析查询](../WORLD_PROTOCOL.md#绑定运行的分析查询) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
+绑定运行的 `mes-world` 连接复用同一操作标识 `mes.work_order.find` / `mes.work_order.read_delay`（参数 `order_number` / `reference`），从运行库的计划交期与合格完工分钟计算迟交，与班次产能等分析查询同世界，避免 AgentPod 为同一 `mes` 域挂两个入口。该路径无 OpenMES 式工单停工史与产线别名时标明 `unavailable` / `missing`，不以设备计划停机或估算顶替。`read_delay` 与同类虚拟分钟读数（如 `read_plan`）回包顶层带 `time_base: "run_virtual_minute"`，供消费侧透传；快照入口仍按墙钟证据，不加该取值。 [绑定运行分析查询](../WORLD_PROTOCOL.md#绑定运行的分析查询) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
 
 ## 业务接口
 

@@ -30,7 +30,6 @@ fn world_catalog_cli_matches_stdio_acceptance_surface() {
             .iter()
             .any(|row| row["id"] == "mes.production.read_archive_trend"
                 && row["separate_connection"] == true
-                && row["conflicts_with_flags"]
-                    == json!(["--world-analysis-reads", "--world-equipment-list"]))
+                && row["conflicts_with_flags"] == json!(["--world-equipment-list"]))
     );
 }

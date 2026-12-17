@@ -267,7 +267,6 @@ struct Analysis {
     work_order_assistant: bool,
     world_card_v1_2: bool,
     world_work_orders_disconnected: bool,
-    reference_scope: Option<crate::mes_world::ReferenceScope>,
 }
 
 impl Analysis {
@@ -338,7 +337,6 @@ impl Analysis {
             work_order_assistant: false,
             world_card_v1_2: false,
             world_work_orders_disconnected: false,
-            reference_scope: None,
         })
     }
 
@@ -481,7 +479,7 @@ impl ServerHandler for Analysis {
             "properties":{"reference":{"type":"string","minLength":1,"maxLength":128}}});
         let mut tools: Vec<_> = TOOLS
             .into_iter()
-            .filter(|(name, _)| self.reference_scope.is_none() && self.supports(name))
+            .filter(|(name, _)| self.supports(name))
             .map(|(name, description)| {
                 let parameters = if name == FIND_WORK_ORDER {
                     json!({"type":"object","additionalProperties":false,"required":["order_number"],
@@ -514,7 +512,7 @@ impl ServerHandler for Analysis {
         {
             return Ok(CallToolResult::structured(result).into());
         }
-        if self.reference_scope.is_some() || !self.supports(name) {
+        if !self.supports(name) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let result = self.read_tool(name, &args)?;
@@ -546,22 +544,6 @@ pub async fn run_cli() -> anyhow::Result<()> {
         );
         return http::serve(service, listen, args.http).await;
     }
-    service
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
-    Ok(())
-}
-
-/// Serve one deployment-authorized snapshot through the unified MES entry point.
-pub async fn serve_world(path: &std::path::Path) -> anyhow::Result<()> {
-    let snapshot = std::fs::read(path)?;
-    let mut service = Analysis::load(&snapshot)?;
-    service.world_card_v1_2 = true;
-    service.work_order_assistant = true;
-    service.world_work_orders_disconnected = service.snapshot.work_order_delays.is_none();
-    service.reference_scope = Some(crate::mes_world::ReferenceScope::snapshot(&snapshot));
     service
         .serve(rmcp::transport::stdio())
         .await?

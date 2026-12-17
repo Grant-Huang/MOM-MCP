@@ -49,12 +49,11 @@ def check(binary, output):
     issued = {r["work_order"]: r["quantity"] for r in state["ledger"] if r["kind"] == "operation_material_issue"}
     completions = {r["work_order"]: len(json.loads(r["serial_numbers"])) for r in tables["stock_work_order_output"]}
     require(set(completions.values()) == set(SIZES), "The run must finish all three order quantities")
-    with mcp(binary, "stdio", "--db", str(database), "--world-protocol", "--world-analysis-reads",
-             "--world-run", evidence["restored_run"], *scope) as (call, _):
+    with mcp(binary, "mes-world", "--db", str(database), "--world-run", evidence["restored_run"], *scope) as (call, _):
         for ref, quantity in issued.items():
             expected = SIZES[(int(ref.split("-")[1]) - 1) % len(SIZES)]
             plan = successful(call, "world.query", operation="mes.work_order.read_plan",
-                              arguments={"work_order": ref})["data"]
+                              arguments={"work_order": ref})
             require(plan["planned_quantity"] == quantity == expected, "Frozen plan and material issue differ")
             if ref in completions:
                 require(completions[ref] == quantity, "Finished batch does not match the source quantity")

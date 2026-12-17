@@ -9,7 +9,7 @@
 ├─ 8081  工作台（运营看板 + 预热控制 + 文档导航）      ← 仅本机，不发布
 ├─ 4181  analysis_snapshot 演示/联调实例              ← 仅本机
 ├─ 4184  analysis_snapshot 公网源站（核准快照 + 令牌 + Host 白名单）
-└─ mom-mcp mes-world / stdio / odoo-world-stdio        ← AgentPod stdio 子进程，懒启动
+└─ mom-mcp mes-world                                  ← AgentPod 的 mes 子进程，懒启动
 
 公网
 └─ https://mom-mcp.inkpath.cc  (443, Cloudflare 隧道)
@@ -17,7 +17,7 @@
    └─ 其余路径 → 404（工作台、预热控制、内部文档不发布）
 ```
 
-AgentPod 的 `mes` 业务域只配置**一个连接**。两种来源形态发布同一张能力卡片，来源不具备的操作标 `not_connected`（`reason: source_lacks_capability`）。 [接入表](../README.md#agentpod-接入方式) · [#402](https://github.com/Grant-Huang/MOM-MCP/issues/402)
+AgentPod 的 `mes` 业务域使用一条绑定运行的 `mes-world` 连接。 [接入表](../README.md#agentpod-接入方式)
 
 ## 1. 构建
 
@@ -40,27 +40,22 @@ cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:8081/
 
 ## 3. AgentPod 接入：统一 `mes` 世界入口
 
-AgentPod 的 `mes` 域只配一条连接，来源由部署配置二选一：
+为 AgentPod 的 `mes` 域配置一条已绑定站点的运行连接。
 
 ```sh
-# 形态 A：授权快照（墙钟时间基）
-mom-mcp mes-world --snapshot <授权快照.json>
-
-# 形态 B：站点绑定运行（虚拟分钟时间基）
 mom-mcp mes-world --db <运行库> --world-run <运行ID> \
-  --production-site <站点> --production-settings-db <设置库> --production-start <RFC3339>
+  --production-site <站点> --production-settings-db <设置库>
 ```
 
-- 两种形态的卡片 `domain.id` 均为 `mes`、操作集一致；来源不具备的操作标 `not_connected`（`reason: source_lacks_capability`），调用返回 `UNSUPPORTED_CAPABILITY`，不会从列表消失。
-- `find` / `read_delay` 回包带 `time_base`：快照源为 `snapshot_observed_at`，运行源为 `run_virtual_minute`。同一入口内两种时间基显式区分，不混读。
-- 登记约定与锚点换算（`local_date` 必须锚点可达、`planned_stops` 为运行绝对分钟、锚错配识别特征）见 [WORLD_PROTOCOL](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)。
-- 兼容：旧 `analysis_snapshot`、HTTP `/mcp`、基础 `stdio` 启动方式继续服务原调用方，无需强制迁移。
+- 能力卡片的 `domain.id` 为 `mes`。缺少前置登记的操作显示为 `not_connected`，直接调用返回 `UNSUPPORTED_CAPABILITY`。
+- 运行查询以 `run_virtual_minute` 为时间基。场景登记 `analysis_plan.shift_capacity` 后，通过 `mes.production.read_shift_capacity_snapshot` 读取 `shift_capacity_snapshot@1`。 [班次登记及查询契约](WORLD_PROTOCOL.md#班次产能快照)
+- `local_date` 使用班次在冻结时区的当地开始日期，`planned_stops` 使用从运行锚点算起的绝对分钟。 [站点时间锚](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)
 
 ### 制造运营桌面
 
 在站点绑定运行的启动参数中按授权加入 `--world-equipment-analysis`、`--world-quality-analysis`、`--world-warehouse-analysis`、`--world-planning-analysis`、`--world-lean-analysis`。可在同一条连接组合五个开关。先为运行冻结设备拓扑、质量证据、`warehouse_plan`、`analysis_plan.due` 和 `work_order_stages` 中需要的配置，然后由受信执行连接推进。
 
-在 AgentPod 通过 `world.describe` 核对 28 项操作及各自状态。在同一 `mes` 连接用 `world.query` 分别读取五个桌面总览。计划列表使用 `work_in_process` 或 `backlog`，以回包中的实例工单号读取精益流动。快照形态的桌面操作均为 `not_connected`。 [开关与操作 ID](WORLD_PROTOCOL.md#统一入口的制造运营桌面) · [桌面拼装与核对](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)
+在 AgentPod 通过 `world.describe` 核对 28 项操作及各自状态。在同一 `mes` 连接用 `world.query` 分别读取五个桌面总览。计划列表使用 `work_in_process` 或 `backlog`，以回包中的实例工单号读取精益流动。 [开关与操作 ID](WORLD_PROTOCOL.md#统一入口的制造运营桌面) · [桌面拼装与核对](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)
 
 ## 4. 公网发布（Cloudflare 隧道）
 
@@ -102,18 +97,18 @@ openssl rand -hex 32 > <令牌文件> && chmod 600 <令牌文件>
 ```
 
 - **服务端**：`--http-token-file` 指向该文件，逐请求校验 Bearer。文件放密钥设施（如 `/run/secrets/`），勿入仓库、勿进 `ps` 参数。
-- **客户端（对接方）**：部署方经安全通道交付**值**；对接方放进自己的环境变量，AgentPod 以 `tokenEnv: MOM_MCP_TOKEN` 引用。令牌文件路径不需要（也无法被）对接方访问。
+- **客户端（对接方）**：部署方经安全通道交付**值**；对接方放进自己的集成令牌环境变量，由授权客户端在每次请求中发送。令牌文件路径不需要（也无法被）对接方访问。
 - **轮换**：替换服务端令牌文件 → 重启源站 → 通知对接方更新环境并重连。旧令牌即时失效。
 
 ### 客户端环境变量的正确写法
 
-AgentPod 在发请求前校验令牌值必须为**纯可见 ASCII**（不允许空格、换行、`Bearer ` 前缀、非 ASCII 字符），不合格报 `访问令牌格式不合法` 且**请求不会发出**：
+令牌值使用纯可见 ASCII。发送请求时用 `Authorization: Bearer <令牌>`，环境变量仅保存令牌值。
 
 ```sh
 export MOM_MCP_TOKEN=$(cat <令牌文件>)     # ✓ $( ) 会去掉尾随换行
 ```
 
-常见错误：手工粘贴带尾随空格/换行、值里带 `Bearer ` 前缀、把 `tokenEnv` 的变量名当成值填入。
+常见错误：手工粘贴带尾随空格/换行、值里带 `Bearer ` 前缀、把环境变量名当成令牌值。
 
 ## 6. 排障速查
 

@@ -26,8 +26,8 @@ AgentPod 的外部分析桌面使用一个 `mes-world` 绑定运行连接。部�
 | 五桌面统一读取 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>` 加站点绑定与桌面开关 | AgentPod 在同一个 `mes` 世界发现并调用 18 项命名查询 | [操作与开关](WORLD_PROTOCOL.md#统一入口的制造运营桌面) |
 | 受信执行 | `mom-mcp stdio --db <运行库> --world-execute --production-site <站点> --production-settings-db <设置库>`；质量另加 `--world-quality-analysis` | 部署方/联调方拉齐分析读数、推进与快照；管理者读回包带 World Protocol 信封 | **可用**（场景开关齐时） |
 | 绑定只读 | `--world-read-only --world-read-run <RUN> …` | Agent 正式只读面 | 趋势与已会签事件字段；**管理者汇总工具默认不可发现** |
-| 世界协议观察 | `--world-protocol --world-run <RUN> …`，可选 `--world-analysis-reads` | AgentPod 观察工单/计划日历/班次产能 | 命名查询与事件续读，不是五桌面全套 overview；与 `--world-execute` **互斥** |
-| HTTP 快照 | `https://<域名>/MCP` + Bearer；或本机 `analysis_snapshot` | 工单迟交、快照原型工具 | 与 Mock run 五桌面不是同一工具面 |
+| 世界协议观察 | `--world-protocol --world-run <RUN> …` | 运维观察工单和续读事件 | 使用观察类工具 |
+| HTTP 快照 | `https://<域名>/MCP` + Bearer；或本机 `analysis_snapshot` | 公网授权工单和本地快照工具 | 工单快照 |
 
 原则：
 

@@ -17,7 +17,7 @@ python3 scripts/start_mom_mcp.py \
 ```
 
 - 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「工作台」和「管理后台」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
-- 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。将示例域名替换为实际域名，然后在 AgentPod 填写 `https://<部署域名>/mcp` 和集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
+- 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
 - W-A 离线预热按检查点续跑，可对账 90 天小时历史与 83 天小时加 7 天分钟历史。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
 - 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 7 天预热（Carbon 写入待接入，上限同样按 7 天预留）。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
@@ -53,7 +53,7 @@ python3 scripts/start_mom_mcp.py \
 
 同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径；设备域就绪时拼装 OEE，缺仓库/质量域以缺口标明，并附 WIP/瓶颈旁注。计划列表可带当前阶段归因。到达模板壳（未下达的 `WO-1`）不进入到期/超期与分桶；`view=work_in_process` 分页给出可 flow 下钻的 `ARRIVAL-*` 实例。 [精益流动验收 P25-48/49](docs/acceptance/P25.md#精益流动准交与总览拼装) · [计划实例下钻 P25-51](docs/acceptance/P25.md#计划管理者看板)
 
-外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟），AgentPod 可直连；与 `--world-protocol` 仍互斥。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
+外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从绑定运行的 `mes-world` 读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
 ## 外部系统接入
 
@@ -87,60 +87,22 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 ### AgentPod 接入方式
 
-AgentPod 的 `mes` 域只配置一个连接。标准入口为 `mom-mcp mes-world`，部署方为该连接选择授权快照或绑定运行。
+AgentPod 的 `mes` 域使用一个 `mom-mcp mes-world` 连接，绑定部署方选定的站点和运行。
 
 | 目的 | AgentPod 配置 | 数据输入 |
 | --- | --- | --- |
-| 远程查询工单快照 | 配置 `url` 为 `https://<部署域名>/mcp`，用 `tokenEnv` 指向集成令牌环境变量。 | 部署方提供已授权的 JSON 快照，HTTP 工单连接默认提供 v1.2 卡片。 |
-| 本机 `mes` 世界，授权快照 | `command` 指向 `mom-mcp`，`args` 为 `["mes-world", "--snapshot", "<授权快照.json>"]`。 | 已授权的 JSON 快照，按墙钟读取工单和迟交证据。 |
-| 本机 `mes` 世界，绑定运行 | `command` 指向 `mom-mcp`，`args` 从 `mes-world --db <运行库> --world-run <运行ID>` 开始，并提供 `--production-site` 和 `--production-settings-db`。 | 冻结站点和单个运行，按运行虚拟分钟读取已接入的制造能力。 |
-| 观察模拟运行、续读事件 | `command` 指向 `mom-mcp`，`args` 从 `stdio` 开始，按下方对应的运行类型填写。 | 包含该运行的 SQLite 数据库和实际运行 ID。用 `world.describe`、`world.observe`、`world.subscribe`。 |
-| 观察 Odoo 工单或读取 ERP 库存/用料 | `command` 指向 `mom-mcp`，`args` 从 `odoo-world-stdio` 开始，绑定 URL、数据库、`--company-id`；双身份时分别加 `--world-domain mes` / `erp`，并用 `--token-env` 指向各自只读令牌。 | 部署方提供的 Odoo JSON-2 只读账号。默认入口只观察工单；`erp` 入口另用 `world.query` 读库存行与计划用料。 [Odoo 入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口) |
-
-在仓库根目录构建统一入口。
+| 本机 `mes` 世界 | `command` 指向 `mom-mcp`，`args` 从 `mes-world --db <运行库> --world-run <运行ID>` 开始，并提供 `--production-site` 和 `--production-settings-db`。 | 冻结站点和单个运行，按运行虚拟分钟读取制造数据。 |
 
 ```sh
 cargo build --locked --bin mom-mcp
-```
-
-旧快照和 HTTP 启动方式继续使用 `cargo build --locked --example analysis_snapshot` 构建的可执行文件。
-
-**查询已授权的工单快照。** 本机示例使用脱敏快照，部署时替换成实际授权的 JSON 文件。
-
-```sh
-target/debug/mom-mcp mes-world --snapshot fixtures/work-order-delay-demo.json
-```
-
-**查询已绑定站点的运行。** 使用同一个子命令并替换为运行配置。
-
-```sh
 target/debug/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
   --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
   --production-settings-db /srv/mom-mcp/site-settings.sqlite3
 ```
 
-两种配置返回同一套操作 ID。来源缺失的能力显示为 `not_connected`。迁移时，把旧的两个本地 `mes` 配置替换为所选的一条，并重新查找工单以取得该来源的引用。现有 `analysis_snapshot`、HTTP 及基础 `stdio` 启动方式仍可服务原调用方。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界)
+站点须与运行创建时冻结的设置一致，`MOM_BOUND_RUN_ID` 使用该运行库中的实际编号。本地可用 [P25-36](docs/acceptance/P25.md#班次产能事实快照) 在临时运行库验收班次产能。Odoo 接入见 [Odoo 工单与 ERP 只读入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口)。
 
-绑定运行的 `mes-world` 可按设备、质量、仓库、计划、精益各自的受信启动开关开放 18 项桌面读取。AgentPod 通过同一条连接用 `world.describe` 发现并用 `world.query` 调用。未开启或场景未登记的能力保留为 `not_connected`。 [五桌面接入表](docs/WORLD_PROTOCOL.md#统一入口的制造运营桌面)
-
-**观察未绑定站点的模拟运行。** 将 `MOM_UNBOUND_RUN_ID` 设为该数据库中已创建的未绑定运行 ID，并替换数据库路径。
-
-```sh
-target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
-  --world-protocol --world-run "$MOM_UNBOUND_RUN_ID"
-```
-
-**观察已绑定站点的模拟运行。** 将 `MOM_BOUND_RUN_ID` 设为已绑定 `SITE-A` 的运行 ID。替换数据库路径，并填入创建运行时采用的站点及其设置库路径。
-
-```sh
-target/debug/mom-mcp stdio --db /srv/mom-mcp/runs.sqlite3 \
-  --world-protocol --world-run "$MOM_BOUND_RUN_ID" \
-  --production-site SITE-A --production-settings-db /srv/mom-mcp/site-settings.sqlite3
-```
-
-站点绑定由运行创建时的设置决定。连接已冻结站点的运行时，`--production-site` 与 `--production-settings-db` 成对提供，站点须与运行一致。读取已有运行时可省略 `--production-start`，仿真起始时间取自运行冻结设置。`--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会被拒绝。 `mom-mcp stdio --db probe.sqlite3` 本身只提供 `get_probe` 和 `set_probe` 探针工具。 [协议设计与校验](docs/WORLD_PROTOCOL.md#接入模式)
-
-需要在 AgentPod 读取绑定运行的工单迟交证据、计划、标准节拍和设备计划日历时，可由受信部署方在有站点绑定的命令中加 `--world-analysis-reads`。同一连接的 v1.2 卡片同时提供 `mes.work_order.find` / `mes.work_order.read_delay` 与班次产能等分析查询。绑定运行的 `read_delay` / `read_plan` 回包带 `time_base: "run_virtual_minute"`，消费侧可透传，勿把虚拟分钟当墙钟。 [绑定运行的分析查询](docs/WORLD_PROTOCOL.md#绑定运行的分析查询) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照)
+AgentPod 使用 `world.describe` 查看已开放的读取操作，再用 `world.query` 查询工单迟交、计划、标准节拍、设备日历和已登记的班次产能。五个受信启动开关可在同一连接开放设备、质量、仓库、计划和精益的 18 项桌面读取。未开启或缺少场景登记的能力标为 `not_connected`。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照) · [五桌面接入表](docs/WORLD_PROTOCOL.md#统一入口的制造运营桌面)
 
 班次产能和设备日历查询可显式要求报告已授权且完整提交的无活动窗口，便于部署时区分空窗和不可见范围。空窗报告仅依据可归属到该窗口的已提交活动。 [空窗查询约定](docs/WORLD_PROTOCOL.md#已授权窗口无生产活动)
 
@@ -154,7 +116,7 @@ target/debug/mom-mcp world-catalog --json
 
 ## 部署环境待验收
 
-部署 Agent 可复测已授权工单快照、两种模拟运行绑定、本机预热接口，以及 AgentPod 的工单查找/迟交、计划、标准节拍、设备计划日历和设备清单。操作步骤与令牌管理见[完整部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md)；七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
+部署 Agent 可复测已授权公网工单快照、本机预热接口，以及 AgentPod 在绑定运行上的工单查找与迟交、计划、标准节拍、设备日历、设备清单和班次产能。操作步骤与令牌管理见[完整部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md)；七天运行从输出的 `run-evidence.json` 读取顶层 `run_id` 进行绑定。 [部署环境验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md) · [绑定运行启动与越界复测](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-绑定运行的分析与设备清单验收)
 
 AgentPod 另有会议纪要引文、智谱套餐模型、双世界桌面以及失败重试的部署验收项。 [AgentPod 补充验收](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md#agentpod-会议纪要模型与桌面的补充验收)
 
@@ -179,7 +141,7 @@ cargo run --locked -- web --acceptance-only --db probe.sqlite3
 
 ## 当前对接与历史兼容
 
-AgentPod 是当前对接平台。部署方按[接入方式](#agentpod-接入方式)选择工单快照查询或模拟运行观察。工厂配置、员工授权与来源绑定的职责见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。上线前按[部署验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md)在目标 AgentPod 复跑。
+AgentPod 是当前对接平台。部署方按[接入方式](#agentpod-接入方式)配置绑定运行的 `mes-world` 连接。工厂配置、员工授权与来源绑定的职责见[工作台接入分工](docs/ANALYSIS_WORKBENCH_DESIGN.md#agentpod-对接归属)。上线前按[部署验收清单](docs/acceptance/DEPLOYMENT_TEST_CHECKLIST.md)在目标 AgentPod 复跑。
 
 AgentDeck 的 R1 到 R10 专项需求、旧接口和固定版本验收保留为历史兼容与追溯资料。带 `MOM_AGENTNEXUS` 的命令用于旧版回归。 [历史需求与会签](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/AGENTDECK_M1_REQUESTS.md) · [跨仓验收依赖](docs/acceptance/LEGACY_HOST_GATE.md)
 

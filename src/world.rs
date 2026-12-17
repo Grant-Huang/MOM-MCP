@@ -275,19 +275,22 @@ impl World {
     pub fn new(
         mut scenarios: Scenarios,
         run: String,
-        mut query_access: world_analysis::Access,
+        equipment: bool,
         reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
         desktops: mom_mcp::mes_world::DesktopDomains,
     ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
+        let analysis = reference_scope.is_some();
         anyhow::ensure!(
-            !query_access.enabled() || site.is_some(),
+            !(analysis || equipment) || site.is_some(),
             "Named queries require a site-bound run"
         );
-        query_access.shift_capacity =
-            query_access.analysis && scenarios.has_shift_capacity(&run)?;
-        query_access.planning_events =
-            query_access.analysis && scenarios.has_planning_interventions(&run)?;
+        let query_access = world_analysis::Access {
+            analysis,
+            equipment,
+            shift_capacity: analysis && scenarios.has_shift_capacity(&run)?,
+            planning_events: analysis && scenarios.has_planning_interventions(&run)?,
+        };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
             scenarios.bind_desktop_reads(&run, desktops)?;
@@ -488,11 +491,7 @@ impl World {
                         .filter(|entry| self.scenarios.desktop_available(entry))
                         .map(|entry| entry.card(site, desktop_parameters(entry.tool))),
                 );
-                mom_mcp::mes_world::complete_card(
-                    &mut result["capabilities"],
-                    site,
-                    mom_mcp::mes_world::RUN_TIME_BASE,
-                );
+                mom_mcp::mes_world::complete_run_card(&mut result["capabilities"], site);
             }
         }
         result

@@ -56,7 +56,7 @@ impl Probe {
         db: PathBuf,
         production: Option<crate::production_settings::Source>,
         run: String,
-        query_access: crate::world_analysis::Access,
+        equipment: bool,
         desktops: Option<mom_mcp::mes_world::DesktopDomains>,
     ) -> anyhow::Result<Self> {
         let scenarios = crate::scenario::Scenarios::new(db.clone(), production)?;
@@ -68,7 +68,7 @@ impl Probe {
             world: Some(crate::world::World::new(
                 scenarios,
                 run,
-                query_access,
+                equipment,
                 reference_scope,
                 desktops.unwrap_or_default(),
             )?),

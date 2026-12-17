@@ -42,8 +42,7 @@ def read_calendar(binary, database, scope, run):
     local = datetime.fromisoformat(START).astimezone(ZoneInfo(ZONE)).date()
     planned, staffed = set(), set()
     records = []
-    with mcp(binary, "stdio", "--db", str(database), "--world-protocol", "--world-run", run,
-             "--world-analysis-reads", *scope) as (call, exchange):
+    with mcp(binary, "mes-world", "--db", str(database), "--world-run", run, *scope) as (call, exchange):
         tools = {tool["name"] for tool in exchange("tools/list", {})["tools"]}
         require("world.query" in tools and "advance_to" not in tools, tools)
         for day in range(8):

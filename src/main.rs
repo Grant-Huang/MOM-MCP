@@ -131,12 +131,9 @@ enum Mode {
         /// The one run this World Protocol connection is bound to.
         #[arg(long, requires = "world_protocol")]
         world_run: Option<String>,
-        /// Publish approved manufacturing analysis fields for a site-bound World Protocol run.
-        #[arg(long = world_catalog::switches::ANALYSIS_READS, requires_all = ["world_protocol", "production_site"])]
-        world_analysis_reads: bool,
         /// Publish only the approved production archive for the bound run.
         #[arg(long = world_catalog::switches::ARCHIVE_READS, requires_all = ["world_protocol", "production_site"],
-            conflicts_with_all = ["world_analysis_reads", "world_equipment_list"])]
+            conflicts_with = "world_equipment_list")]
         world_archive_reads: bool,
         /// Publish the approved equipment list for a site-bound World Protocol run.
         #[arg(long = world_catalog::switches::EQUIPMENT_LIST, requires_all = ["world_protocol", "production_site"])]
@@ -150,17 +147,14 @@ enum Mode {
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
-    /// Serve one read-only MES world over stdio, backed by an authorized snapshot or site-bound run.
+    /// Serve one read-only MES world over stdio, bound to a production run.
     MesWorld {
-        /// Path to the authorized JSON snapshot.
-        #[arg(long, conflicts_with_all = ["db", "world_run", "production_site", "production_settings_db", "production_start"])]
-        snapshot: Option<PathBuf>,
-        /// Run database when serving a site-bound run.
-        #[arg(long, required_unless_present = "snapshot", requires_all = ["world_run", "production_site"])]
-        db: Option<PathBuf>,
+        /// Database containing the run.
+        #[arg(long, requires = "production_site")]
+        db: PathBuf,
         /// Run authorized for this connection.
-        #[arg(long, requires = "db")]
-        world_run: Option<String>,
+        #[arg(long)]
+        world_run: String,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
         #[command(flatten)]
@@ -261,7 +255,6 @@ async fn main() -> anyhow::Result<()> {
             world_quality_analysis,
             world_protocol,
             world_run,
-            world_analysis_reads,
             world_archive_reads,
             world_equipment_list,
             control_tools,
@@ -284,24 +277,13 @@ async fn main() -> anyhow::Result<()> {
                         .map(|_| ())
                         .map_err(Into::into);
                 }
-                return probe::Probe::world(
-                    db,
-                    production,
-                    run,
-                    world_analysis::Access {
-                        analysis: world_analysis_reads,
-                        equipment: world_equipment_list,
-                        shift_capacity: false,
-                        planning_events: false,
-                    },
-                    None,
-                )?
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await
-                .map(|_| ())
-                .map_err(Into::into);
+                return probe::Probe::world(db, production, run, world_equipment_list, None)?
+                    .serve(rmcp::transport::stdio())
+                    .await?
+                    .waiting()
+                    .await
+                    .map(|_| ())
+                    .map_err(Into::into);
             }
             use catalog::ScenarioAccess;
             let access = if world_read_only {
@@ -331,25 +313,16 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
         Mode::MesWorld {
-            snapshot,
             db,
             world_run,
             production,
             desktops,
         } => {
-            if let Some(snapshot) = snapshot {
-                return mom_mcp::analysis_snapshot::serve_world(&snapshot).await;
-            }
             probe::Probe::world(
-                db.expect("run mode requires a database"),
+                db,
                 production.source(),
-                world_run.expect("run mode requires a run"),
-                world_analysis::Access {
-                    analysis: true,
-                    equipment: true,
-                    shift_capacity: false,
-                    planning_events: false,
-                },
+                world_run,
+                true,
                 Some(desktops.into()),
             )?
             .serve(rmcp::transport::stdio())

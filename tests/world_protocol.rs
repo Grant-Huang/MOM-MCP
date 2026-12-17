@@ -609,16 +609,20 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
             .get("card_version")
             .is_none()
     );
-    let mut enabled = flags.to_vec();
-    enabled.push("--world-analysis-reads");
-    let (world, _child) = spawn(&enabled).await;
+    let enabled = [&["--db", db, "--world-run", run][..], &production].concat();
+    let (world, _child) = spawn_mode("mes-world", &enabled).await;
     let card = call(&world, "world.describe", json!({})).await["capabilities"].clone();
     assert_eq!(card["card_version"], "1.2");
     let ops = card["operations"].as_array().unwrap();
-    assert_eq!(ops.iter().filter(|op| op["kind"] == "query").count(), 5);
+    assert_eq!(
+        ops.iter()
+            .filter(|op| op["kind"] == "query" && op["status"] == "enabled")
+            .count(),
+        6
+    );
     let query_ids: Vec<&str> = ops
         .iter()
-        .filter(|op| op["kind"] == "query")
+        .filter(|op| op["kind"] == "query" && op["status"] == "enabled")
         .map(|op| op["id"].as_str().unwrap())
         .collect();
     assert!(query_ids.contains(&"mes.work_order.find"));
@@ -642,7 +646,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     )
     .await;
     assert_eq!(found["ok"], true, "{found}");
-    assert_eq!(found["data"]["reference"], "WO-1");
+    assert_ne!(found["data"]["reference"], "WO-1");
     assert_eq!(found["data"]["work_order"], "WO-1");
     assert!(found["data"]["line"].is_null());
     let delay = named_query(
@@ -690,7 +694,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
             )
             .await
         ),
-        "NOT_VISIBLE"
+        "INVALID_ARGUMENT"
     );
 
     let order = "mes.work_order.read_plan";
@@ -715,7 +719,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     let delay_after = named_query(
         &world,
         "mes.work_order.read_delay",
-        json!({"reference":"WO-1"}),
+        json!({"reference":found["data"]["reference"]}),
     )
     .await;
     assert_eq!(delay_after["data"]["time_base"], "run_virtual_minute");
@@ -800,7 +804,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
         commit
     );
     let rejected = Command::new(env!("CARGO_BIN_EXE_mom-mcp"))
-        .arg("stdio")
+        .arg("mes-world")
         .args(
             enabled
                 .iter()
@@ -855,7 +859,7 @@ async fn world_equipment_list_is_independently_enabled_and_versioned() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|op| op["kind"] == "query")
+            .filter(|op| op["kind"] == "query" && op["status"] == "enabled")
             .map(|op| op["id"].as_str().unwrap())
             .collect();
         assert_eq!(queries, ["mes.equipment.list"]);
@@ -934,15 +938,15 @@ async fn world_equipment_list_is_independently_enabled_and_versioned() {
             .await
             .unwrap();
         assert!(!wrong_site.status.success());
-        let both = [flags.as_slice(), &["--world-analysis-reads"]].concat();
-        let (with_analysis, _child) = spawn(&both).await;
+        let args = [&["--db", db, "--world-run", run][..], &scope].concat();
+        let (with_analysis, _child) = spawn_mode("mes-world", &args).await;
         let schema = call(&with_analysis, "world.describe", json!({})).await;
         assert_eq!(
             schema["capabilities"]["operations"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|op| op["kind"] == "query")
+                .filter(|op| op["kind"] == "query" && op["status"] == "enabled")
                 .count(),
             6
         );
