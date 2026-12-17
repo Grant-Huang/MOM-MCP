@@ -2,13 +2,27 @@
 
 ## 接入模式
 
+部署方执行 `target/debug/mom-mcp world-adapter --binding mes.json`。下列每行分别是一份完整 JSON 文件，路径相对启动目录。只接受一个 mes 字段，拒绝重复、混配、缺项。instance 为部署方分配的公开别名（1–64 位英文、数字、下划线或连字符），更换授权对象须换别名。
+
+```jsonl
+{"mes":{"kind":"snapshot","instance":"release-A","path":"fixtures/work-order-delay-demo.json"}}
+{"mes":{"kind":"odoo","instance":"plant-A","url":"http://127.0.0.1:8070","database":"isolated_odoo","company_id":7,"token_env":"MOM_ODOO_MES_TOKEN"}}
+{"mes":{"kind":"run","instance":"line-A","db":"runs.sqlite","run":"RUN-ID","site":"SITE-A","settings":"settings.sqlite","desktops":{"quality":true}}}
+```
+
+构建后执行 `python3 -B scripts/check_world_adapter.py`，脚本创建实际运行和临时 Odoo 替身并依次启动三份配置。外部读取无需 DES。运行的 desktops 可选 equipment、quality、warehouse、planning、lean，默认关闭。
+
+AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。运行使用 run_virtual_minute，提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 仍独立部署。
+
+### 独立来源与运维入口
+
 | 用途 | 服务入口 | 握手预期 |
 | --- | --- | --- |
-| AgentPod 制造执行 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>`，提供冻结站点及设置库。默认 stdio，加 HTTP 参数可经 TLS 代理远程使用。 | `mes` 域，卡片 v1.2，可观察、续读及执行已开放的命名查询。 |
+| 单独核验运行 | `mom-mcp mes-world --db <运行库> --world-run <运行ID>`，提供冻结站点及设置库。默认 stdio，加 HTTP 参数可经 TLS 代理远程使用。 | `mes` 域，卡片 v1.2，可观察、续读及执行已开放的命名查询。 |
 | 公网授权工单快照 | `analysis_snapshot` HTTP 发布 `/mcp` 和 `/MCP`，客户端使用集成令牌。 | 卡片 v1.2，支持工单查找与迟交查询。 |
 | 运维观察模拟运行、续读事件 | `mom-mcp stdio --db <运行库> --world-protocol --world-run <运行ID>`。 | 基础卡片，提供 `world.observe` 与 `world.subscribe`。绑定站点时可开启设备清单。 |
 | 受信执行及管理者读取 | 部署方启动 `mom-mcp stdio --db <运行库> --world-execute` 并提供站点设置。 | 部署方推进或读取运行。管理者只读调用返回协议信封。 |
-| 只读观察 Odoo 工单 | AgentPod 用标准输入输出启动 `mom-mcp odoo-world-stdio`，由部署方绑定 URL、数据库和公司。 | 协议版本 1，`read_only`、`work_order`，只列出描述和观测。 |
+| 只读观察 Odoo 工单 | 部署方用标准输入输出启动 `mom-mcp odoo-world-stdio`，由部署方绑定 URL、数据库和公司。 | 协议版本 1，`read_only`、`work_order`，只列出描述和观测。 |
 | 只读查询 Odoo ERP 库存与用料 | 同上入口加 `--world-domain erp`，并可选用 `--token-env` 指定只读令牌环境变量。 | 协议版本 1，卡片 v1.2，`domain.id=erp`，提供 `world.query` 命名查询。 |
 
 `--world-card-v1-2` 由 `analysis_snapshot` 解析，传给 `mom-mcp stdio` 会在启动时被拒绝。省略模拟运行的两个协议开关时，普通 `stdio` 仅启动探针工具。`probe.sqlite3` 只有在确实包含目标场景运行时才可作为绑定数据库。
@@ -40,9 +54,7 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
       "type": "mcp-world",
       "domain": {"id": "mes"},
       "command": "/absolute/path/to/mom-mcp",
-      "args": ["odoo-world-stdio", "--url", "http://127.0.0.1:8070",
-               "--database", "isolated_odoo", "--company-id", "1",
-               "--world-domain", "mes", "--token-env", "MOM_ODOO_MES_TOKEN"],
+      "args": ["world-adapter", "--binding", "/srv/mom/mes.json"],
       "envFromHost": ["MOM_ODOO_MES_TOKEN"]
     },
     {
@@ -104,7 +116,7 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 ### 单一制造执行世界
 
-AgentPod 的 `mes` 域使用一条 `mom-mcp mes-world` 连接。部署方启动时提供 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。查询只读该运行，按冻结设置校验站点。多条可见同号工单按原约定拒绝歧义。
+以下为运行来源独立命令 `mom-mcp mes-world`。部署方启动时提供 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。查询只读该运行，按冻结设置校验站点。多条可见同号工单按原约定拒绝歧义。
 
 能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。
 

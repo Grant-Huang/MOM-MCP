@@ -520,6 +520,19 @@ impl ServerHandler for Analysis {
     }
 }
 
+/// Load once so the time basis and reads always refer to the same projection.
+pub fn work_order_world(path: PathBuf) -> anyhow::Result<(impl ServerHandler + Clone, String)> {
+    let mut service = Analysis::load(&std::fs::read(path)?)?;
+    anyhow::ensure!(
+        service.snapshot.work_order_delays.is_some(),
+        "Missing work-order projection"
+    );
+    service.world_card_v1_2 = true;
+    service.work_order_assistant = true;
+    let observed = service.snapshot.observed_at.to_rfc3339();
+    Ok((service, observed))
+}
+
 pub async fn run_cli() -> anyhow::Result<()> {
     let args = Args::parse();
     let snapshot = std::fs::read(&args.snapshot)?;

@@ -44,6 +44,7 @@ impl OdooWorldDomain {
     }
 }
 
+#[derive(Clone)]
 pub struct OdooWorld {
     pub reader: OdooWorldReader,
     pub domain: Option<OdooWorldDomain>,

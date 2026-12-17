@@ -44,6 +44,7 @@ mod web;
 mod wip;
 mod work_order_stage_facts;
 mod world;
+mod world_adapter;
 mod world_analysis;
 mod world_catalog;
 
@@ -146,6 +147,13 @@ enum Mode {
         control_tools: bool,
         #[command(flatten)]
         production: production_settings::ProductionArgs,
+    },
+    /// Serve the deployment's single authorized MES binding.
+    WorldAdapter {
+        #[arg(long)]
+        binding: PathBuf,
+        #[command(flatten)]
+        http: mom_mcp::streamable_http::Options,
     },
     /// Serve one production run as a read-only MES world over stdio or Streamable HTTP.
     MesWorld {
@@ -314,6 +322,7 @@ async fn main() -> anyhow::Result<()> {
             .waiting()
             .await?;
         }
+        Mode::WorldAdapter { binding, http } => world_adapter::serve(binding, http).await?,
         Mode::MesWorld {
             db,
             world_run,

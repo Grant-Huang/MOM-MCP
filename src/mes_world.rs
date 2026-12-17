@@ -30,7 +30,8 @@ pub enum DesktopDomain {
     Lean,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DesktopDomains {
     pub equipment: bool,
     pub quality: bool,
