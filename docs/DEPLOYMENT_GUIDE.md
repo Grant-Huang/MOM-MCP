@@ -6,10 +6,10 @@
 
 ```
 本机（部署机）
-├─ 8081  工作台（运营看板 + 预热控制 + 文档导航）      ← 仅本机，不发布
+├─ 4173  工作台（运营看板 + 预热控制 + 文档导航）      ← 仅本机，不发布
 ├─ 4181  analysis_snapshot 演示/联调实例              ← 仅本机
 ├─ 4184  analysis_snapshot 公网源站（核准快照 + 令牌 + Host 白名单）
-└─ mom-mcp mes-world                                  ← AgentPod 的 mes 子进程，懒启动
+└─ mom-mcp world-adapter                                  ← AgentPod 的 mes 子进程，懒启动
 
 公网
 └─ https://mom-mcp.inkpath.cc  (443, Cloudflare 隧道)
@@ -17,7 +17,7 @@
    └─ 其余路径 → 404（工作台、预热控制、内部文档不发布）
 ```
 
-AgentPod 的 `mes` 业务域使用一条绑定运行的 `mes-world` 连接。 [接入表](../README.md#agentpod-接入方式)
+AgentPod 的 `mes` 业务域使用一条由部署方绑定的 `world-adapter` 连接。 [接入表](../README.md#agentpod-接入方式)
 
 ## 1. 构建
 
@@ -31,21 +31,17 @@ cargo build --locked --example analysis_snapshot       # 快照源站 / 兼容�
 ## 2. 本机工作台
 
 ```sh
-cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:8081/
+cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:4173/
 ```
 
+- [联合启动](../README.md#启动工作台和-mcp)时，首页和 MCP 接入页展示该监听器的只读发布摘要。单独启动 Web 时显示未知。公网切换后另用授权客户端核对代理目标、来源、时间基准和工具，不能用本地查看项判断发布范围。
 - 默认首页即运营工作台；`/about` 为关于页；已发布文档走 `/docs/<路径>`（白名单见 `src/web.rs`，由 CI 校验与索引一致）。
 - 预热通过工作台提交：`POST /api/preheat/jobs`（需同源 + `x-mom-workbench: 1` 头，`id` 为 32 位小写十六进制）。也可用脚本 `python3 scripts/run_workbench_preheat.py <目录> <二进制> <分钟> <种子>`（目录需预建）。
 - 预热分钟上限与引擎命令预算对齐：单运行逐分钟推进超过约 14 天会触发 `COMMAND_LIMIT`（[#392](https://github.com/Grant-Huang/MOM-MCP/issues/392)），60 天档需等粗档颗粒度（[#261](https://github.com/Grant-Huang/MOM-MCP/issues/261)）。
 
 ## 3. AgentPod 接入：统一 `mes` 世界入口
 
-为 AgentPod 的 `mes` 域配置一条已绑定站点的运行连接。
-
-```sh
-mom-mcp mes-world --db <运行库> --world-run <运行ID> \
-  --production-site <站点> --production-settings-db <设置库>
-```
+按[绑定示例](WORLD_PROTOCOL.md#接入模式)配置 mes.json，启动 `mom-mcp world-adapter --binding mes.json`。以下为运行来源的核对步骤。
 
 - 能力卡片的 `domain.id` 为 `mes`。缺少前置登记的操作显示为 `not_connected`，直接调用返回 `UNSUPPORTED_CAPABILITY`。
 - 运行查询以 `run_virtual_minute` 为时间基。场景登记 `analysis_plan.shift_capacity` 后，通过 `mes.production.read_shift_capacity_snapshot` 读取 `shift_capacity_snapshot@1`。 [班次登记及查询契约](WORLD_PROTOCOL.md#班次产能快照)
@@ -53,7 +49,7 @@ mom-mcp mes-world --db <运行库> --world-run <运行ID> \
 
 ### 制造运营桌面
 
-在站点绑定运行的启动参数中按授权加入 `--world-equipment-analysis`、`--world-quality-analysis`、`--world-warehouse-analysis`、`--world-planning-analysis`、`--world-lean-analysis`。可在同一条连接组合五个开关。先为运行冻结设备拓扑、质量证据、`warehouse_plan`、`analysis_plan.due` 和 `work_order_stages` 中需要的配置，然后由受信执行连接推进。
+在运行绑定的 desktops 中按授权启用 equipment、quality、warehouse、planning、lean。先为运行冻结设备拓扑、质量证据、`warehouse_plan`、`analysis_plan.due` 和 `work_order_stages` 中需要的配置，然后由受信执行连接推进。
 
 在 AgentPod 通过 `world.describe` 核对 28 项操作及各自状态。在同一 `mes` 连接用 `world.query` 分别读取五个桌面总览。计划列表使用 `work_in_process` 或 `backlog`，以回包中的实例工单号读取精益流动。 [开关与操作 ID](WORLD_PROTOCOL.md#统一入口的制造运营桌面) · [桌面拼装与核对](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)
 
@@ -90,12 +86,10 @@ target/release/examples/analysis_snapshot <核准快照.json> \
 
 ### 运行入口的 HTTP 发布
 
-先让候选 `mes-world` 进程使用独立回环端口与令牌。下例中的站点、运行、设置库和公网 Host 必须由部署方核对。五桌面开关按该连接获批的范围加入。
+在部署方核准的 mes.json 中绑定运行、站点和桌面权限。用独立回环端口与令牌核对候选服务。
 
 ```sh
-target/release/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
-  --world-run "$MOM_BOUND_RUN_ID" --production-site SITE-A \
-  --production-settings-db /srv/mom-mcp/site-settings.sqlite3 \
+target/release/mom-mcp world-adapter --binding /srv/mom-mcp/mes.json \
   --http-listen 127.0.0.1:4185 --http-token-file /run/secrets/mom-mcp-run \
   --http-host mom-mcp.inkpath.cc
 ```

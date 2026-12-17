@@ -2,6 +2,8 @@
 
 README 的[外部系统接入](../../README.md#外部系统接入)提供本地快速验证和客户端配置。本候选已通过本地协议和权限验收，外部 HTTPS 域名和部署目标尚未配置。
 
+联合启动使用 `scripts/start_mom_mcp.py`。仅在授权监听器成功绑定后启动工作台。本机 `/api/preheat/publication` 提供只读摘要，MCP 端口不提供此路由。预热与快照选择不能更改已加载的工单投影。重新部署或切换代理后需用授权请求核实公网读数。
+
 对外路径为 `/MCP`，小写 `/mcp` 同样可用。后端使用标准 Streamable HTTP，逐请求校验 Bearer 集成令牌。默认开放普通工单工具及 v1.2 能力卡片和命名查询，数据来自部署方指定的一份已授权快照。端点使用无会话的 HTTP 请求响应模式。独立服务与联合启动均可加 `--no-world-card-v1-2`，仅发布 `find_work_order` 和 `read_work_order_delay`。 [命名查询请求与回包](../WORLD_PROTOCOL.md#v12-命名查询改造方案)
 
 默认启动读取快照中的 `work_order_delays` 工单投影。没有可见工单时可提供空对象。缺少该字段的通用分析快照会在启动时被拒绝。来源映射明确暂停时可使用 `--world-work-orders-disconnected`。

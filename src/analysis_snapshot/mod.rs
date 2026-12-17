@@ -533,6 +533,23 @@ pub fn work_order_world(path: PathBuf) -> anyhow::Result<(impl ServerHandler + C
     Ok((service, observed))
 }
 
+/// Allowlisted startup receipt shared only with the paired local workbench.
+#[derive(Serialize, Deserialize)]
+pub struct Publication {
+    id: [u8; 8],
+    source: PublicSource,
+    observed_at: chrono::DateTime<chrono::FixedOffset>,
+    world_query: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum PublicSource {
+    Odoo,
+    OpenMES,
+    Carbon,
+    Unknown,
+}
+
 pub async fn run_cli() -> anyhow::Result<()> {
     let args = Args::parse();
     let snapshot = std::fs::read(&args.snapshot)?;
@@ -555,7 +572,24 @@ pub async fn run_cli() -> anyhow::Result<()> {
             service.world_card_v1_2 || service.supports(WORK_ORDER_DELAY),
             "HTTP requires work-order delay evidence"
         );
-        return streamable_http::serve(service, listen, args.http).await;
+        use sha2::{Digest, Sha256};
+        let receipt = Publication {
+            id: Sha256::digest(&snapshot)[..8].try_into().unwrap(),
+            source: match service.snapshot.source.as_str() {
+                "odoo" => PublicSource::Odoo,
+                "openmes" => PublicSource::OpenMES,
+                "carbon" => PublicSource::Carbon,
+                _ => PublicSource::Unknown,
+            },
+            observed_at: service.snapshot.observed_at,
+            world_query: service.world_card_v1_2,
+        };
+        return streamable_http::serve_with_ready(service, listen, args.http, move || {
+            if std::env::var_os("MOM_EMIT_PUBLICATION").is_some() {
+                println!("{}", serde_json::to_string(&receipt).unwrap());
+            }
+        })
+        .await;
     }
     service
         .serve(rmcp::transport::stdio())

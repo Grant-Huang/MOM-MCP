@@ -78,6 +78,15 @@ pub async fn serve(
     listen: SocketAddr,
     options: Options,
 ) -> anyhow::Result<()> {
+    serve_with_ready(service, listen, options, || {}).await
+}
+
+pub(crate) async fn serve_with_ready(
+    service: impl ServerHandler + Clone,
+    listen: SocketAddr,
+    options: Options,
+    ready: impl FnOnce(),
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         listen.ip().is_loopback(),
         "HTTP must bind to loopback behind a TLS proxy"
@@ -127,6 +136,7 @@ pub async fn serve(
         .route_layer(middleware::from_fn_with_state(digest, authorize))
         .layer(middleware::map_response(no_store));
     let listener = tokio::net::TcpListener::bind(listen).await?;
+    ready();
     eprintln!("MCP listening on {}/MCP", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
