@@ -1643,15 +1643,7 @@ impl Scenarios {
             }) {
                 return Ok(false);
             }
-            // Other manufacturing ledgers do not expose timestamped activity here.
-            let other_production: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM assembly_runs WHERE run=?1
-                 UNION ALL SELECT 1 FROM smt_runs WHERE run=?1
-                 UNION ALL SELECT 1 FROM fabrication_runs WHERE run=?1)",
-                [run],
-                |row| row.get(0),
-            )?;
-            Ok(!other_production && !crate::mes::has_window_activity(&tx, run, window)?)
+            Ok(!crate::mes::has_window_activity(&tx, run, window)?)
         };
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;

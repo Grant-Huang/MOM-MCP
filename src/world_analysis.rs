@@ -387,7 +387,7 @@ pub(crate) fn call(
     if data["error"] == "NO_DATA_IN_WINDOW" {
         return Ok(error(
             "NO_DATA_IN_WINDOW",
-            "No committed production activity in the requested window",
+            "No committed production activity recorded in the requested window",
         ));
     }
     if data["error"] == "WORLD_UNAVAILABLE" {
