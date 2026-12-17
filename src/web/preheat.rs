@@ -123,8 +123,8 @@ impl Workbench {
                 get(move || async move {
                     ui.page(
                         include_str!("../../web/workbench.html"),
-                        "home",
-                        "实验验收 / 运营概览",
+                        "overview",
+                        "系统概览",
                         false,
                     )
                 }),
@@ -186,7 +186,7 @@ impl Workbench {
     }
 }
 
-async fn local_only(request: Request, next: Next) -> Response {
+pub(super) async fn local_only(request: Request, next: Next) -> Response {
     let host = request
         .headers()
         .get(header::HOST)
