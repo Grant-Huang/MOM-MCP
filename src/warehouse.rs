@@ -517,11 +517,12 @@ impl Run<'_> {
                  FROM warehouse_event_postings WHERE run=?1 AND minute>?2 AND minute<=?3",
                 params![self.id, from as i64, to as i64], |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            data["calendar_postings"] = if args.contains_key("item_id") || args.contains_key("location") {
-                Value::Null
-            } else {
-                json!({"posted":posted,"rejected":rejected})
-            };
+            data["calendar_postings"] =
+                if args.contains_key("item_id") || args.contains_key("location") {
+                    Value::Null
+                } else {
+                    json!({"posted":posted,"rejected":rejected})
+                };
             let orders = self.orders(tx, args, &positions)?;
             data["blocked_orders"] = json!(
                 orders
