@@ -1541,6 +1541,17 @@ impl Scenarios {
         Ok(None)
     }
 
+    pub(crate) fn world_query_sources(&self, run: &str) -> anyhow::Result<(bool, bool)> {
+        Ok(self.connect()?.query_row(
+            "SELECT COALESCE(json_type(d.definition, '$.manufacturing') = 'object', 0),
+                    COALESCE(json_type(d.definition, '$.production_flow') = 'object', 0)
+             FROM scenario_runs r JOIN scenario_definitions d
+             ON d.id=r.scenario AND d.version=r.version WHERE r.id=?1 AND NOT r.closed",
+            [run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     pub(crate) fn has_shift_capacity(&self, run: &str) -> anyhow::Result<bool> {
         let has_plan = self.connect()?.query_row(
             "SELECT EXISTS(

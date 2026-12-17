@@ -51,6 +51,8 @@ pub struct World {
     run: String,
     query_site: Option<String>,
     query_access: world_analysis::Access,
+    reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
+    disconnected_queries: Vec<&'static str>,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -237,6 +239,7 @@ impl World {
         scenarios: Scenarios,
         run: String,
         mut query_access: world_analysis::Access,
+        reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
     ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
         anyhow::ensure!(
@@ -247,11 +250,29 @@ impl World {
             query_access.analysis && scenarios.has_shift_capacity(&run)?;
         query_access.planning_events =
             query_access.analysis && scenarios.has_planning_interventions(&run)?;
+        let mut disconnected_queries = Vec::new();
+        if reference_scope.is_some() {
+            use mom_mcp::mes_world::{
+                CALENDAR, DELAY, EQUIPMENT, FIND, ORDER, SHIFT_CAPACITY, STANDARD,
+            };
+            let (manufacturing, topology) = scenarios.world_query_sources(&run)?;
+            if !manufacturing {
+                disconnected_queries.extend([FIND, DELAY, ORDER]);
+            }
+            if !topology {
+                disconnected_queries.extend([EQUIPMENT, CALENDAR, STANDARD]);
+            }
+            if !query_access.shift_capacity {
+                disconnected_queries.push(SHIFT_CAPACITY);
+            }
+        }
         let world = Self {
             scenarios,
             run,
             query_site: site.filter(|_| query_access.enabled()),
             query_access,
+            reference_scope,
+            disconnected_queries,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -288,15 +309,37 @@ impl World {
         match name {
             DESCRIBE if args.is_empty() => Ok(self.describe()),
             DESCRIBE => Ok(fail("INVALID_ARGUMENT", "no arguments expected")),
-            OBSERVE => self.observe(&args),
-            SUBSCRIBE => self.subscribe(&args),
-            world_analysis::QUERY if self.query_site.is_some() => world_analysis::call(
-                &self.scenarios,
-                &self.run,
-                self.query_access,
-                &args,
-                now_rfc3339,
-            ),
+            OBSERVE | SUBSCRIBE => {
+                let mut result = if name == OBSERVE {
+                    self.observe(&args)?
+                } else {
+                    self.subscribe(&args)?
+                };
+                if self.reference_scope.is_some() && result["ok"] == true {
+                    result["time_base"] = json!(mom_mcp::mes_world::RUN_TIME_BASE);
+                }
+                Ok(result)
+            }
+            world_analysis::QUERY if self.query_site.is_some() => {
+                if args.len() == 2
+                    && args.get("arguments").is_some_and(Value::is_object)
+                    && let Some(operation) = args.get("operation").and_then(Value::as_str)
+                    && self.disconnected_queries.contains(&operation)
+                {
+                    return Ok(fail(
+                        "UNSUPPORTED_CAPABILITY",
+                        "The connected source does not offer this operation",
+                    ));
+                }
+                world_analysis::call(
+                    &self.scenarios,
+                    &self.run,
+                    self.query_access,
+                    &args,
+                    self.reference_scope.as_ref(),
+                    now_rfc3339,
+                )
+            }
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
         }
     }
@@ -322,6 +365,20 @@ impl World {
         });
         if let Some(site) = &self.query_site {
             world_analysis::extend_card(&mut result["capabilities"], site, self.query_access);
+            if self.reference_scope.is_some() {
+                if let Some(operations) = result["capabilities"]["operations"].as_array_mut() {
+                    operations.retain(|op| {
+                        op["id"]
+                            .as_str()
+                            .is_none_or(|name| !self.disconnected_queries.contains(&name))
+                    });
+                }
+                mom_mcp::mes_world::complete_card(
+                    &mut result["capabilities"],
+                    site,
+                    mom_mcp::mes_world::RUN_TIME_BASE,
+                );
+            }
         }
         result
     }

@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{production_flow::Topology, production_settings::RunSettings, world_analysis::Plan};
 
-pub(crate) const OPERATION: &str = "mes.production.read_shift_capacity_snapshot";
-pub(crate) const CONTRACT: &str = "shift_capacity_snapshot@1";
+pub(crate) use mom_mcp::mes_world::{
+    SHIFT_CAPACITY as OPERATION, SHIFT_CAPACITY_CONTRACT as CONTRACT,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

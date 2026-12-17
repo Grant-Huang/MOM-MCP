@@ -40,7 +40,7 @@ jobs:
       - name: Verify Rust adapter contracts
         run: cargo test --locked --test external_http --test external_observe --test external_order --test odoo_relation
       - name: Verify work-order snapshot and world protocol
-        run: cargo test --locked --example analysis_snapshot --test world_protocol
+        run: cargo test --locked --lib --example analysis_snapshot --test world_protocol
       - name: Verify remote work-order discovery and query
         run: |
           cargo build --locked --example analysis_snapshot
