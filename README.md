@@ -96,6 +96,8 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 | 观察模拟运行、续读事件 | `command` 指向 `mom-mcp`，`args` 从 `stdio` 开始，按下方对应的运行类型填写。 | 包含该运行的 SQLite 数据库和实际运行 ID。用 `world.describe`、`world.observe`、`world.subscribe`。 |
 | 观察 Odoo 工单或读取 ERP 库存/用料 | `command` 指向 `mom-mcp`，`args` 从 `odoo-world-stdio` 开始，绑定 URL、数据库、`--company-id`；双身份时分别加 `--world-domain mes` / `erp`，并用 `--token-env` 指向各自只读令牌。 | 部署方提供的 Odoo JSON-2 只读账号。默认入口只观察工单；`erp` 入口另用 `world.query` 读库存行与计划用料。 [Odoo 入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口) |
 
+两个 `mes` 入口（工单快照 / 绑定运行的分析读取）发布**同一张能力卡片**：`domain.id` 均为 `mes`，操作集为并集。来源不具备的操作在卡片上标 `not_connected`（`reason: source_lacks_capability`），调用返回 `UNSUPPORTED_CAPABILITY`，不会从列表里消失；快照读取回包带 `time_base: "snapshot_observed_at"`，运行读取带 `run_virtual_minute`，同一入口内两种来源的数据不会被混读。 [#402](https://github.com/Grant-Huang/MOM-MCP/issues/402)
+
 先在仓库根目录构建两个可执行文件：
 
 ```sh

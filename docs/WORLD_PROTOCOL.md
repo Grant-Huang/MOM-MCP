@@ -105,7 +105,7 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 在 AgentPod 已授权的本机启动配置中，为已冻结站点的模拟运行提供 `--world-protocol --world-run <运行ID> --production-site <站点> --production-settings-db <设置库> --world-analysis-reads`。运行和站点由进程启动参数锁定。基础连接默认使用三个只读工具，设备清单可独立启用。
 
-启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
+启用后，通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。工单快照入口（`analysis_snapshot`）发布同一张 `mes` 卡片：操作集为本节的并集，来源不具备的操作标 `not_connected`（`reason: source_lacks_capability`，调用返回 `UNSUPPORTED_CAPABILITY`），其 `read_delay` / `find` 回包带 `time_base: "snapshot_observed_at"`。 [#402](https://github.com/Grant-Huang/MOM-MCP/issues/402)
 
 | 操作 | 参数 |
 | --- | --- |
