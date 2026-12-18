@@ -4,9 +4,11 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
+const check = fileURLToPath(new URL("./check-external-preheat.mjs", import.meta.url));
 const scratch = await mkdtemp(join(tmpdir(),"mom-external-check-"));
 const worker = join(scratch,"worker.py");
 await writeFile(worker,`
@@ -31,8 +33,11 @@ def publish(name, value):
 publish("progress.json", dict(phase="advancing", minute=180, written_minute=180, audited_minute=180))
 time.sleep(1)
 publish("progress.json", dict(phase="reconciling", minute=1440, written_minute=1440, audited_minute=1440))
-publish(target+"-evidence.json", {target:dict(orders=1, finished=10, raw=0, posted_moves=1,
-                                             lots=1, completed_batches=1, stops=31, repairs=31)})
+context = dict(environment="isolated", source={"odoo":"Odoo","openmes":"OpenMES"}[target],
+               site="W-A", historical=True, clock=dict(kind="virtual_minute", minute=1440))
+publish(target+"-evidence.json", {"context":context, target:dict(orders=1, finished=10, raw=0, posted_moves=1,
+                                                                lots=1, completed_batches=1, stops=31, repairs=31)})
+# Exercise the HTTP fallback for older accepted snapshot files.
 publish("evidence.json", dict(snapshot="fixture", source={"odoo":"Odoo","openmes":"OpenMES"}[target],
                              site="W-A", until="2030-01-02", totals=dict(stopMinutes=60),
                              metrics=dict(stopMinutes=dict(kind="derived")),
@@ -42,8 +47,8 @@ publish("evidence.json", dict(snapshot="fixture", source={"odoo":"Odoo","openmes
 const env = {...process.env, MOM_EXTERNAL_PREHEAT_TEST_WORKER:worker,
   MOM_ODOO_PREHEAT_CONTAINER:"mom-sw06-fixture-odoo-1", MOM_ODOO_PREHEAT_DATABASE:"sw06_fixture",
   MOM_OPENMES_PREHEAT_BACKEND:scratch, DB_DATABASE:join(scratch,"fixture.sqlite")};
-const runner = (source,path,extra={}) => execute(process.execPath, ["scripts/check-external-preheat.mjs", source, path],
-  {env:{...env,...extra},timeout:60_000});
+const runner = (source,path,extra={}) => execute(process.execPath, [check, source, path],
+  {cwd:scratch,env:{...env,...extra},timeout:60_000});
 try {
   for (const source of ["odoo","openmes"]) {
     const {stdout} = await runner(source,join(scratch,source));

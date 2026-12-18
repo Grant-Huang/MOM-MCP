@@ -62,9 +62,16 @@ def run(source, case, folder):
             expected = {"shortage": "cannot issue", "failed_inspection": "cannot commit", "mismatch": "readback differs"}
             assert case in expected and expected[case] in str(error), error
             assert not (folder / "evidence.json").exists()
+            assert not (folder / f"{source}-evidence.json").exists()
             return
     assert case in {"normal", "no_output"}, case
     evidence = json.loads((folder / "evidence.json").read_text())
+    source_evidence = json.loads((folder / f"{source}-evidence.json").read_text())
+    assert evidence["context"] == source_evidence["context"] == {
+        "source": {"odoo": "Odoo", "openmes": "OpenMES"}[source],
+        "environment": "isolated", "site": "W-A", "historical": True,
+        "clock": {"kind": "virtual_minute", "minute": 180 if case == "normal" else 1},
+    }
     totals, metrics, details = (evidence[key] for key in ("totals", "metrics", "details"))
     assert set(totals) == set(metrics)
     assert totals["good"] == (10 if case == "normal" else 0)

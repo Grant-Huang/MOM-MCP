@@ -421,7 +421,7 @@ function contextBar(page) {
   const fields = report ? [report.source, report.binding, report.observed_at ? "观测 " + report.observed_at :
     report.checked_at && "核验 " + report.checked_at] :
     run ? [targetLabel(run.plan.target), run.site, `第 ${run.minute} 模拟分钟`] :
-    snapshot ? [snapshot.source, context?.site, context?.clock && `第 ${context.clock.minute} 模拟分钟`] :
+    snapshot ? [context?.source, context?.site, context?.clock && `第 ${context.clock.minute} 模拟分钟`] :
     [state.loading ? "正在读取范围" : state.jobs.length ? "请选择范围" : "尚未运行"];
   const historic = context?.historical || kind === "historical";
   return `<aside class="scope-bar" aria-label="当前上下文">
