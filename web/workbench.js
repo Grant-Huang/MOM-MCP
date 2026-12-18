@@ -517,10 +517,7 @@ async function navigate() {
     if (page.page === "des" && state.draft.target !== "mock" && !targets[state.draft.target]) {
       // An unavailable selection is dropped, never silently switched: the confirm
       // step asks for re-selection instead (#430).
-      state.draft.target = "";
-      sessionStorage.setItem("mom-preheat-target","");
-      state.request = null;
-      state.approval = null;
+      clearWriteTarget();
     }
     if (page.snapshot) {
       const candidate = jobs.find(job => job.plan.id === page.snapshot && job.phase === "accepted");
@@ -662,13 +659,25 @@ const writeErrors = {
 // The server names what happened and what to do next; quote it verbatim (#430).
 const quoted = error => error.body?.reason ? `${error.body.reason}${error.body.remedy}` : "";
 
-function clearUnverifiedTarget(error) {
-  if (!["ISOLATION_UNVERIFIED","TARGET_CHANGED"].includes(error)) return;
+function clearWriteTarget() {
   state.approval = null;
   state.request = null;
   state.draft.target = "";
   sessionStorage.setItem("mom-preheat-target","");
   document.querySelectorAll('#target-choices input[name="target"]').forEach(target => { target.checked = false; });
+}
+
+async function refreshRejectedTargets(error, version) {
+  if (["ISOLATION_UNVERIFIED","TARGET_CHANGED","TARGET_UNCONFIGURED","TARGET_UNSUPPORTED"].includes(error)) {
+    clearWriteTarget();
+  }
+  if (!["TARGET_UNCONFIGURED","TARGET_CONFIG_CHANGED","TARGET_UNSUPPORTED"].includes(error)) return;
+  state.request = null;
+  const targets = await api("/targets").catch(() => state.targets);
+  if (version !== routeVersion) return;
+  state.targets = targets;
+  if (!targetValid()) clearWriteTarget();
+  $("#target-choices").innerHTML = targetChoices();
 }
 
 document.addEventListener("click",async event=>{
@@ -696,8 +705,8 @@ document.addEventListener("click",async event=>{
     }
   } catch (error) {
     if (version === routeVersion && state.request === plan) {
-      clearUnverifiedTarget(error.message);
       momUI.feedback($("#form-status"), quoted(error) || (writeErrors[error.message] ?? "核对失败，请重试。"), "error");
+      await refreshRejectedTargets(error.message, version);
     }
   } finally {
     state.pending = false;
@@ -729,17 +738,7 @@ document.addEventListener("submit",async event=>{
       (busy ? "已有预热任务在运行，请到验证中心查看。" : "暂时无法确认提交，请重试。")),
       busy || error.status === 422 ? "warning" : "error");
     if (!["JOB_CONFLICT","IDEMPOTENCY_CONFLICT"].includes(code)) state.approval = null;
-    clearUnverifiedTarget(code);
-    if (["TARGET_UNCONFIGURED","TARGET_CONFIG_CHANGED","TARGET_UNSUPPORTED"].includes(code)) {
-      // The server refused the target itself. Refresh the list, clear the stale
-      // selection from the choices and require re-selection; never switch
-      // targets silently (#430).
-      state.request = null;
-      state.targets = await api("/targets").catch(() => state.targets);
-      const choices = $("#target-choices");
-      if (choices) choices.innerHTML = targetChoices();
-      updateSubmit();
-    }
+    await refreshRejectedTargets(code, version);
   } finally {
     state.pending = false;
     updateSubmit();

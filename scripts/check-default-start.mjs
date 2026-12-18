@@ -9,6 +9,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const scratch = await mkdtemp(join(tmpdir(), "mom-default-start-"));
 const root = resolve(".");
@@ -123,16 +124,22 @@ try {
   const submitted = await fetch(web+"/api/preheat/jobs", {method:"POST",headers,
     body:JSON.stringify({plan,confirmation})});
   assert.equal(submitted.status,200);
-  phase = "wait for preheat acceptance in Chromium";
+  phase = "wait for preheat acceptance";
+  const deadline = Date.now() + 30_000;
+  let job;
+  do {
+    const response = await fetch(web + "/api/preheat/jobs/" + id, {signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status, 200);
+    job = await response.json();
+    assert.ok(!["failed", "interrupted"].includes(job.phase), `Preheat ${job.phase}`);
+    if (job.phase === "accepted") break;
+    await delay(100);
+  } while (Date.now() < deadline);
+  assert.equal(job.phase, "accepted");
+
+  phase = "select the accepted snapshot";
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage();
-  await page.goto(web);
-  await page.waitForFunction(async id => {
-    const job = await (await fetch("/api/preheat/jobs/"+id)).json();
-    if (job.phase === "failed") throw Error("Preheat failed");
-    return job.phase === "accepted";
-  },id);
-  phase = "select the accepted snapshot";
   await page.goto(web + "/#home");
   await page.getByLabel("运行快照").selectOption(id);
   const details = page.getByText("来源与证据",{exact:true});

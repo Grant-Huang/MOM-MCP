@@ -33,6 +33,7 @@ jobs:
       - name: Verify experiment recovery and replay
         run: |
           node scripts/check-preheat-confirmation.mjs
+          node scripts/check-external-preheat-fixture.mjs
           node scripts/check-simulation-lab.mjs
           python3 -B scripts/check-preheat-receipt.py
       - name: Verify desktop and mobile workspace navigation

@@ -41,7 +41,7 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 
 | 核查项 | 通过条件 |
 | --- | --- |
-| 提交前核对 | 390×844、平板与桌面下，写入目标标题先于参数、核对与提交按钮出现，无横向滚动。按钮和核对区随目标与参数更新。目标失效或拒绝后要求重选，不自动切换；核对摘要、请求与实际任务目标一致。 |
+| 提交前核对 | 390×844 下首屏显示第一个写入目标。窄屏、平板与桌面均按目标、参数、核对、提交排列，无横向滚动。按钮和核对区随目标与参数更新。目标失效或拒绝后要求重选，不自动切换；核对摘要、请求与实际任务目标一致。 |
 | 隔离与拒绝 | 每个任务独立运行库；并发新提交、不同参数重用原请求编号、缺提交头、外部 MES 与超限时长被拒绝。过期配置摘要的新任务返回 `TARGET_CONFIG_CHANGED`；被拒绝的提交不产生任务目录。 |
 | 写入确认 | `node scripts/check-preheat-confirmation.mjs` 覆盖手机、平板及桌面布局、隔离拒绝、参数变化、核对后换库、错误重试和幂等。 |
 | 实际运行状态 | 刷新后仍可查到任务。显示准备、已提交模拟分钟、恢复快照对账和终态。进行中的任务不可读为快照。 |
@@ -135,6 +135,14 @@ MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs odoo
 
 最小场景仅支持一台加工机、虚拟装配与检验工位、一张合格完工单。Odoo 源端保留虚拟分钟回执和原生审计时间。它使用已配置隔离库内的新数据完成每次运行；工作台进程中断后可用新任务复跑。本轮恢复验收覆盖 Odoo 侧提交后回执丢失及重新连接。
 
+
+## 外部预热回归的证据与诊断
+
+真实隔离库回归分别检查工作台监听、隔离身份核对、提交、写入与读回、快照上下文。首页和下钻独立核对「隔离测试」标识、来源以及历史只读状态。若核对或提交遭拒，命令输出失败阶段、HTTP 状态和受控错误码。本机证据目录保留截图和任务日志，回填时仅提交脱敏证据。
+
+如果 OpenMES 在「核对写入计划」返回 `ISOLATION_UNVERIFIED`，先用同一组环境变量运行 `python3 -B scripts/run_workbench_preheat.py --check-target openmes`。该命令只验证已登记隔离库的就绪和身份，不提交业务写入。核对 PHP CLI、`APP_ENV=testing`、`DB_CONNECTION=sqlite` 和数据库登记。工作台能监听端口只证明 Web 就绪。
+
+CI 使用 `node scripts/check-external-preheat-fixture.mjs` 验证 Odoo／OpenMES 的浏览器流程和预检拒绝。结果标记为 `fixture`，真实库结果标记为 `deployment`。
 
 ## OpenMES 隔离库预热
 
