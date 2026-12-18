@@ -261,7 +261,7 @@ try {
   advertisedStub.revision = advertised.revision;
   await page.getByRole("link",{name:"运行历史",exact:true}).click();
   await page.getByRole("heading",{name:"验证中心"}).waitFor();
-  await page.getByRole("link",{name:"DES 设置与预热",exact:true}).click();
+  await page.goBack();
   await page.getByRole("heading",{name:"选择写入目标"}).waitFor();
   await page.getByRole("button",{name:"核对写入计划"}).click();
   await page.getByText(/已核验写入 内置模拟 MES.*1 分钟/).waitFor();
