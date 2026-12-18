@@ -63,6 +63,23 @@ function modelPage(deployment) {
       : text("p", "本站点设置未启用。需要管理配置时，请由部署人员为本机服务指定获准站点。"))];
 }
 
+function modelContext(model) {
+  const bar = document.createElement("aside");
+  bar.className = "scope-bar";
+  bar.setAttribute("aria-label", "当前上下文");
+  const line = document.createElement("div");
+  line.className = "scope-line";
+  const environment = text("span", "内置模拟");
+  environment.className = "scope-env simulated";
+  line.append(environment, text("span", `${model.title} · 场景版本 ${model.scenario_version}`));
+  const evidence = document.createElement("details");
+  evidence.append(text("summary", "来源与证据"),
+    text("p", `内置场景 ${model.scenario_id} · 模型版本 ${model.version} · 尚无运行时钟。`),
+    link("核对独立发布范围", "/world?view=publication"));
+  bar.append(line,evidence);
+  return bar;
+}
+
 async function render() {
   document.title = "MOM-MCP · " + (modeling ? labels[current] : workspace);
   momUI.navigation(modeling ? current : "system", modeling ? "modeling" : "system",
@@ -77,8 +94,8 @@ async function render() {
   loading.setAttribute("role", "status");
   main.append(loading);
   try {
-    const content = modelPage(await read("/api/workspaces"));
-    loading.replaceWith(...content);
+    const deployment = await read("/api/workspaces");
+    loading.replaceWith(modelContext(deployment.model), ...modelPage(deployment));
   } catch {
     loading.textContent = "暂时无法读取模型。请检查本机服务并重试。";
     const retry = text("button", "重试");
