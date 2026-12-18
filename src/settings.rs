@@ -84,6 +84,31 @@ impl Settings {
         })
     }
 
+    pub(crate) fn site_id(&self) -> &'static str {
+        self.site.id()
+    }
+
+    pub(crate) fn published_versions(&self) -> anyhow::Result<Vec<i64>> {
+        let Some(store) = &self.store else {
+            return Ok(vec![1]);
+        };
+        let store = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("settings store lock poisoned"))?;
+        settings_versions::versions(&store.db, self.site.id())
+    }
+
+    pub(crate) fn published_snapshot(&self, version: i64) -> anyhow::Result<Option<Value>> {
+        let Some(store) = &self.store else {
+            return Ok((version == 1).then(|| self.site.initial()));
+        };
+        let store = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("settings store lock poisoned"))?;
+        let snapshot = settings_versions::version_snapshot(&store.db, self.site.id(), version)?;
+        Ok(snapshot.or_else(|| (version == 1).then(|| self.site.initial())))
+    }
+
     pub fn supports(&self, name: &str) -> bool {
         match name {
             GET_SETTINGS => true,
