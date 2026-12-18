@@ -126,7 +126,13 @@ try {
   await page.reload();
   await page.getByLabel("运行快照").selectOption(id);
   await page.getByText(/查看与发布不匹配/).waitFor();
-  await page.getByRole("link",{name:"MCP 接入"}).click();
+  await Promise.all([
+    page.waitForURL(url => {
+      const [view, query] = url.hash.slice(1).split("?");
+      return view === "mcp" && new URLSearchParams(query).get("snapshot") === id;
+    }),
+    page.getByRole("link",{name:"MCP 接入"}).click(),
+  ]);
   await page.reload();
   await page.getByText(/查看与发布不匹配/).waitFor();
   const summary = page.getByRole("region",{name:"来源与范围"});
