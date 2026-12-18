@@ -17,6 +17,7 @@ const tokenFile = join(scratch, "mcp-token");
 const publicHost = "mom-mcp.example";
 const processes = [];
 let browser;
+let phase = "start paired listeners";
 
 function start(binary, args) {
   const child = spawn(binary, args, {cwd:scratch, stdio:["ignore","pipe","pipe"]});
@@ -67,6 +68,7 @@ try {
     listen(pair,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/),
     listen(pair,"stderr",/on (127\.0\.0\.1:\d+)\/MCP/),
   ]);
+  phase = "check public authorization and tool surface";
   const homepage = await (await fetch(web+"/")).text();
   assert.match(homepage,/<title>MOM-MCP · 系统概览<\/title>/);
   assert.match(homepage,/href="\/about"/);
@@ -106,6 +108,7 @@ try {
     assert.equal(result.data.work_order,"WO-123");
     return result.data;
   };
+  phase = "query the published snapshot and submit an independent preheat";
   const before = await query();
   const publication = await (await fetch(web+"/api/preheat/publication")).json();
   assert.deepEqual(Object.keys(publication).sort(),["id","observed_at","source","world_query"]);
@@ -116,6 +119,7 @@ try {
     headers:{"content-type":"application/json","x-mom-workbench":"1"},
     body:JSON.stringify({id,minutes:1,seed:43,target:"mock"})});
   assert.equal(submitted.status,200);
+  phase = "wait for preheat acceptance in Chromium";
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage();
   await page.goto(web);
@@ -124,10 +128,15 @@ try {
     if (job.phase === "failed") throw Error("Preheat failed");
     return job.phase === "accepted";
   },id);
+  phase = "select the accepted snapshot";
   await page.goto(web + "/#home");
   await page.getByLabel("运行快照").selectOption(id);
   await page.getByText(/查看与发布不匹配/).waitFor();
-  await page.getByRole("link",{name:"世界接入"}).click();
+  phase = "follow the World Workspace link and reload with the selected snapshot";
+  await Promise.all([
+    page.waitForURL(url => url.pathname === "/world" && url.searchParams.get("snapshot") === id),
+    page.getByRole("link",{name:"世界接入"}).click(),
+  ]);
   await page.reload();
   await page.getByText(/查看与发布不匹配/).waitFor();
   const summary = page.getByRole("region",{name:"来源与范围"});
@@ -139,6 +148,7 @@ try {
     assert.ok(!(await page.locator("body").innerText()).includes(secret));
     assert.ok(!JSON.stringify(publication).includes(secret));
   }
+  phase = "archive an experiment and verify publication isolation";
   const labId = "1".repeat(32);
   const lab = async (path, body) => {
     const response = await fetch(web + "/api/experiments" + path, {method:"POST",
@@ -161,6 +171,7 @@ try {
   assert.deepEqual(await pair.exit,[0,null]);
   for (const origin of [web,mcp]) await assert.rejects(fetch(origin,{signal:AbortSignal.timeout(3000)}));
 
+  phase = "redeploy another approved snapshot";
   const updated = JSON.parse(await readFile(join(root,"fixtures/work-order-delay-demo.json"),"utf8"));
   updated.source = "odoo";
   const other = join(scratch,"other.json");
@@ -177,11 +188,13 @@ try {
   replacement.child.kill();
   assert.deepEqual(await replacement.exit,[0,null]);
 
+  phase = "reject the missing credential";
   const bad = start("python3",["-B",...launcher,"--db","bad.sqlite","--token-file",join(scratch,"missing-token")]);
   // A rejected credential file must prevent paired startup.
   const [exitCode] = await once(bad.child,"close",{signal:AbortSignal.timeout(5000)});
   assert.equal(exitCode,1);
 
+  phase = "start the acceptance-only compatibility listener";
   const legacy = start(join(root,"target/debug/mom-mcp"),[
     "web","--acceptance-only","--db","legacy.sqlite","--port","0",
   ]);
@@ -189,6 +202,12 @@ try {
   assert.match(await (await fetch(old+"/")).text(),/<title>MOM-MCP · 制造场景模拟<\/title>/);
   assert.equal((await fetch(old+"/api/preheat/jobs")).status,404);
   console.log("PASS: paired publication, independent preheat, reload, redeployment, authenticated routes and shutdown");
+} catch (error) {
+  if (process.env.GITHUB_ACTIONS === "true") {
+    const line = /check-default-start\.mjs:(\d+):/.exec(error.stack ?? "")?.[1] ?? 1;
+    console.error(`::error file=scripts/check-default-start.mjs,line=${line}::${phase} (${error.name})`);
+  }
+  throw error;
 } finally {
   await browser?.close();
   for (const {child} of processes) child.kill();
