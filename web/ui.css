@@ -65,16 +65,13 @@ small, .muted { color: var(--muted) }
 }
 .brand { height: 48px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; margin-inline: -10px; border-bottom: 1px solid var(--line); background: white }
 .brand strong { margin-right: auto; white-space: nowrap; font-size: 14px; letter-spacing: -.035em }
-.icon, .nav-btn, .switch a, .plain { border: 0; background: transparent; border-radius: 7px }
-.icon, .switch a { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 28px; min-width: 28px }
+.icon, .nav-btn, .plain { border: 0; background: transparent; border-radius: 7px }
+.icon { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 28px; min-width: 28px }
 .icon:hover { background: #f1f5f9 }
-.switch { display: flex; gap: 2px; padding: 2px; background: #e2e8f0; border-radius: 8px }
-.switch a { color: var(--muted); text-decoration: none }
-.switch [data-active] { background: white; box-shadow: 0 1px 2px #192a1b16; font-weight: 650 }
 .nav { display: grid; gap: 5px }
 .nav-btn { display: flex; gap: 10px; align-items: center; width: 100%; padding: 9px 10px; white-space: nowrap; text-align: left }
-.nav-btn[aria-current=page], .nav-btn[aria-current=page]:hover { background: var(--soft); color: #1e40af; font-weight: 650 }
-.nav-btn:hover, .plain:hover, .switch a:hover { background: #e9eef5 }
+.nav-btn[aria-current=page], .nav-btn[aria-current=true], .nav-btn[aria-current=page]:hover, .nav-btn[aria-current=true]:hover { background: var(--soft); color: #1e40af; font-weight: 650 }
+.nav-btn:hover, .plain:hover { background: #e9eef5 }
 .glyph { flex: none; width: 16px; height: 16px; display: inline-flex }
 .glyph svg { width: 100%; height: 100% }
 .aside-foot { margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px }
@@ -82,10 +79,17 @@ small, .muted { color: var(--muted) }
 .collapsed .sidebar { padding-inline: 6px }
 .collapsed .brand { margin-inline: -6px; padding: 0; justify-content: center }
 .collapsed .brand strong, .collapsed .caption { display: none }
-.compact-switch { display: none }
-.collapsed .compact-switch { display: grid; margin-inline: auto }
-.collapsed .brand .switch { display: none }
 .collapsed .nav-btn { justify-content: center; padding: 8px }
+.sidebar-links { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px }
+.workspace-detail { padding-left: 10px; margin-left: 10px; border-left: 1px solid #cbd5e1 }
+.workspace-detail .nav-btn { padding: 7px 9px }
+.shell.collapsed .workspace-detail { display: none }
+.mobile-label { display: none }
+.overview-paths { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.overview-status { margin-top: 16px }
+.overview-paths .card { align-content: start }
+.overview-paths a { justify-self: start }
+
 
 .bar { height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 clamp(12px,3vw,32px); border-bottom: 1px solid var(--line); background: white }
 .bar small { font-size: 13px }
@@ -149,16 +153,18 @@ code { font-family: var(--font-code); background: #f1f5f9; padding: 1px 4px; bor
 @media (max-width: 980px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .columns { grid-template-columns: 1fr }
+  .overview-paths { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 }
 @media (max-width: 620px) {
-  .shell, .shell.collapsed { grid-template-columns: 57px minmax(0, 1fr) }
-  .sidebar, .collapsed .sidebar { padding-inline: 6px }
-  .brand { margin-inline: -6px; padding: 0; justify-content: center }
-  .brand .icon, .collapsed .compact-switch { display: none }
-  .collapsed .brand .switch { display: flex }
-  .brand .switch a { min-width: 22px }
-  .brand strong, .sidebar .caption { display: none }
-  .nav-btn { justify-content: center; padding: 8px }
+  .shell, .shell.collapsed { display: block }
+  .sidebar, .collapsed .sidebar { position: static; height: auto; padding: 0 12px }
+  .brand, .collapsed .brand { margin-inline: -12px; padding-inline: 12px; justify-content: flex-start }
+  .brand strong, .sidebar .caption, .collapsed .brand strong, .collapsed .caption, .mobile-label { display: inline }
+  .brand .icon { gap: 7px; padding-inline: 8px }
+  .sidebar-links { padding-bottom: 12px }
+  .shell.collapsed .sidebar-links { display: none }
+  .nav-btn { justify-content: flex-start; padding: 8px }
+  .overview-paths { grid-template-columns: 1fr }
   .head { align-items: start; flex-direction: column }
   .content { padding-top: 22px }
   h1 { font-size: 23px }

@@ -28,36 +28,62 @@ const momUI = (() => {
   } catch {
     // The controls still work when the browser disallows persistent storage.
   }
+  let menuOpen = false;
   function updateSidebar() {
-    const compact = collapsed || narrow.matches;
+    const compact = narrow.matches ? !menuOpen : collapsed;
     shell.classList.toggle("collapsed", compact);
     toggle.setAttribute("aria-expanded", String(!compact));
-    const label = compact ? "展开侧栏" : "折叠侧栏";
+    const label = narrow.matches
+      ? menuOpen ? "关闭导航" : "展开导航"
+      : compact ? "展开侧栏" : "折叠侧栏";
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
   }
   toggle.addEventListener("click", () => {
-    collapsed = !collapsed;
-    try { localStorage.setItem(storageKey, collapsed ? "1" : "0"); } catch {}
+    if (narrow.matches) menuOpen = !menuOpen;
+    else {
+      collapsed = !collapsed;
+      try { localStorage.setItem(storageKey, collapsed ? "1" : "0"); } catch {}
+    }
     updateSidebar();
   });
-  narrow.addEventListener("change", updateSidebar);
+  narrow.addEventListener("change", () => {
+    menuOpen = false;
+    updateSidebar();
+  });
+  shell.addEventListener("keydown", event => {
+    if (event.key === "Escape" && narrow.matches && menuOpen) {
+      menuOpen = false;
+      updateSidebar();
+      toggle.focus();
+    }
+  });
+  document.getElementById("sidebar-links").addEventListener("click", event => {
+    if (!narrow.matches || !event.target.closest("a[href]") || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    menuOpen = false;
+    updateSidebar();
+  });
   updateSidebar();
 
   function navigation(current, mode, crumb) {
+    shell.dataset.current = current;
+    shell.dataset.mode = mode;
     for (const group of shell.querySelectorAll("[data-nav-mode]")) {
       group.hidden = group.dataset.navMode !== mode;
     }
     for (const link of shell.querySelectorAll("[data-nav]")) {
-      if (link.dataset.nav === current) link.setAttribute("aria-current", "page");
+      if (link.closest("[hidden]")) link.removeAttribute("aria-current");
+      else if (link.dataset.nav === current) link.setAttribute("aria-current", "page");
+      else if (link.dataset.space === mode) link.setAttribute("aria-current", "true");
       else link.removeAttribute("aria-current");
     }
-    for (const link of shell.querySelectorAll("[data-view]")) {
-      link.toggleAttribute("data-active", link.dataset.view === mode);
-      if (link.dataset.view === mode) link.setAttribute("aria-current", "true");
-      else link.removeAttribute("aria-current");
+    if (crumb) {
+      document.getElementById("crumb").textContent = crumb;
+      document.title = `MOM-MCP · ${crumb}`;
     }
-    if (crumb) document.getElementById("crumb").textContent = crumb;
+    if (["world", "modeling", "lab"].includes(mode)) {
+      try { localStorage.setItem("mom-ui-current-workspace", mode); } catch {}
+    }
   }
   navigation(shell.dataset.current, shell.dataset.mode);
 

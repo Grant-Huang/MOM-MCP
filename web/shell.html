@@ -4,37 +4,48 @@
     <div class="brand">
       <button type="button" class="icon" id="collapse" aria-expanded="true" aria-label="折叠侧栏" aria-controls="sidebar-links">
         <span class="glyph" data-icon="sidebar" aria-hidden="true"></span>
+        <span class="mobile-label">导航</span>
       </button>
       <strong>MOM-MCP</strong>
-      <div class="switch" role="group" aria-label="切换视图" {{workbench-hidden}}>
-        <a href="/#home" data-view="work" title="实验验收" aria-label="实验验收"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span></a>
-        <a href="/#des" data-view="admin" title="系统管理" aria-label="系统管理"><span class="glyph" data-icon="settings" aria-hidden="true"></span></a>
-      </div>
     </div>
-    <div class="switch compact-switch" role="group" aria-label="切换视图" {{workbench-hidden}}>
-      <a href="/#home" data-view="work" title="实验验收" aria-label="实验验收"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span></a>
-      <a href="/#des" data-view="admin" title="系统管理" aria-label="系统管理"><span class="glyph" data-icon="settings" aria-hidden="true"></span></a>
+    <div id="sidebar-links" class="sidebar-links">
+      <nav class="nav workspace-nav" aria-label="工作空间" {{workbench-hidden}}>
+        <a class="nav-btn" href="/" data-nav="overview" data-space="overview" aria-label="系统概览" title="系统概览"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span><span class="caption">系统概览</span></a>
+        <a class="nav-btn" href="/world" data-nav="world" data-space="world" aria-label="世界接入" title="世界接入"><span class="glyph" data-icon="plug" aria-hidden="true"></span><span class="caption">世界接入</span></a>
+        <a class="nav-btn" href="/modeling" data-nav="modeling" data-space="modeling" aria-label="仿真建模" title="仿真建模"><span class="glyph" data-icon="settings" aria-hidden="true"></span><span class="caption">仿真建模</span></a>
+        <a class="nav-btn" href="/lab" data-nav="lab" data-space="lab" aria-label="模拟实验室" title="模拟实验室"><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">模拟实验室</span></a>
+      </nav>
+      <nav class="nav workspace-detail" aria-label="世界接入任务" data-nav-mode="world" {{world-hidden}}>
+        <a class="nav-btn" href="/world?view=domains" data-nav="domains"><span class="caption">业务域与来源</span></a>
+        <a class="nav-btn" href="/world?view=capabilities" data-nav="capabilities"><span class="caption">业务能力和映射</span></a>
+        <a class="nav-btn" href="/#mcp" data-nav="mcp"><span class="caption">MCP 接入</span></a>
+        <a class="nav-btn" href="/world?view=diagnostics" data-nav="diagnostics"><span class="caption">诊断与审计</span></a>
+      </nav>
+      <nav class="nav workspace-detail" aria-label="仿真建模任务" data-nav-mode="modeling" {{modeling-hidden}}>
+        <a class="nav-btn" href="/modeling?view=factory" data-nav="factory"><span class="caption">工厂结构</span></a>
+        <a class="nav-btn" href="/modeling?view=rules" data-nav="rules"><span class="caption">事件规则</span></a>
+        <a class="nav-btn" href="/modeling?view=templates" data-nav="templates"><span class="caption">场景模板</span></a>
+        <a class="nav-btn" href="/modeling?view=versions" data-nav="versions"><span class="caption">模型版本</span></a>
+        <a class="nav-btn" href="/#des" data-nav="des"><span class="caption">仿真调试</span></a>
+        <a class="nav-btn" href="/settings" data-nav="settings" title="站点设置" {{settings-hidden}}><span class="caption">站点设置</span></a>
+      </nav>
+      <nav class="nav workspace-detail" aria-label="模拟实验室任务" data-nav-mode="lab" {{lab-hidden}}>
+        <a class="nav-btn" href="/lab" data-nav="plans"><span class="caption">实验方案</span></a>
+        <a class="nav-btn" href="/#verify" data-nav="verify"><span class="caption">运行监控</span></a>
+        <a class="nav-btn" href="/#home" data-nav="home"><span class="caption">对照与运营分析</span></a>
+        <a class="nav-btn" href="/#home" data-nav="evidence" hidden><span class="caption">异常复盘</span></a>
+        <a class="nav-btn" href="/lab#existing-experiments" data-nav="archive"><span class="caption">实验档案</span></a>
+      </nav>
+      <nav class="nav workspace-detail" aria-label="系统管理任务" data-nav-mode="system" {{system-hidden}}>
+        <a class="nav-btn" href="/acceptance" data-nav="acceptance"><span class="caption">接入验收</span></a>
+        <a class="nav-btn" href="/scenarios" data-nav="scenarios"><span class="caption">场景验收</span></a>
+        <a class="nav-btn" href="/settings" data-nav="acceptance-settings" {{legacy-settings-hidden}}><span class="caption">站点设置</span></a>
+      </nav>
+      <nav class="aside-foot" aria-label="辅助入口">
+        <a class="nav-btn" href="/system" data-nav="system" data-space="system" aria-label="系统管理" title="系统管理" {{workbench-hidden}}><span class="glyph" data-icon="settings" aria-hidden="true"></span><span class="caption">系统管理</span></a>
+        <a class="nav-btn" href="/about" data-nav="about" aria-label="帮助" title="帮助"><span class="glyph" data-icon="info" aria-hidden="true"></span><span class="caption">帮助</span></a>
+      </nav>
     </div>
-    <div id="sidebar-links" class="stack">
-      <nav class="nav" aria-label="系统工作空间" {{workbench-hidden}}>
-        <a class="nav-btn" href="/#world" data-nav="world" aria-label="世界接入" title="世界接入"><span class="glyph" data-icon="plug" aria-hidden="true"></span><span class="caption">世界接入</span></a>
-      <a class="nav-btn" href="/lab" data-nav="lab" aria-label="模拟实验室" title="模拟实验室"><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">模拟实验室</span></a>
-      </nav>
-      <nav class="nav" aria-label="实验验收" data-nav-mode="work" {{work-hidden}}>
-        <a class="nav-btn" href="/#home" data-nav="home" aria-label="系统概览" title="系统概览"><span class="glyph" data-icon="dashboard" aria-hidden="true"></span><span class="caption">系统概览</span></a>
-        <a class="nav-btn" href="/#home" data-nav="evidence" aria-label="异常明细" title="异常明细" hidden><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">异常明细</span></a>
-      </nav>
-      <nav class="nav" aria-label="受信管理与验收" data-nav-mode="admin" {{admin-hidden}}>
-        <a class="nav-btn" href="/#des" data-nav="des" aria-label="DES 设置与预热" title="DES 设置与预热" {{workbench-hidden}}><span class="glyph" data-icon="clock" aria-hidden="true"></span><span class="caption">DES 设置与预热</span></a>
-        <a class="nav-btn" href="/#verify" data-nav="verify" aria-label="验证中心" title="验证中心" {{workbench-hidden}}><span class="glyph" data-icon="history" aria-hidden="true"></span><span class="caption">验证中心</span></a>
-        <a class="nav-btn" href="/settings" data-nav="settings" aria-label="站点设置" title="站点设置" {{settings-hidden}}><span class="glyph" data-icon="settings" aria-hidden="true"></span><span class="caption">站点设置</span></a>
-        <a class="nav-btn" href="/acceptance" data-nav="acceptance" aria-label="开发验收探针" title="开发验收探针"><span class="glyph" data-icon="plug" aria-hidden="true"></span><span class="caption">开发验收探针</span></a>
-        <a class="nav-btn" href="/scenarios" data-nav="scenarios" aria-label="场景验收" title="场景验收"><span class="glyph" data-icon="list" aria-hidden="true"></span><span class="caption">场景验收</span></a>
-      </nav>
-    </div>
-    <nav class="aside-foot" aria-label="项目与接入">
-      <a class="nav-btn" href="/about" data-nav="about" aria-label="关于 MOM-MCP" title="关于 MOM-MCP"><span class="glyph" data-icon="info" aria-hidden="true"></span><span class="caption">关于</span></a>
-    </nav>
   </aside>
   <div>
     <header class="bar"><small id="crumb">{{crumb}}</small><span class="pill neutral" id="shell-context">{{context}}</span></header>

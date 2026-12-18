@@ -291,12 +291,12 @@ async function loadList(selected = selection.value) {
   selection.replaceChildren(new Option("请选择", ""), ...experiments.map(({definition, archived}) =>
     new Option(definition.name + (archived ? "（已归档）" : ""), definition.id)));
   selection.value = selected;
-  if (selected) history.replaceState(null, "", "?id=" + selected);
+  if (selected) history.replaceState(null, "", "?id=" + selected + location.hash);
   await loadDetail();
 }
 
 selection.addEventListener("change", () => {
-  history.replaceState(null, "", selection.value ? "?id=" + selection.value : "/lab");
+  history.replaceState(null, "", (selection.value ? "?id=" + selection.value : "/lab") + location.hash);
   perform(loadDetail);
 });
 
@@ -307,3 +307,12 @@ perform(async () => {
   }
   await loadList(new URLSearchParams(location.search).get("id") ?? "");
 });
+
+function markLabSection() {
+  const archived = location.hash === "#existing-experiments";
+  momUI.navigation(archived ? "archive" : "plans", "lab",
+    archived ? "模拟实验室 / 实验档案" : "模拟实验室 / 实验方案");
+}
+
+window.addEventListener("hashchange", markLabSection);
+markLabSection();
