@@ -20,16 +20,22 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run acceptance -- P25
-      - name: Verify local Mock MES preheat and workbench evidence
+      - name: Build the workbench and publication listener
+        run: cargo build --locked --bin mom-mcp --example analysis_snapshot
+      - name: Verify paired publication startup
+        run: node scripts/check-default-start.mjs
+      - name: Verify world binding isolation
+        run: python3 -B scripts/check_world_adapter.py
+      - name: Verify the World Workspace and source diagnostics
+        run: node scripts/check-world-workspace.mjs
+      - name: Verify preheat receipts and workbench evidence
+        run: node scripts/check-workbench-preheat.mjs
+      - name: Verify experiment recovery and replay
         run: |
-          cargo build --locked --bin mom-mcp --example analysis_snapshot
-          node scripts/check-default-start.mjs
-          python3 -B scripts/check_world_adapter.py
-          node scripts/check-world-workspace.mjs
-          node scripts/check-workbench-preheat.mjs
-          node scripts/check-workspaces.mjs
           node scripts/check-simulation-lab.mjs
           python3 -B scripts/check-preheat-receipt.py
+      - name: Verify desktop and mobile workspace navigation
+        run: node scripts/check-workspaces.mjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
