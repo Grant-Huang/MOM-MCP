@@ -58,14 +58,21 @@ try {
   assert.deepEqual(await missingHeader.json(), {error:"WORKBENCH_HEADER_REQUIRED"});
 
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
-  const page = await browser.newPage({viewport:{width:1240,height:850}});
+  const page = await browser.newPage({viewport:{width:1366,height:768}});
   const capture = name => page.screenshot({path:"test-results/workbench-ui/" + name + ".png", animations:"disabled"});
   const pageErrors = [];
   page.on("pageerror", error=>pageErrors.push(error.message));
   await page.goto(server.base);
   await page.getByRole("heading", {name:"车间运营概览"}).waitFor();
   await page.getByRole("navigation",{name:"实验验收",exact:true}).waitFor();
-  await page.getByText("暂无已验收快照", {exact:false}).waitFor();
+  // An empty store states "尚未运行" instead of rows of unknowns, and keeps the
+  // selection entry available for the first accepted snapshot.
+  await page.locator("#main section.empty").getByText("尚未运行", {exact:false}).waitFor();
+  await page.getByLabel("运行快照").waitFor();
+  await page.locator("#context-bar").getByText("尚未运行", {exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),1366);
+  const jobsEmpty = await (await api("jobs")).json();
+  assert.deepEqual(jobsEmpty, []);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(()=>document.activeElement.textContent.trim()),"跳到主要内容");
   await page.keyboard.press("Enter");
@@ -105,6 +112,19 @@ try {
   await page.getByText("期初、收货、领用与期末库存").waitFor();
   await capture("02-preheat-accepted");
   const evidence = await (await api("snapshots/" + id)).json();
+  // The snapshot reply carries backend-verified identity, environment, the
+  // historical read-only marker and an observation time.
+  assert.equal(evidence.environment.code, "R");
+  assert.equal(evidence.environment.label, "内置模拟");
+  assert.equal(evidence.identity, "S-" + id.slice(0, 12));
+  assert.equal(evidence.historical, true);
+  assert.ok(evidence.observed_at, "snapshot reply must carry an observation time");
+  const listed = (await (await api("jobs")).json()).find(job => job.plan.id === id);
+  assert.equal(listed.identity, "R-" + id.slice(0, 12));
+  assert.equal(listed.environment.code, "R");
+  assert.equal(listed.source, "Mock MES");
+  assert.deepEqual(listed.virtual_clock, {minute: 1440, planned_minutes: 1440});
+  assert.ok(listed.observed_at);
   assert.equal(evidence.minutes, 1440);
   assert.ok(evidence.details.equipment.length > 0);
   assert.ok(evidence.details.flow.length > 0);
@@ -118,20 +138,51 @@ try {
   await page.getByRole("link",{name:"在首页查看此快照"}).click();
   await page.getByLabel("运行快照").selectOption(id);
   await capture("03-operations");
+  // Business metrics come first; the technical identity table stays folded.
+  const metrics = page.locator(".grid.metrics");
+  const details = page.getByRole("group",{name:/来源与证据/});
+  await metrics.waitFor();
+  await details.waitFor();
+  assert.ok(await page.evaluate(()=>{
+    const metrics = document.querySelector(".grid.metrics");
+    const details = document.querySelector("details.evidence");
+    return Boolean(metrics && details && metrics.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), "来源与证据 details must follow the business metrics");
+  assert.equal(await details.evaluate(node=>node.open),false);
+  const context = page.locator("#context-bar");
+  await context.locator('[data-env="R"]').waitFor();
+  await context.getByText("历史快照 · 只读",{exact:true}).waitFor();
+  await context.getByText(/W-A · /,{exact:false}).waitFor();
+  await page.getByLabel("运行快照").selectOption("");
+  await page.getByText("请选择一份已验收快照",{exact:false}).waitFor();
+  await page.getByLabel("运行快照").selectOption(id);
+  // Keyboard: the disclosure opens without a pointer.
+  await details.locator("summary").press("Enter");
+  assert.equal(await details.evaluate(node=>node.open),true,"summary must toggle with Enter");
+  await details.getByText("当前查看的快照来自最近一次实验运行",{exact:false}).waitFor();
+  await details.getByText(/历史快照 · 只读/).waitFor();
+  await capture("03b-source-evidence");
   await page.getByRole("link",{name:/设备停机.*分钟/}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
   await capture("04-equipment-evidence");
   await page.getByRole("link",{name:"MCP 接入"}).click();
-  await page.getByText(/发布绑定未知/).waitFor();
+  // Without a paired startup the page explains why publication info is missing.
+  const release = page.getByRole("group",{name:/来源与证据/});
+  await release.locator("summary").click();
+  await release.locator("td").getByText(/未获取发布信息：联合启动/).waitFor();
   assert.equal(await (await api("publication")).json(), null);
   await page.getByRole("link",{name:"返回上一页"}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByRole("link",{name:"返回所选快照"}).click();
   await page.getByLabel("运行快照").waitFor();
   assert.equal(await page.getByLabel("运行快照").inputValue(),id);
+  // The compact context bar survives the narrow viewport: it wraps, stays
+  // inside the layout and still names the environment of the selected data.
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  await page.locator("#context-bar").locator('[data-env="R"]').waitFor();
+  await page.locator("#context-bar").getByText("历史快照 · 只读",{exact:true}).waitFor();
   // The narrow-viewport sidebar state is applied by a matchMedia change handler,
   // which runs after the viewport resize settles. Wait for it instead of racing it.
   await page.locator(".shell.collapsed").waitFor();
@@ -171,8 +222,13 @@ try {
   for (const number of [0x417,0x418]) {
     const external = number.toString(16).padStart(32,"0");
     await page.goto(server.base + "/#home?snapshot=" + external);
+    // External isolation stubs must be presented as a different environment
+    // than the built-in mock snapshot: distinct objects never share a label.
+    await page.locator("#context-bar").locator('[data-env="S"]').waitFor();
+    await page.locator("#context-bar").getByText("隔离测试",{exact:true}).waitFor();
     await page.getByRole("link",{name:/一次通过率.*未知/}).click();
     await page.getByText("没有可核验的来源记录。").waitFor();
+    await page.locator("#context-bar").locator('[data-env="S"]').waitFor();
     await page.getByRole("link",{name:"缺料",exact:true}).click();
     await page.getByRole("heading",{name:"缺料记录 · 未知"}).waitFor();
   }
@@ -206,6 +262,27 @@ try {
   const deadParent = spawnSync("python3", ["-B", worker, abandoned, binary, "10080", "43", "--watch-parent"],
     {stdio:"ignore",timeout:10_000});
   assert.equal(deadParent.status, 1, "worker exits when its parent pipe closes");
+
+  // A receipt whose source cannot be resolved stays an unverified environment;
+  // the backend decides, and the digest still carries no secret value.
+  const unverified = spawn(binary, ["web", "--db", join(root, "unverified.sqlite"), "--port", "0",
+    "--preheat-dir", join(root, "unverified-jobs"), "--preheat-worker", worker],
+    {stdio:["ignore","pipe","inherit"], env:{...process.env, MOM_PUBLICATION:JSON.stringify(
+      {id:[0,0,0,0,255,255,255,255], source:"Unknown", observed_at:"2030-01-02T08:00:00+08:00", world_query:false})}});
+  const unverifiedExit = once(unverified, "exit");
+  const unverifiedLines = createInterface({input:unverified.stdout});
+  const [unverifiedLine] = await Promise.race([
+    once(unverifiedLines, "line"),
+    unverifiedExit.then(() => assert.fail("Unverified-source workbench failed to start")),
+  ]);
+  const unverifiedBase = unverifiedLine.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(unverifiedBase, unverifiedLine);
+  const unverifiedPublication = await (await fetch(unverifiedBase + "/api/preheat/publication")).json();
+  assert.deepEqual(unverifiedPublication.environment, {code:"U", label:"未核实来源"});
+  assert.equal(unverifiedPublication.source, "Unknown");
+  assert.equal(unverifiedPublication.identity, "P-" + unverifiedPublication.digest);
+  unverified.kill();
+  await unverifiedExit;
 
   server.child.kill();
   await server.exit;

@@ -87,8 +87,13 @@ small, .muted { color: var(--muted) }
 .collapsed .brand .switch { display: none }
 .collapsed .nav-btn { justify-content: center; padding: 8px }
 
-.bar { height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 clamp(12px,3vw,32px); border-bottom: 1px solid var(--line); background: white }
+.bar { min-height: 48px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 6px clamp(12px,3vw,32px); border-bottom: 1px solid var(--line); background: white }
 .bar small { font-size: 13px }
+/* Compact context bar: one shared row of environment, object, site and time. */
+.context-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-size: 12px; justify-content: flex-end }
+.context-bar .stamp { color: var(--muted); overflow-wrap: anywhere }
+.pill .glyph, .pill svg { flex: none; width: 12px; height: 12px }
+.pill.historical { border: 1px dashed #94a3b8; background: white; color: var(--muted) }
 .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 3px 8px; font-size: 12px; white-space: nowrap }
 .neutral { background: #f1f5f9; color: var(--muted) }
 .success { background: #ecfdf5; color: #166534 }
@@ -203,3 +208,25 @@ code { font-family: var(--font-code); background: #f1f5f9; padding: 1px 4px; bor
 .result .note:empty, .form-feedback:empty { display: none }
 .status-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 .workbench-evidence { margin-top: 14px }
+
+/* 来源与证据 keeps the full identity table out of the first screen. The
+   disclosure is natively focusable and toggles with Enter or Space. */
+details.evidence { margin-top: 16px }
+details.evidence > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--accent);
+  list-style: none;
+  min-height: 32px;
+}
+details.evidence > summary::-webkit-details-marker { display: none }
+details.evidence > summary::before { content: "▸"; flex: none; transition: transform .12s }
+details.evidence[open] > summary::before { transform: rotate(90deg) }
+details.evidence > summary strong { font-size: 15px }
+details.evidence[open] > summary { margin-bottom: 10px }
+details.evidence .table-wrap { margin-top: 4px }
+details.evidence td:first-child, details.evidence th:first-child { white-space: nowrap }

@@ -34,7 +34,7 @@ cargo build --locked --example analysis_snapshot       # 快照源站 / 兼容�
 cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:4173/
 ```
 
-- [联合启动](../README.md#启动工作台和-mcp)时，首页和 MCP 接入页展示该监听器的只读发布摘要。单独启动 Web 时显示未知。公网切换后另用授权客户端核对代理目标、来源、时间基准和工具，不能用本地查看项判断发布范围。
+- [联合启动](../README.md#启动工作台和-mcp)时，首页和 MCP 接入页展示该监听器的只读发布摘要（标识、环境、来源、观测时间和凭据摘要，不含密钥）。单独启动 Web 时发布回包为 null，页面说明未获取发布信息的原因。公网切换后另用授权客户端核对代理目标、来源、时间基准和工具，不能用本地查看项判断发布范围。
 - 默认首页即运营工作台；`/about` 为关于页；已发布文档走 `/docs/<路径>`（白名单见 `src/web.rs`，由 CI 校验与索引一致）。
 - 预热通过工作台提交：`POST /api/preheat/jobs`（需同源 + `x-mom-workbench: 1` 头，`id` 为 32 位小写十六进制）。也可用脚本 `python3 scripts/run_workbench_preheat.py <目录> <二进制> <分钟> <种子>`（目录需预建）。
 - 预热分钟上限与引擎命令预算对齐：单运行逐分钟推进超过约 14 天会触发 `COMMAND_LIMIT`（[#392](https://github.com/Grant-Huang/MOM-MCP/issues/392)），60 天档需等粗档颗粒度（[#261](https://github.com/Grant-Huang/MOM-MCP/issues/261)）。

@@ -9,9 +9,17 @@ const momUI = (() => {
     history: '<path d="M3 12a9 9 0 1 1 3 6.7M3 5v7h7m2-5v5l3 2"/>',
     plug: '<path d="M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-10 0zm5 8v5"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+    // Environment glyphs: R built-in simulation, S isolated test, P production,
+    // U unverified source. Text and color always accompany the icon.
+    flask: '<path d="M9.5 3h5M10.5 3v5.2L5.6 16.9A2.6 2.6 0 0 0 8 20.5h8a2.6 2.6 0 0 0 2.4-3.6L13.5 8.2V3"/><path d="M8 14h8"/>',
+    shield: '<path d="M12 3.5 19 6v5.2c0 4.8-3.2 7.7-7 9.3-3.8-1.6-7-4.5-7-9.3V6z"/><path d="M9.5 11.5l2 2 3.5-3.5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3.6 3.2 14.4 0 18-3.2-3.6-3.2-14.4 0-18"/>',
+    question: '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1-1.4 2m0 3.1h.01"/>',
   };
+  const glyph = name =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">${icons[name] ?? icons.question}</svg>`;
   for (const element of document.querySelectorAll("[data-icon]")) {
-    element.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" focusable="false">${icons[element.dataset.icon]}</svg>`;
+    element.innerHTML = glyph(element.dataset.icon);
   }
 
   document.querySelector(".skip-link").addEventListener("click", event => {
@@ -77,5 +85,5 @@ const momUI = (() => {
     output.textContent = value === undefined ? "" : JSON.stringify(value, null, 2);
     feedback(summary, message, tone);
   }
-  return { navigation, feedback, result };
+  return { navigation, feedback, result, icon: glyph };
 })();

@@ -105,31 +105,48 @@ try {
   };
   const before = await query();
   const publication = await (await fetch(web+"/api/preheat/publication")).json();
-  assert.deepEqual(Object.keys(publication).sort(),["id","observed_at","source","world_query"]);
+  assert.deepEqual(Object.keys(publication).sort(),
+    ["digest","environment","id","identity","observed_at","source","world_query"]);
   assert.equal(publication.source,"OpenMES");
+  assert.deepEqual(publication.environment,{code:"P",label:"正式生产"});
+  assert.equal(publication.identity,"P-"+publication.digest);
   assert.equal((await fetch(mcp+"/api/preheat/publication")).status,404);
   const id = "b".repeat(32);
   const submitted = await fetch(web+"/api/preheat/jobs", {method:"POST",
     headers:{"content-type":"application/json","x-mom-workbench":"1"},
     body:JSON.stringify({id,minutes:1,seed:43,target:"mock"})});
   assert.equal(submitted.status,200);
+  // Poll from Node: a page-side waitForFunction with an async predicate
+  // resolves on the first settled promise, so a still-running job would end
+  // the wait early and the reloaded page would miss the accepted snapshot.
+  const waitAccepted = async () => {
+    const deadline = Date.now() + 240_000;
+    while (Date.now() < deadline) {
+      const job = await (await fetch(web+"/api/preheat/jobs/"+id)).json();
+      if (job.phase === "failed") throw Error("Preheat failed");
+      if (job.phase === "accepted") return;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    assert.fail("Preheat did not finish");
+  };
+  await waitAccepted();
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage();
   await page.goto(web);
-  await page.waitForFunction(async id => {
-    const job = await (await fetch("/api/preheat/jobs/"+id)).json();
-    if (job.phase === "failed") throw Error("Preheat failed");
-    return job.phase === "accepted";
-  },id);
-  await page.reload();
   await page.getByLabel("运行快照").selectOption(id);
-  await page.getByText(/查看与发布不匹配/).waitFor();
+  // The identity table lives in the collapsible 来源与证据 disclosure. Wait for
+  // the selected snapshot row so the page is not re-rendered while expanding.
+  const summary = page.getByRole("group",{name:/来源与证据/});
+  const openEvidence = async () => {
+    await summary.locator("code").filter({hasText:"S-"}).first().waitFor({state:"attached"});
+    if (!await summary.evaluate(node=>node.open)) await summary.locator("summary").click();
+    return summary.innerText();
+  };
+  assert.match(await openEvidence(),/查看与发布不匹配/);
   await page.getByRole("link",{name:"MCP 接入"}).click();
   await page.reload();
-  await page.getByText(/查看与发布不匹配/).waitFor();
-  const summary = page.getByRole("region",{name:"来源与范围"});
-  const text = await summary.innerText();
-  for (const field of ["R-bbbbbbbbbbbb","S-bbbbbbbbbbbb","OpenMES","Mock MES","世界查询"]) {
+  const text = await openEvidence();
+  for (const field of ["R-bbbbbbbbbbbb","S-bbbbbbbbbbbb","OpenMES","Mock MES","世界查询","P-"]) {
     assert.ok(text.includes(field), text);
   }
   for (const secret of [credential, scratch, root, "WO-123"]) {
@@ -151,9 +168,13 @@ try {
   ]);
   const nextWeb = await listen(replacement,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
   await page.goto(nextWeb + "/#mcp?snapshot=" + id);
-  await summary.getByText("Odoo",{exact:true}).waitFor();
-  assert.doesNotMatch(await summary.innerText(),/世界查询|OpenMES/);
-  assert.notDeepEqual((await (await fetch(nextWeb+"/api/preheat/publication")).json()).id,publication.id);
+  const redeployed = await openEvidence();
+  assert.ok(redeployed.includes("Odoo"), redeployed);
+  // The replaced publication must not leak the previous source or capability.
+  assert.doesNotMatch(redeployed,/世界查询|OpenMES/);
+  const nextPublication = await (await fetch(nextWeb+"/api/preheat/publication")).json();
+  assert.notDeepEqual(nextPublication.id,publication.id);
+  assert.equal(nextPublication.environment.code,"P");
   replacement.child.kill();
   assert.deepEqual(await replacement.exit,[0,null]);
 

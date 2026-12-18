@@ -47,7 +47,9 @@ impl Ui {
             .replace(
                 "{{context}}",
                 if self.workbench {
-                    "本地模拟"
+                    // Data environments (P/S/R) are declared per object by the
+                    // preheat API; the shell itself never claims one.
+                    "本地工作台"
                 } else {
                     "本地验收"
                 },

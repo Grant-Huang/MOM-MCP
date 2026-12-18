@@ -13,7 +13,9 @@ target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 
 ## 本机提交接口
 
-`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 对 Mock 为 1 至 19,920（命令预算 20,160 减去开销），对已配置的 `odoo` / `openmes` 为 1 至 10,080（7 天；Carbon 写入待接入，上限同样预留 7 天），`seed` 为 32 位无符号整数。失败任务可在任务目录查看 `error.log`（worker stderr）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 对 Mock 为 1 至 19,920（命令预算 20,160 减去开销），对已配置的 `odoo` / `openmes` 为 1 至 10,080（7 天；Carbon 写入待接入，上限同样预留 7 天），`seed` 为 32 位无符号整数。失败任务可在任务目录查看 `error.log`（worker stderr）。`GET /api/preheat/targets` 返回每个写入目标的 `configured`、来源和环境（Mock 为 `R 内置模拟`，Odoo、OpenMES 为 `S 隔离测试`）。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+
+`GET /api/preheat/jobs` 与 `/jobs/<id>` 的每项任务及 `/snapshots/<id>` 的快照回包都带可核实的上下文：`identity`（`R-`/`S-` 前缀加标识前 12 位）、`environment`（`R 内置模拟`、`S 隔离测试`、`U 未核实来源`；`P 正式生产` 只出现在发布回包）、来源 `source`、虚拟时钟（任务为 `virtual_clock` 的已推进与计划模拟分钟，快照为 `from`、`until` 虚拟时窗）、`observed_at` 观测时间和快照的 `historical: true` 只读标识。`GET /api/preheat/publication` 另返回 `identity`（`P-` 加 SHA-256 前 8 字节十六进制）、`digest`、枚举来源、观测时刻、世界查询开关和 `environment`；无凭据摘要时返回 null。前端按回包原样显示，不凭 URL、名称或选中实验推断环境。
 
 ```sh
 mom_workbench_url=http://127.0.0.1:4173
@@ -38,11 +40,13 @@ curl --fail-with-body -sS "$mom_workbench_url/api/preheat/jobs" \
 | 运营下钻 | 选择指定快照，从缺料、质量、设备或开工等待进入同范围业务记录，返回仍选中原快照；无记录时显示空结果。 |
 | 指标依据 | 用 Odoo、OpenMES 回执替身验证正常及无产出、隔离实验拒绝首检失败和缺料、读回不符。浏览器区分外部未知与 Mock 核实的零。 |
 | 跨页面界面 | 工作台、后台、关于和验收页共用导航。桌面使用键盘进入主区，折叠状态刷新后保留，窄屏可通过图标切换。三款拉丁字符字体均从本机加载。 |
+| 环境与来源标识 | 首页、明细、验证中心和 MCP 接入按回包显示环境文字、图标及辅助色；Mock 快照与 Odoo、OpenMES 替身快照不共享同一环境标识，历史快照另有只读标识。1366×768、390×844 与键盘操作均可看到上下文并展开「来源与证据」。 |
+| 空状态与层级 | 空库显示「尚未运行」和预热入口，未选快照提示选择入口。选中快照后业务指标先于「来源与证据」详情，详情默认折叠且可用键盘展开。 |
 | 部署人员路径 | 以 `--settings-site SITE-A` 启动后，从后台读取站点设置，再提交 Mock MES 预热。验证中心呈现对账结果，打开对应运行可回到已签收快照。 |
 | 状态与恢复 | 未配置的写入目标不可选。失败说明快照不可用。运行历史读取失败时，清除故障后使用页面内重试恢复历史。 |
 | 重启与兼容 | 重启后已验收快照仍可读取。旧验收 URL 保留。独立 `/MCP` 服务使用原接入命令、路由和令牌。 |
 | 联合启动 | 默认首页为运营工作台，「关于」可达。MCP 监听器能以部署 Host 和有效令牌访问两个路径，拒绝无令牌或错误令牌。预热路由只出现在本机工作台监听器。 |
-| 发布隔离 | 单独 Web 返回未知。联合发布 A，预热并查看 B 后刷新 MCP 接入页，核对两份范围并重查 A。更换来源和卡片开关后重启，核对摘要与能力变化。 |
+| 发布隔离 | 单独 Web 的发布回包为 null，页面说明未获取发布信息的原因。联合发布 A，预热并查看 B 后刷新 MCP 接入页，核对两份范围并重查 A。更换来源和卡片开关后重启，核对摘要、环境与能力变化。 |
 
 ```sh
 cargo build --locked --bin mom-mcp --example analysis_snapshot

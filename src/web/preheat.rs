@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -50,6 +51,46 @@ struct Progress {
     audited_minute: Option<u32>,
 }
 
+/// Verifiable data environment. The workbench renders what the backend declares
+/// and never infers P/S/R from URLs, names or the selected experiment (C4/C5).
+#[derive(Serialize)]
+struct Environment {
+    code: &'static str,
+    label: &'static str,
+}
+
+fn environment(target: &str) -> Environment {
+    // "P" 正式生产 is only claimed for a received publication receipt below.
+    let (code, label) = match target {
+        "mock" => ("R", "内置模拟"),
+        "odoo" | "openmes" => ("S", "隔离测试"),
+        _ => ("U", "未核实来源"),
+    };
+    Environment { code, label }
+}
+
+fn source_label(target: &str) -> Option<&'static str> {
+    match target {
+        "mock" => Some("Mock MES"),
+        "odoo" => Some("Odoo"),
+        "openmes" => Some("OpenMES"),
+        _ => None,
+    }
+}
+
+/// Object identity keeps the R/S/P prefixes from the paired publication work:
+/// R run, S accepted snapshot, P publication. A run in the isolated external
+/// library is still an R object whose environment is S.
+fn identity(prefix: char, id: &str) -> String {
+    format!("{prefix}-{}", &id[..12.min(id.len())])
+}
+
+#[derive(Serialize)]
+struct VirtualClock {
+    minute: u32,
+    planned_minutes: u32,
+}
+
 #[derive(Serialize)]
 struct Job {
     plan: Plan,
@@ -58,9 +99,42 @@ struct Job {
     minute: u32,
     written_minute: Option<u32>,
     audited_minute: Option<u32>,
+    identity: String,
+    environment: Environment,
+    source: Option<&'static str>,
+    virtual_clock: VirtualClock,
+    observed_at: String,
 }
 
 type Reply<T> = Result<Json<T>, StatusCode>;
+
+fn rfc3339(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Observation time of a job: the latest recorded write in its folder, so the
+/// value is a stable filesystem fact rather than the time of the HTTP read.
+fn job_observed_at(folder: &Path) -> String {
+    let mut latest = 0;
+    for file in ["progress.json", "result.json", "plan.json"] {
+        if let Ok(meta) = fs::metadata(folder.join(file))
+            && let Ok(modified) = meta.modified()
+            && let Ok(secs) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            latest = latest.max(secs.as_secs() as i64);
+        }
+    }
+    if latest > 0 {
+        return rfc3339(latest);
+    }
+    let created: Option<String> = read_json(&folder.join("created.json")).unwrap_or(None);
+    created
+        .and_then(|millis| millis.parse::<i64>().ok())
+        .map(|millis| rfc3339(millis / 1000))
+        .unwrap_or_else(|| rfc3339(Utc::now().timestamp()))
+}
 
 impl Workbench {
     pub(crate) fn open(root: PathBuf, worker: PathBuf) -> anyhow::Result<Self> {
@@ -149,6 +223,14 @@ impl Workbench {
         });
         let created = read_json(&folder.join("created.json"))?.unwrap_or_default();
         Ok(Job {
+            identity: identity('R', &plan.id),
+            environment: environment(&plan.target),
+            source: source_label(&plan.target),
+            virtual_clock: VirtualClock {
+                minute: progress.minute,
+                planned_minutes: plan.minutes,
+            },
+            observed_at: job_observed_at(folder),
             plan,
             created,
             phase,
@@ -227,16 +309,60 @@ async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
     Ok(Json(jobs))
 }
 
-async fn publication() -> Json<Option<mom_mcp::analysis_snapshot::Publication>> {
-    Json(
-        std::env::var("MOM_PUBLICATION")
-            .ok()
-            .and_then(|receipt| serde_json::from_str(&receipt).ok()),
-    )
+/// The paired startup receipt is the only publication evidence the workbench
+/// holds. Without it there is no authorized publication to describe, so the
+/// reply stays null and the page explains why instead of guessing.
+async fn publication() -> Response {
+    let receipt: Option<mom_mcp::analysis_snapshot::Publication> = std::env::var("MOM_PUBLICATION")
+        .ok()
+        .and_then(|receipt| serde_json::from_str(&receipt).ok());
+    let Some(receipt) = receipt else {
+        return Json(Value::Null).into_response();
+    };
+    let mut value = serde_json::to_value(&receipt).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut value {
+        let digest: String = map
+            .get("id")
+            .and_then(Value::as_array)
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .map(|byte| format!("{:02x}", byte.as_u64().unwrap_or(0)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The digest is the verifiable credential summary; no secret value or
+        // snapshot path ever reaches the browser.
+        map.insert("digest".into(), json!(digest));
+        // Runs and snapshots show a 12-character prefix; the publication keeps
+        // the full 8-byte digest the paired startup attests.
+        map.insert("identity".into(), json!(format!("P-{digest}")));
+        // An enum source the paired startup resolved is a production claim;
+        // anything else stays unverified instead of being presented as P.
+        let source = map
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let (code, label) = if source == "Unknown" {
+            ("U", "未核实来源")
+        } else {
+            ("P", "正式生产")
+        };
+        map.insert("environment".into(), json!({"code": code, "label": label}));
+    }
+    Json(value).into_response()
 }
 
 async fn targets(State(service): State<Workbench>) -> Json<Value> {
-    Json(json!({"odoo": service.0.odoo_configured, "openmes": service.0.openmes_configured}))
+    // Declared per-target environments: a submitted run lands in R or S, never P.
+    Json(json!({
+        "mock": {"configured": true, "environment": environment("mock"),
+                 "source": source_label("mock")},
+        "odoo": {"configured": service.0.odoo_configured, "environment": environment("odoo"),
+                 "source": source_label("odoo")},
+        "openmes": {"configured": service.0.openmes_configured, "environment": environment("openmes"),
+                    "source": source_label("openmes")},
+    }))
 }
 
 async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>) -> Reply<Job> {
@@ -245,6 +371,24 @@ async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>)
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(service.job_at(&folder).map_err(internal)?))
+}
+
+/// Observation time of a snapshot: the worker records it inside the evidence;
+/// otherwise the evidence file's own modification time is the verifiable
+/// fallback so the field never has to be guessed by the page.
+fn snapshot_observed_at(evidence: &Value, path: &Path) -> String {
+    evidence
+        .get("observed_at")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|secs| rfc3339(secs.as_secs() as i64))
+                .unwrap_or_else(|| rfc3339(Utc::now().timestamp()))
+        })
 }
 
 async fn snapshot(
@@ -256,9 +400,23 @@ async fn snapshot(
     if status.as_deref() != Some("accepted") {
         return Err(StatusCode::NOT_FOUND);
     }
-    let evidence: Value = read_json(&folder.join("evidence.json"))
+    let evidence_path = folder.join("evidence.json");
+    let mut evidence: Value = read_json(&evidence_path)
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let observed_at = snapshot_observed_at(&evidence, &evidence_path);
+    // Backend-verified identity and environment; the accepted snapshot is
+    // always a historical, read-only artifact distinct from any live run.
+    if let Value::Object(map) = &mut evidence {
+        let target = read_json::<Plan>(&folder.join("plan.json"))
+            .unwrap_or(None)
+            .map(|plan| plan.target)
+            .unwrap_or_default();
+        map.insert("identity".into(), json!(identity('S', &id)));
+        map.insert("environment".into(), json!(environment(&target)));
+        map.insert("historical".into(), json!(true));
+        map.insert("observed_at".into(), json!(observed_at));
+    }
     Ok(Json(evidence))
 }
 
