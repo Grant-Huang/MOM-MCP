@@ -56,8 +56,12 @@ def odoo_command():
         ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True)
     require(endpoint.startswith("unix:///") and not os.environ.get("DOCKER_HOST"),
             "Odoo preheat requires the local Docker context")
+    identity = subprocess.check_output(
+        ["docker", "inspect", "--type", "container", "--format", "{{.Id}}", container],
+        text=True).strip()
+    require(re.fullmatch(r"[a-f0-9]{64}", identity), "Cannot identify the registered Odoo container")
     server = Path(__file__).with_name("odoo_preheat_server.py").read_text()
-    return ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", container,
+    return ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", identity,
             "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
             '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
 
@@ -83,7 +87,10 @@ def bridge(folder, source="odoo", *, approved=None, inspect=False):
         try:
             ready = reply()
             require(ready.get("ready") is True and ready.get("identity"), f"{source} rejected the simulation database")
-            identity = hashlib.sha256(json.dumps([source, ready["identity"]]).encode()).hexdigest()
+            container_identity = command[5] if source == "odoo" else None
+            identity = hashlib.sha256(
+                json.dumps([source, container_identity, ready["identity"]]).encode()
+            ).hexdigest()
             require(approved is None or approved == identity, "The verified isolation target changed")
             if inspect:
                 yield identity
