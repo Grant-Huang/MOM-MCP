@@ -467,6 +467,6 @@ async fn resume(
     }
     *active = Some(job_id.clone());
     drop(active);
-    super::launch(lab.workbench.clone(), job.plan, folder);
+    super::launch(lab.workbench.clone(), job.plan, folder, None);
     Ok(Json(json!({"id":job_id})))
 }
