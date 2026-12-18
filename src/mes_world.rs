@@ -1,5 +1,7 @@
 //! Capability metadata and source-bound work-order references for a MES world.
 
+mod fields;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -182,88 +184,13 @@ impl DesktopOperation {
             DesktopDomain::Planning => "planning",
             DesktopDomain::Lean => "lean",
         };
-        let mut fields = vec![
-            field("time_base", "string", "运行虚拟分钟", false),
-            field("committed_minute", "integer", "本次读数的已提交分钟", false),
-        ];
-        let evidence: &[(&str, &str, &str)] = match self.tool {
-            "read_equipment_overview" => &[
-                ("groups", "array", "站点、产线和工位的效率及设备故障汇总"),
-                ("items", "array", "设备的故障、维修及效率证据"),
-                ("next_cursor", "string", "设备行下一页游标"),
-            ],
-            "read_equipment_state_intervals" => &[
-                ("items", "array", "设备状态、时间区间及证据缺口"),
-                ("next_cursor", "string", "状态区间下一页游标"),
-            ],
-            "read_quality_overview" | "read_quality_cohort" => &[
-                ("quality", "object", "首过率、结案良率及质量样本覆盖"),
-                ("rework", "object", "返工占机及处理结果"),
-                ("items", "array", "按工序、设备、日期和班次的分组证据"),
-                (
-                    "next_offset",
-                    "integer",
-                    "还有明细时使用的下一页偏移；缺省表示已到末页",
-                ),
-            ],
-            "read_warehouse_overview" => &[
-                (
-                    "summary_by_unit",
-                    "array",
-                    "按单位汇总在手、预留、隔离和可发量",
-                ),
-                ("blocked_orders", "integer", "已确认缺料工单数"),
-                (
-                    "calendar_postings",
-                    "object",
-                    "到货和补货过账计数；按物料或库位过滤时为 null（计数为全局口径）",
-                ),
-                (
-                    "next_offset",
-                    "integer",
-                    "还有明细时使用的下一页偏移；缺省表示已到末页",
-                ),
-            ],
-            "read_planning_overview" => &[
-                ("delivery", "object", "到期集合和准交率"),
-                ("backlog", "object", "积压、急单、超期和不可开工数量"),
-                ("buckets", "array", "按时窗汇总到期与生产负荷"),
-            ],
-            "read_production_trend" => &[
-                ("trend", "object", "累计合格产出、在制和超期序列"),
-                ("next_after_minute", "integer", "续页起点分钟"),
-                ("has_more", "boolean", "是否仍有已提交数据"),
-            ],
-            "read_lean_overview" => &[
-                ("waiting", "object", "各阶段的等待结构"),
-                ("delivery", "object", "已授权计划域的准交证据"),
-                ("bottleneck", "object", "等待及其他已授权域的瓶颈证据"),
-                ("gaps", "object", "缺少的证据和汇总项"),
-            ],
-            "read_work_order_flow" => &[("flow", "object", "工单阶段分钟、未归类时间与阶段区段")],
-            _ => &[
-                ("items", "array", "查询匹配的业务明细"),
-                ("next_offset", "integer", "还有明细时使用的下一页偏移"),
-            ],
-        };
-        fields.extend(evidence.iter().map(|(name, kind, meaning)| {
-            field(
-                name,
-                kind,
-                meaning,
-                matches!(
-                    *name,
-                    "next_cursor" | "next_offset" | "delivery" | "calendar_postings"
-                ),
-            )
-        }));
         operation(
             site,
             self.id,
             self.label,
             capability,
             parameters,
-            json!(fields),
+            json!(fields::desktop(self.tool)),
         )
     }
 }
@@ -639,10 +566,13 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
                     parameter["max_length"] = json!(256);
                 }
             }
-            let fields = operation["fields"].as_array_mut().expect("fields array");
-            if !fields.iter().any(|field| field["name"] == "time_base") {
-                fields.push(field("time_base", "string", RUN_TIME_BASE, false));
-            }
+        }
+        if operation["kind"] == "query"
+            && !DESKTOP_OPERATIONS
+                .iter()
+                .any(|entry| operation["id"] == entry.id)
+        {
+            fields::extend_run_query(operation);
         }
     }
     operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));

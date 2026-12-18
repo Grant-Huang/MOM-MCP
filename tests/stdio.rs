@@ -17774,6 +17774,43 @@ async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
     assert!(ongoing["end_minute"].is_null());
     assert_eq!(call(&host, "get_run", json!({"run_id":run})).await, before);
 
+    let equipment_world = connect_mes_world(
+        &db,
+        &run,
+        &[
+            "--world-equipment-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let report = assert_query_sample(
+        &equipment_world,
+        "mes.equipment.read_overview",
+        json!({"equipment_id":"VMC-01","from_minute":0}),
+    )
+    .await;
+    assert!(
+        !report["items"][0]["reliability"]["faults"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !report["items"][0]["maintenance"]["preventive_backlog"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_query_sample(
+        &equipment_world,
+        "mes.equipment.read_state_intervals",
+        json!({"equipment_id":"VMC-01","from_minute":0}),
+    )
+    .await;
+
     let repair = json!({"run_id":run,"name":"request_maintenance","authorization_ref":"approved",
         "arguments":{"asset":"VMC-01","expected_cursor":before["cursor"],"idempotency_key":"once"}});
     let accepted = call(&host, "call_tool", repair.clone()).await;
@@ -18332,6 +18369,40 @@ async fn p25_34_quality_dashboard_reconciles_run_dispositions_and_read_scope() {
     assert_eq!(failed["blocks_work_order"], true);
     assert_eq!(failed["age_minutes"], horizon - 245);
     let failed_order = &failed["work_order"];
+    let quality_world = connect_mes_world(
+        &db,
+        &run,
+        &[
+            "--world-quality-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let quality_card = call(&quality_world, "world.describe", json!({})).await;
+    for (op, args) in [
+        ("mes.quality.read_disposition_queue", json!({})),
+        (
+            "mes.quality.read_observation",
+            json!({"work_order":failed_order}),
+        ),
+    ] {
+        let response = call(
+            &quality_world,
+            "world.query",
+            json!({"operation":op,"arguments":args}),
+        )
+        .await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(
+            !response["data"]["items"].as_array().unwrap().is_empty(),
+            "{response}"
+        );
+        assert_world_query_fields(&quality_card, &response);
+    }
+
     let disposition = json!({"run_id":run,"name":"disposition","authorization_ref":"approved-scrap",
         "arguments":{"work_order":failed_order,"result":"scrap","reason":"failed final inspection","idempotency_key":"scrap-final"}});
     let first = call(&host, "call_tool", disposition.clone()).await;
@@ -18453,12 +18524,28 @@ async fn inspect_quality_dashboard(
         Some((&host, &reader)),
     ))
     .await;
-    Box::pin(assert_quality_batch_impact(client, &host, run, order)).await;
+    let world = connect_mes_world(
+        db,
+        run,
+        &[
+            "--world-quality-analysis",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    Box::pin(assert_quality_batch_impact(
+        client, &host, &world, run, order,
+    ))
+    .await;
 }
 
 async fn assert_quality_batch_impact(
     client: &RunningService<RoleClient, ()>,
     host: &RunningService<RoleClient, ()>,
+    world: &RunningService<RoleClient, ()>,
     run: &Value,
     affected: &str,
 ) {
@@ -18504,6 +18591,13 @@ async fn assert_quality_batch_impact(
     assert_eq!(lot["affected_work_orders"], json!([affected]));
     assert_eq!(lot["unaffected_work_orders"], json!(["WO-2"]));
     assert_eq!(lot["inventory"]["available"], "0");
+    let data = assert_query_sample(
+        world,
+        "mes.quality.read_batch_impact",
+        json!({"lot_id":"LOT-1"}),
+    )
+    .await;
+    assert_eq!(data["items"], lots["items"]);
     write(
         "release_stock_lot_hold",
         "quality-material-release",
@@ -18620,6 +18714,19 @@ async fn p25_42_quality_dashboard_reconciles_automatic_rework() {
     }
     let waterline = call(&host, "get_run", json!({"run_id":run})).await;
     let report = overview(&run).await;
+    let world = connect_mes_world(
+        &db,
+        &run,
+        &[&["--world-quality-analysis"][..], &scope].concat(),
+    )
+    .await;
+    let data = assert_query_sample(
+        &world,
+        "mes.quality.read_overview",
+        json!({"from_minute":0}),
+    )
+    .await;
+    assert_eq!(data["rework"], report["rework"]);
     assert_eq!(
         report["rework"],
         json!({
@@ -18834,6 +18941,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     let waterline = call(&host, "get_run", json!({"run_id":run})).await;
     let output = query(selection.clone()).await;
     assert_eq!(output["ok"], true, "{output}");
+    assert_world_query_fields(&card, &output);
     assert_eq!(output["as_of"], "2026-03-08T00:10:00-08:00");
     let snapshot = &output["data"];
     assert_eq!(output["time_base"], "run_virtual_minute");
@@ -18904,6 +19012,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(query(selection.clone()).await, output);
     let partial = query(json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"})).await;
     assert_eq!(partial["ok"], true, "{partial}");
+    assert_world_query_fields(&card, &partial);
     assert!(partial["data"].get("personnel").is_none());
     assert!(partial["data"].get("shiftEventCursor").is_none());
     assert!(partial["data"]["processes"][0].get("cycleTime").is_none());
@@ -20774,6 +20883,19 @@ async fn p25_44_planning_reconciles_due_orders_and_confirmed_queue_impact() {
         impact["items"][1]["impact"]["affected_orders"],
         json!([{"work_order":"WO-1","before_rank":1,"after_rank":2}])
     );
+    let world = connect_mes_world(
+        &db,
+        &run,
+        &[&["--world-planning-analysis"][..], &scope].concat(),
+    )
+    .await;
+    let data = assert_query_sample(
+        &world,
+        "mes.planning.read_changes",
+        json!({"work_order":"ZZ-URGENT"}),
+    )
+    .await;
+    assert_eq!(data["items"], impact["items"]);
     let historical = read(
         "read_planning_changes",
         json!({"work_order":"WO-1","at_minute":9}),
@@ -22300,6 +22422,126 @@ async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
     }
 }
 
+async fn assert_query_sample(
+    client: &RunningService<RoleClient, ()>,
+    operation: &str,
+    arguments: Value,
+) -> Value {
+    let card = call(client, "world.describe", json!({})).await;
+    let response = call(
+        client,
+        "world.query",
+        json!({"operation":operation, "arguments":arguments}),
+    )
+    .await;
+    assert_eq!(response["ok"], true, "{response}");
+    assert_world_query_fields(&card, &response);
+    response["data"].clone()
+}
+
+fn assert_world_query_fields(card: &Value, response: &Value) {
+    let operation = response["operation"].as_str().unwrap();
+    let entry = card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == operation && entry["status"] == "enabled")
+        .unwrap_or_else(|| panic!("{operation} is absent from discovery"));
+    let fields = entry["fields"].as_array().unwrap();
+    assert!(fields.len() <= 100, "{operation}: {} fields", fields.len());
+    assert_eq!(fields[0]["name"], "time_base", "{operation}");
+    if response["data"].get("committed_minute").is_some() {
+        assert_eq!(fields[1]["name"], "committed_minute", "{operation}");
+    }
+    let paths: std::collections::BTreeMap<_, _> = fields
+        .iter()
+        .map(|field| (field["name"].as_str().unwrap(), field))
+        .collect();
+    assert_eq!(paths.len(), fields.len(), "{operation}: duplicate paths");
+    for (path, field) in &paths {
+        if field["nullable"] == true {
+            assert!(
+                field["null_means"].as_str().is_some_and(|s| !s.is_empty()),
+                "{operation}.{path} lacks a null explanation"
+            );
+        }
+        if let Some((parent, _)) = path.rsplit_once('.') {
+            assert!(
+                paths.get(parent).is_some_and(|field| {
+                    matches!(field["type"].as_str(), Some("array" | "object"))
+                }),
+                "{operation}.{path} lacks a container declaration"
+            );
+        }
+    }
+
+    fn visit(
+        operation: &str,
+        prefix: &str,
+        object: &serde_json::Map<String, Value>,
+        paths: &std::collections::BTreeMap<&str, &Value>,
+    ) {
+        for (key, value) in object {
+            if prefix.is_empty() && matches!(key.as_str(), "ok" | "run_id") {
+                continue;
+            }
+            let path = format!("{prefix}{key}");
+            let field = paths.get(path.as_str()).unwrap_or_else(|| {
+                panic!("{operation}.{path} is present in data but absent from fields[]")
+            });
+            let valid = match field["type"].as_str() {
+                _ if value.is_null() => field["nullable"] == true,
+                Some("array") => value.is_array(),
+                Some("object") => value.is_object(),
+                Some("string") => value.is_string(),
+                Some("boolean") => value.is_boolean(),
+                Some("integer") => value.is_i64() || value.is_u64(),
+                Some("number") => value.is_number(),
+                _ => false,
+            };
+            assert!(
+                valid,
+                "{operation}.{path}: value {value}, declaration {field}"
+            );
+            if path == "trend.series.points" {
+                for tuple in value.as_array().unwrap() {
+                    let point = tuple.as_array().unwrap();
+                    assert_eq!(point.len(), 2, "{operation}.{path}: {point:?}");
+                    assert!(point[0].is_u64());
+                    assert!(point[1].is_u64() || point[1].is_null());
+                }
+            }
+            // The keys of these maps are business identifiers, not fixed field names.
+            if matches!(path.as_str(), "by_stage" | "currentAllocation.processes")
+                || path.ends_with(".failed_characteristics")
+            {
+                continue;
+            }
+            let child_prefix = format!("{path}.");
+            if let Some(object) = value.as_object() {
+                visit(operation, &child_prefix, object, paths);
+            } else if let Some(rows) = value.as_array() {
+                for row in rows.iter().filter_map(Value::as_object) {
+                    visit(operation, &child_prefix, row, paths);
+                }
+            }
+        }
+        for (path, field) in paths {
+            if let Some(key) = path.strip_prefix(prefix)
+                && !key.contains('.')
+                && field["nullable"] != true
+            {
+                assert!(
+                    object.contains_key(key),
+                    "{operation}.{path} is declared but absent from data"
+                );
+            }
+        }
+    }
+
+    visit(operation, "", response["data"].as_object().unwrap(), &paths);
+}
+
 async fn assert_mes_world_http(
     db: &Path,
     run: &Value,
@@ -22709,6 +22951,42 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         snapshot
     );
     let full_card = call(&full, "world.describe", json!({})).await;
+    let card_len = full_card["capabilities"].to_string().len();
+    assert!(card_len < 150_000, "card is {card_len} bytes");
+    if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
+        let path = Path::new(&folder).join("p25-56-mes-world-card.json");
+        std::fs::write(path, serde_json::to_vec(&full_card).unwrap()).unwrap();
+    }
+
+    assert_world_query_fields(&full_card, &snapshot);
+    for (op, args) in [
+        ("mes.equipment.list", json!({})),
+        (
+            "mes.equipment.read_calendar",
+            json!({"equipment_id":"VMC-01","local_date":"2026-03-08"}),
+        ),
+        (
+            "mes.production.read_cycle_standard",
+            json!({"equipment_class":"vertical_mill","operation":"machining","route_version":"route-1"}),
+        ),
+        ("mes.work_order.read_plan", json!({"work_order":"WO-1"})),
+    ] {
+        let response = query(&full, op, args).await;
+        assert_eq!(response["ok"], true, "{op}: {response}");
+        assert_world_query_fields(&full_card, &response);
+    }
+    let found = query(&full, "mes.work_order.find", json!({"order_number":"WO-1"})).await;
+    assert_eq!(found["ok"], true, "{found}");
+    assert_world_query_fields(&full_card, &found);
+    let delay = query(
+        &full,
+        "mes.work_order.read_delay",
+        json!({"reference":found["data"]["reference"]}),
+    )
+    .await;
+    assert_eq!(delay["ok"], true, "{delay}");
+    assert_world_query_fields(&full_card, &delay);
+
     assert_mes_world_http(
         &db,
         &run,
@@ -22720,6 +22998,9 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     .await;
 
     let lean = query(&lean_only, "mes.lean.read_overview", json!({})).await;
+    let lean_card = call(&lean_only, "world.describe", json!({})).await;
+    assert_world_query_fields(&lean_card, &lean);
+
     assert_eq!(lean["ok"], true, "{lean}");
     assert!(lean["data"]["delivery"].is_null());
     assert!(lean["data"]["oee"].is_null());
@@ -22808,6 +23089,7 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     for (op, args, field) in cases {
         let response = query(&full, op, args).await;
         assert_eq!(response["ok"], true, "{op}: {response}");
+        assert_world_query_fields(&full_card, &response);
         assert_eq!(response["operation"], op);
         assert_eq!(response["protocol_version"], 1);
         assert!(

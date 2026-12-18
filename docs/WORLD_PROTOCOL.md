@@ -170,6 +170,12 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 受信推进、写入和快照操作使用部署方私有执行入口。 [部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#3-agentpod-接入统一-mes-世界入口) · [P25-56 验收](acceptance/P25.md#制造运营桌面的统一读取)
 
+### 查询结果字段
+
+绑定运行的 `query` 操作在 v1.2 `fields[]` 中声明成功回包 `data` 内的业务字段。对象容器保留 `object` 类型，数组保留 `array` 类型。点号路径穿过数组时适用于元素，例如 `groups.efficiency` 是设备分组的效率对象，`groups.efficiency.oee` 是其中的比率。无需指定数组下标。以业务标识动态索引的对象会在含义中说明键和内容，例如质量的 `by_stage` 与班次产能的 `currentAllocation.processes`。
+
+`time_base` 和适用时的 `committed_minute` 位于字段清单开头。运行时点以 `run_virtual_minute` 标注，时长按自身单位标注，墙钟时点标为 `RFC3339`。`nullable` 与 `null_means` 说明缺证据、未适用或没有续页时的表现。部分变体和可选配置会省略键。趋势的 `trend.series.points` 由 `[运行虚拟分钟, 整数值或 null]` 二元组组成。库存数量保留十进制字符串。
+
 ### 绑定运行的分析查询
 
 部署方按[单一制造执行世界](#单一制造执行世界)启动 `mes-world`。设备清单和工单分析可在同一连接发现，班次产能需要场景登记。
