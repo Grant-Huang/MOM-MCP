@@ -101,7 +101,7 @@ try {
     await page.getByRole("button",{name:"刷新核验"}).click();
     await page.getByRole("link",{name:"MES",exact:true}).click();
     await page.getByRole("heading",{name:"MES 数据源"}).waitFor();
-    await page.getByText(binding,{exact:false}).waitFor();
+    await page.getByText(`绑定标识 ${binding}`,{exact:true}).waitFor();
     const status = {ready:"已核验",unauthorized:"未授权",offline:"来源离线"}[reportStatus];
     await page.getByRole("status").filter({hasText:status}).waitFor();
     assert.match(await page.locator("#main").innerText(), new RegExp(environment));
