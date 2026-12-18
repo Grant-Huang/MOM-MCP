@@ -569,8 +569,10 @@ async fn snapshot(
     RoutePath(id): RoutePath<String>,
 ) -> Reply<Value> {
     let folder = service.folder(&id)?;
-    let plan: Option<Plan> = read_json(&folder.join("plan.json")).map_err(internal)?;
-    if plan.is_none_or(|plan| plan.membership.is_some()) {
+    let plan: Plan = read_json(&folder.join("plan.json"))
+        .map_err(internal)?
+        .ok_or_else(ApiError::not_found)?;
+    if plan.membership.is_some() {
         return Err(ApiError::not_found());
     }
     let status: Option<String> = read_json(&folder.join("result.json")).map_err(internal)?;
@@ -578,9 +580,6 @@ async fn snapshot(
         return Err(ApiError::not_found());
     }
     let mut evidence: Value = read_json(&folder.join("evidence.json"))
-        .map_err(internal)?
-        .ok_or_else(ApiError::not_found)?;
-    let plan: Plan = read_json(&folder.join("plan.json"))
         .map_err(internal)?
         .ok_or_else(ApiError::not_found)?;
     let object = evidence.as_object_mut().ok_or_else(|| {
@@ -591,10 +590,16 @@ async fn snapshot(
             "稍后重试；若持续失败，请查看服务日志与预热目录权限。",
         )
     })?;
+    // Accepted plans supply the public context, including for pre-context artifacts.
+    let source = match plan.target.as_str() {
+        "mock" => Some("Mock MES"),
+        "odoo" | "openmes" => Some(target_name(&plan.target)),
+        _ => None,
+    };
     object.insert(
         "context".into(),
         json!({
-            "environment":environment(&plan.target), "site":"W-A", "historical":true,
+            "environment":environment(&plan.target), "source":source, "site":"W-A", "historical":true,
             "clock":{"kind":"virtual_minute","minute":plan.minutes},
         }),
     );

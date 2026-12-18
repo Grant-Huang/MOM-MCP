@@ -270,13 +270,18 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
                           expected_business_cursor=status["cursor"])
     if lose_receipt:
         require(retries == 1 and produced == 10, "Replay test requires one completed order")
+    context = {
+        "environment": "isolated", "source": source_label, "site": "W-A",
+        "historical": True, "clock": {"kind": "virtual_minute", "minute": minutes},
+    }
     publish(folder / f"{source}-evidence.json", {
         "minutes": minutes, "seconds": round(time.monotonic() - started, 2), "lost_receipt_replays": retries,
-        source: receipt["observed"], "faults": faults,
+        source: receipt["observed"], "faults": faults, "context": context,
     })
     totals, metrics = external_metrics(first["observed"]["raw"], receipt["observed"], flow, faults, minutes)
     publish(folder / "evidence.json", {
-        "snapshot": snap["snapshot_id"], "source": f"{source_label} · 隔离模拟", "site": "W-A",
+        "snapshot": snap["snapshot_id"], "source": f"{source_label} · 隔离模拟", "site": context["site"],
+        "context": context,
         "from": START.isoformat(), "until": (START + timedelta(minutes=minutes)).isoformat(),
         "minutes": minutes, "totals": totals, "metrics": metrics,
         "details": {"flow": flow, "equipment": faults, "stock": None, "quality": None},
