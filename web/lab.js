@@ -197,17 +197,42 @@ function compare(jobs) {
   return container;
 }
 
+const labScope = document.querySelector("#lab-scope");
+const labRunScope = document.querySelector("#lab-run-scope");
+const publication = document.querySelector("#lab-publication");
+
+async function loadPublication() {
+  const read = path => fetch(path,{cache:"no-store"}).then(r=>r.json()).catch(()=>null);
+  const [snapshot, worlds] = await Promise.all([read("/api/preheat/publication"),read("/api/worlds")]);
+  if (snapshot) {
+    const digest = snapshot.id.map(byte => byte.toString(16).padStart(2,"0")).join("");
+    publication.textContent = `对外发布 P-${digest} · ${snapshot.source === "Unknown" ? "未知来源" : snapshot.source} · 观测 ${snapshot.observed_at}`;
+  } else if (worlds?.mes?.binding) {
+    const binding = worlds.mes;
+    publication.textContent = `对外绑定 ${binding.binding} · ${binding.source ?? "未知来源"} · ${binding.published ? "本机监听已核验" : "发布未核实"}`;
+  } else {
+    publication.textContent = "发布绑定未知 · 本机尚未取得联合监听的核验结果，公网路由未核实。";
+  }
+}
+loadPublication();
+
 async function loadDetail() {
   clearTimeout(timer);
   const selected = selection.value;
   if (!selected) {
     detail.replaceChildren();
+    labScope.textContent = "请选择实验";
+    labRunScope.replaceChildren();
     return;
   }
   const path = "/" + selected;
   const {experiment, jobs} = await request(path);
   if (selection.value !== selected) return;
   const {definition, input, archived} = experiment;
+  labScope.textContent = `${definition.name} · ${input.settings.site_id ?? "W-A"} · ${windowLabel({...input, ...definition})}`;
+  labRunScope.replaceChildren(...jobs.map(({job,evidence}) => element("li",
+    `R-${job.plan.id.slice(0,12)} · 第 ${job.minute} 模拟分钟${evidence ? ` · S-${evidence.snapshot} · 历史快照只读` : ""}`)));
+
   const active = jobs.some(({job}) => !["accepted", "failed", "interrupted"].includes(job.phase));
   const items = [element("h3", definition.name), element("p", archived ? "已归档" : "进行中"),
     frozenConfig({...input, ...definition, scenario:input.scenario, settings:input.settings},

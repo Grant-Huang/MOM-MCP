@@ -42,7 +42,7 @@ function route() {
     page: location.pathname === "/world" ? "world" : Object.hasOwn(titles, page) ? page : "overview",
     domain: params.get("domain"),
     view: params.get("view"),
-    snapshot: params.get("snapshot"),
+    snapshot: params.has("snapshot") ? params.get("snapshot") : sessionStorage.getItem("mom-snapshot"),
     job: params.get("job"),
     back: params.get("back"),
     topic: Object.hasOwn(topics, topic) ? topic : "stock",
@@ -61,11 +61,6 @@ function table(headers, rows) {
   return `<div class="table-wrap"><table><thead><tr>${headers.map(header =>
     `<th scope="col">${header}</th>`).join("")}</tr></thead><tbody>${rows.map(row =>
     `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-}
-
-function scope(data) {
-  return `<div class="context"><strong>${escape(data.site)} · ${escape(data.source)}</strong>
-  <small>${escape(data.from)} 至 ${escape(data.until)}</small><span class="pill success">已验收快照</span></div>`;
 }
 
 function evidenceLink(id, topic) {
@@ -144,15 +139,15 @@ function home(page) {
       W-A · ${targetLabel(plan.target)} · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
   const title = heading("车间运营概览", "本机实验验收 · 查看已对账的模拟运行和异常证据。", `<div class="actions">${link("去预热", "#des")}${mcpLink(page)}</div>`);
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
-  if (!data) return title + selector + bindingSummary(page) + `<section class="empty"><p>${choices.length ?
-    "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
+  if (!data) return title + selector + `<section class="empty"><p>${choices.length ?
+    "选择一份快照后查看运营指标。" : state.jobs.length ? "暂无已验收快照。请查看运行进度。" : "尚未运行。暂无已验收快照。"}</p></section>`;
   const metrics = [
     ["开工等待中位数", "medianPrestart", " 分钟", "flow"],
     ["期末缺料", "shortages", " 张工单", "stock"],
     ["设备停机", "stopMinutes", " 分钟", "equipment"],
     ["一次通过率", "firstPass", "%", "quality"],
   ];
-  return title + selector + bindingSummary(page) + scope(data) + `<div class="grid metrics">${metrics.map(([label, key, unit, topic]) =>
+  return title + selector + `<div class="grid metrics">${metrics.map(([label, key, unit, topic]) =>
     link(`<span>${label}</span><strong>${metricValue(data, key, unit)}</strong><small>${metricLabel(data, key)}</small>`, evidenceLink(page.snapshot, topic), "card metric")).join("")}</div>
     <div class="grid columns"><section class="card stack"><h2>产出与物料</h2>${table(["记录","结果"],
       [["新进工单","orders"," 张"], ["合格入库","good"," 件"], ["期初原料","stockOpening"," 件"],
@@ -191,7 +186,7 @@ function evidence(page) {
     equipment: "截至快照时点仍未恢复的记录保留开放状态。",
     flow: "本表仅包含已经开工的工单，按等待时间由长到短排列。",
   };
-  return title + scope(data) + `<div class="row-actions">${Object.entries(topics).map(([key, label]) =>
+  return title + `<div class="row-actions">${Object.entries(topics).map(([key, label]) =>
     link(label, evidenceLink(page.snapshot, key), key === page.topic ? "primary" : "secondary")).join("")}</div>
     <section class="card stack workbench-evidence"><h2>${topics[page.topic]}记录 · ${rows ? `${rows.length} 条` : "未知"}</h2>
       <p class="muted">${keys[page.topic].map(key => metricLabel(data, key)).join("<br>")}</p>
@@ -254,7 +249,7 @@ function verify() {
 
 function bindingSummary(page) {
   const recent = [...state.jobs].sort((a,b) => b.created.localeCompare(a.created));
-  const run = recent.find(job => !terminal(job.phase)) || recent[0];
+  const run = page.page === "des" && state.job || recent.find(job => !terminal(job.phase)) || recent[0];
   const data = state.evidence;
   const publication = state.publication;
   const adapter = state.world?.mes;
@@ -272,13 +267,13 @@ function bindingSummary(page) {
       "观测于 " + publication.observed_at, "工单查找、迟交证据" + (publication.world_query ? "、世界查询" : "")));
   } else if (adapter?.binding) {
     rows.push(row("对外 MCP 发布", adapter.binding, adapter.source, adapter.checked_at,
-      worldStatus[adapter.status]?.[0]));
-  } else rows.push(row("对外 MCP 发布"));
+      `${worldStatus[adapter.status]?.[0] ?? "未核实"} · ${adapter.operations?.filter(op => op.status === "enabled").length ?? 0} 项能力`));
+  } else rows.push(row("对外 MCP 发布", null, null, null, "本机尚未取得联合监听的核验结果，公网路由未核实"));
   const local = !run || !data ? "未知" : run.plan.id === page.snapshot ? "匹配" : "不匹配";
   // Local acceptance evidence and published work-order projections are distinct artifacts.
   const published = state.publicationUnavailable ? "发布状态暂不可查" : !publication && !adapter?.binding ? "发布绑定未知" : !data || !publication ? "查看与发布是否匹配未知" :
     "查看与发布不匹配（本地验收快照与授权工单快照）";
-  return `<section class="card stack" aria-label="来源与范围"><h2>来源与范围</h2>
+  return `<section class="stack" aria-label="来源与范围">
     <p>当前或最近预热任务与查看快照：${local} · ${published}</p>
     ${table(["对象","标识","来源","时间范围","状态与能力"],rows)}
     <small>预热和查看快照不会改变对外授权。发布信息仅对应本机联合启动的监听服务。</small></section>`;
@@ -342,12 +337,12 @@ function world(page) {
     : !state.world ? '<section class="card stack"><h2>业务域来源未核实</h2><p>当前没有来源核验报告。请由部署方核对授权绑定和联合启动日志。</p></section>' : "";
   const back = /^#(?:home|evidence)(?:\?|$)/.test(page.back ?? "") ? "/" + page.back : "/";
   return overview + `<div class="stack">${warning}<section class="card stack"><h2>业务域</h2>${listing}${guide}</section>
-    ${detail}${page.snapshot ? bindingSummary(page) : ""}${link("返回上一页",back)}</div>`;
+    ${detail}${link("返回上一页",back)}</div>`;
 }
 
 function mcp(page) {
   const back = /^#(?:home|evidence)(?:\?|$)/.test(page.back ?? "") ? page.back : "/world";
-  return heading("MCP 接入","服务到服务的独立接入入口。",link("返回上一页",back)) + bindingSummary(page) +
+  return heading("MCP 接入","服务到服务的独立接入入口。",link("返回上一页",back)) +
     '<section class="card stack"><h2>连接地址</h2><p><code>https://&lt;部署域名&gt;/MCP</code></p><p>兼容小写 /mcp。使用 Streamable HTTP 及部署方发放的集成令牌。</p></section>';
 }
 
@@ -359,6 +354,41 @@ async function json(path, options) {
   const response = await fetch(path, {...options, cache: "no-store"});
   if (!response.ok) throw Error(String(response.status));
   return response.json();
+}
+
+const environmentLabels = {
+  production: ["◆","正式生产"], isolated: ["◇","隔离测试"],
+  simulated: ["◈","内置模拟"], historical: ["◇","未核实来源"], unverified: ["?","未核实来源"],
+};
+
+function contextBar(page) {
+  const report = page.page === "world" ? state.world?.[page.domain || "mes"] : null;
+  const run = page.page === "des" ? state.job : null;
+  const snapshot = !run && page.page !== "world" ? state.evidence : null;
+  const context = snapshot?.context;
+  const kind = report?.environment || run?.environment || context?.environment || "unverified";
+  const [icon, environment] = environmentLabels[kind];
+  const fields = report ? [report.source, report.binding, report.observed_at ? "观测 " + report.observed_at :
+    report.checked_at && "核验 " + report.checked_at] :
+    run ? [targetLabel(run.plan.target), run.site, `第 ${run.minute} 模拟分钟`] :
+    snapshot ? [snapshot.source, context?.site, context?.clock && `第 ${context.clock.minute} 模拟分钟`] :
+    [state.loading ? "正在读取范围" : state.jobs.length ? "请选择范围" : "尚未运行"];
+  const historic = context?.historical || kind === "historical";
+  return `<aside class="scope-bar" aria-label="当前上下文">
+    <div class="scope-line"><span class="scope-env ${kind}"><span aria-hidden="true">${icon}</span> ${environment}</span>
+    ${historic ? '<span class="pill neutral">历史快照 · 只读</span>' : ""}
+    <span>${fields.filter(Boolean).map(escape).join(" · ")}</span></div>
+    <details id="scope-evidence"><summary>来源与证据</summary>${bindingSummary(page)}</details></aside>`;
+}
+
+function refreshContext(page) {
+  const host = $("#workbench-context");
+  const updated = document.createElement("template");
+  updated.innerHTML = contextBar(page);
+  if (host.firstElementChild) {
+    host.querySelector(".scope-line").replaceWith(updated.content.querySelector(".scope-line"));
+    host.querySelector("#scope-evidence > section").replaceWith(updated.content.querySelector("#scope-evidence > section"));
+  } else host.append(updated.content);
 }
 
 function render(page) {
@@ -379,6 +409,9 @@ function render(page) {
   const title = worldViews[view] ?? titles[page.page];
   document.title = "MOM-MCP · " + title;
   momUI.navigation(view, mode, section + title);
+  if (!$("#workbench-context")) $("#main").insertAdjacentHTML("beforebegin", '<div id="workbench-context"></div>');
+  $("#shell-context").hidden = true;
+  refreshContext(page);
   $("#main").innerHTML = {overview, home, evidence, des, verify, world, mcp}[page.page](page);
 }
 
@@ -388,6 +421,11 @@ async function navigate() {
   const version = ++routeVersion;
   clearTimeout(poll);
   const page = route();
+  const query = location.pathname === "/world" ? location.search : location.hash.split("?")[1];
+  if (new URLSearchParams(query).has("snapshot")) {
+    if (page.snapshot) sessionStorage.setItem("mom-snapshot",page.snapshot);
+    else sessionStorage.removeItem("mom-snapshot");
+  }
   state.loading = true;
   state.publication = null;
   state.publicationUnavailable = false;
@@ -411,12 +449,11 @@ async function navigate() {
       return;
     }
     const inWorld = page.page === "world";
-    const hasBinding = ["home","mcp","world"].includes(page.page);
     const [jobs, targets, publication, worldReport, experiments] = await Promise.all([
       inWorld ? api("/jobs").catch(() => []) : api("/jobs"),
       page.page === "des" ? api("/targets") : {},
-      hasBinding ? api("/publication").catch(() => undefined) : null,
-      hasBinding ? json("/api/worlds").catch(() => undefined) : null,
+      api("/publication").catch(() => undefined),
+      json("/api/worlds").catch(() => undefined),
       page.page === "verify" ? json("/api/experiments") : [],
     ]);
     if (version !== routeVersion) return;
@@ -470,6 +507,7 @@ async function updateJob(id, version) {
     const job = await api(`/jobs/${encodeURIComponent(id)}`);
     if (version !== routeVersion) return;
     state.job = job;
+    refreshContext(route());
     let data;
     if (job.phase === "accepted") data = await api(`/snapshots/${encodeURIComponent(id)}`);
     if (version !== routeVersion) return;
@@ -502,7 +540,7 @@ document.addEventListener("click", event=>{
 });
 document.addEventListener("change",event=>{
   if (event.target.id === "choose-snapshot") location.hash = event.target.value ?
-    `home?snapshot=${encodeURIComponent(event.target.value)}` : "home";
+    `home?snapshot=${encodeURIComponent(event.target.value)}` : "home?snapshot=";
 });
 document.addEventListener("input",event=>{
   if (event.target.form?.id === "preheat-form") {

@@ -274,3 +274,7 @@ node docs/references/mcp/carbon-analysis-session-check.mjs carbon-bindings.json 
 | 世界接入 → MCP 接入 | 查看脱敏发布摘要，普通远端发现及直调均拒绝仿真控制和站点设置工具 |
 
 本机菜单由 `node scripts/check-workbench-preheat.mjs` 走查，远端控制边界由 `node scripts/check-default-start.mjs` 验证。 静态原型角色用 `node scripts/check-weekly-workbench.mjs <七天验收证据>` 核对切换、刷新复位和网络请求。
+
+### 跨页面上下文
+
+按宪章 C1、C4、C5，概览、详情、实验和世界接入使用共同的上下文栏。后端从任务和已验收证据给出环境、站点和虚拟分钟，历史只读标记独立于环境。联机核验提供发布和观测时点，摘要采用公开绑定标识或快照摘要。未知发布提示说明本机缺少核验结果。展开「来源与证据」辨认 R、S、P。当前标签页保留快照选择及下钻范围，空库优先显示尚未运行。浏览器验收覆盖键盘、1366×768 和 390×844。

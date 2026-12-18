@@ -73,6 +73,17 @@ def inspect_listener(port, token, legacy, environment, previous, *, domain):
             if card["domain"]["id"] != domain:
                 raise ListenerError("unverified")
             source = card["source"]
+            clock = card.get("binding", {}).get("time_basis", {})
+            mode = clock.get("mode")
+            if mode in ("run_virtual_minute", "snapshot", "per_request"):
+                result["clock"] = mode
+            if mode == "snapshot":
+                try:
+                    observed = datetime.fromisoformat(clock.get("as_of", ""))
+                    if observed.tzinfo:
+                        result["observed_at"] = observed.isoformat()
+                except (TypeError, ValueError):
+                    pass
             result.update(
                 binding=identifier(card.get("binding", {}).get("id")) or
                 (bytes(legacy["id"]).hex() if legacy else None),

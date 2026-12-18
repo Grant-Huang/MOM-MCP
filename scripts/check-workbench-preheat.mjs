@@ -101,7 +101,7 @@ try {
   assert.equal((await post({...initial.plan, seed:44})).status, 409);
 
   await page.reload();
-  await page.getByText("对账通过，快照已可用").waitFor({timeout:180_000});
+  await page.locator("#job-progress").getByText("对账通过，快照已可用").waitFor({timeout:180_000});
   await page.getByText("期初、收货、领用与期末库存").waitFor();
   await capture("02-preheat-accepted");
   const evidence = await (await api("snapshots/" + id)).json();
@@ -123,6 +123,7 @@ try {
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
   await capture("04-equipment-evidence");
   await page.getByRole("link",{name:"MCP 接入"}).click();
+  await page.getByText("来源与证据",{exact:true}).click();
   await page.getByText(/发布绑定未知/).waitFor();
   assert.equal(await (await api("publication")).json(), null);
   await page.getByRole("link",{name:"返回上一页"}).click();
