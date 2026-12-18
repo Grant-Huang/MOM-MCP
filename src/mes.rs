@@ -1859,6 +1859,8 @@ pub(crate) fn work_order_stages(
         }
         let quality_blocked = crate::quality::blocking(tx, run, id)?.is_some();
         let center = operation_center(order, order.step).map(str::to_owned);
+        // Automatic runs reserve inspection time when machining starts. The
+        // current operation determines when the order actually reaches inspection.
         let stage = if state.automatic_rework.contains_key(id) {
             Some(Stage::Rework)
         } else if quality_blocked
@@ -1867,7 +1869,6 @@ pub(crate) fn work_order_stages(
                     order.phase,
                     Phase::Ready | Phase::Dispatched | Phase::Running | Phase::Paused
                 ))
-            || state.inspection_minutes_remaining.contains_key(id)
         {
             Some(Stage::WaitingQuality)
         } else if order.phase == Phase::Running

@@ -51,6 +51,8 @@ cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:4173/
 
 在运行绑定的 desktops 中按授权启用 equipment、quality、warehouse、planning、lean。先为运行冻结设备拓扑、质量证据、`warehouse_plan`、`analysis_plan.due` 和 `work_order_stages` 中需要的配置，然后由受信执行连接推进。
 
+`wa-shift-capacity` 等含班次产能的 CNC 制造场景在新登记时默认启用阶段记录。已有运行缺少精益阶段时，登记一个新场景版本，开启并推进新运行，再由部署方将授权来源绑定到新运行并核对精益能力。原运行的历史仍使用当时的配置。其他场景的精益能力按其显式设置启用。
+
 在 AgentPod 通过 `world.describe` 核对 28 项操作及各自状态。在同一 `mes` 连接用 `world.query` 分别读取五个桌面总览。计划列表使用 `work_in_process` 或 `backlog`，以回包中的实例工单号读取精益流动。 [开关与操作 ID](WORLD_PROTOCOL.md#统一入口的制造运营桌面) · [桌面拼装与核对](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md#5-按桌面的工具与拼装建议)
 
 ## 4. 公网发布（Cloudflare 隧道）

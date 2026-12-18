@@ -105,7 +105,7 @@
 
 | 职责 | DES | Mock MES |
 | --- | --- | --- |
-| 阶段时钟 | 场景开关 `work_order_stages` 开启后产出 `work_order_stage_changed`（等料/等设备/加工/待检/返工；离开阶段时 `stage` 为空） | 投影为可查询阶段区间，喂 `read_work_order_flow` |
+| 阶段时钟 | `work_order_stages` 开启后产出 `work_order_stage_changed`，覆盖等料、等设备、加工、待检及返工。离开阶段时 `stage` 为空。新登记且含班次产能的 CNC 制造场景默认开启。 | 按当前工序或质量阻塞判定待检，并将阶段投影为 `read_work_order_flow` 的可查询区间。 |
 | 换型 | 复用 `cnc_changeover_started` / `cnc_changeover_completed`（#258/#324） | 换型台账；从「未归类」剔除 |
 | 缓冲/堵塞 | 设备 `equipment_state_changes` 中的 `waiting_material` / `blocked`（本里程碑不另发明缓冲满空事件） | WIP/堵塞查询 |
 | 准交/供需 | 交期变更/急单事件（衔接 #258） | **到期集合汇总**、供需同 run 聚合 |

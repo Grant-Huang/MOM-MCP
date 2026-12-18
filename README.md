@@ -57,7 +57,7 @@ python3 scripts/start_mom_mcp.py \
 
 绑定运行的生产趋势在累计合格产出之外，可在冻结分析计划后同窗读取在制工单数与超期未完工数，缺交期在制以独立序列标缺口。 [趋势验收 P25-46](docs/acceptance/P25.md#有运行绑定的只读生产趋势)
 
-启用 `work_order_stages` 的受信 CNC 场景可重放工单阶段切换，并与既有换型起止及设备待料/堵塞态一并核对；阶段事件目前仅控制侧可见。 [精益阶段验收 P25-47](docs/acceptance/P25.md#精益工单阶段与换型堵塞事实) · [精益桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/LEAN_ANALYSIS_DESKTOP_DESIGN.md)
+新登记的 CNC 制造场景含班次产能计划时，默认启用 `work_order_stages`。`wa-shift-capacity` 系列的新运行生成可重放的加工及等待区间，既有登记继续按其冻结配置运行。精益桌面通过授权的绑定运行查询这些区间，原始阶段事件仅控制侧可见。 [精益阶段验收 P25-47](docs/acceptance/P25.md#精益工单阶段与换型堵塞事实) · [绑定运行验收 P25-56](docs/acceptance/P25.md#制造运营桌面的统一读取)
 
 同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径；设备域就绪时拼装 OEE，缺仓库/质量域以缺口标明，并附 WIP/瓶颈旁注。计划列表可带当前阶段归因。到达模板壳（未下达的 `WO-1`）不进入到期/超期与分桶；`view=work_in_process` 分页给出可 flow 下钻的 `ARRIVAL-*` 实例。 [精益流动验收 P25-48/49](docs/acceptance/P25.md#精益流动准交与总览拼装) · [计划实例下钻 P25-51](docs/acceptance/P25.md#计划管理者看板)
 
