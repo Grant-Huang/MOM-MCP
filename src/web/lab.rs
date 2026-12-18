@@ -85,6 +85,8 @@ pub(super) enum Group {
 struct Experiment {
     definition: Definition,
     input: Frozen,
+    #[serde(default)]
+    created_at_ms: u64,
     archived: bool,
 }
 
@@ -108,7 +110,7 @@ pub(super) fn router(
                 ui.page(
                     include_str!("../../web/lab.html"),
                     "lab",
-                    "模拟实验室",
+                    "模拟实验室 / 实验方案",
                     false,
                 )
             }),
@@ -305,14 +307,22 @@ async fn list(State(lab): State<Lab>) -> Reply<Vec<Value>> {
         if entry.path().extension().is_some_and(|ext| ext == "json")
             && let Some(experiment) = read_json::<Experiment>(&entry.path()).map_err(storage)?
         {
-            experiments
-                .push(json!({"definition":experiment.definition,"archived":experiment.archived}));
+            experiments.push(json!({
+                "definition": experiment.definition,
+                "archived": experiment.archived,
+                "created_at_ms": experiment.created_at_ms,
+            }));
         }
     }
     experiments.sort_by(|a, b| {
-        a["definition"]["name"]
-            .as_str()
-            .cmp(&b["definition"]["name"].as_str())
+        b["created_at_ms"]
+            .as_u64()
+            .cmp(&a["created_at_ms"].as_u64())
+            .then_with(|| {
+                a["definition"]["name"]
+                    .as_str()
+                    .cmp(&b["definition"]["name"].as_str())
+            })
     });
     Ok(Json(experiments))
 }
@@ -322,6 +332,7 @@ async fn preview(State(lab): State<Lab>, Json(definition): Json<Definition>) -> 
     let experiment = Experiment {
         definition,
         input,
+        created_at_ms: 0,
         archived: false,
     };
     Ok(Json(json!({
@@ -344,6 +355,12 @@ async fn create(State(lab): State<Lab>, Json(definition): Json<Definition>) -> R
             &Experiment {
                 definition: definition.clone(),
                 input,
+                created_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX),
                 archived: false,
             },
         )

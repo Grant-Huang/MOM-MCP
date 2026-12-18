@@ -42,6 +42,13 @@ features = ["F05", "F08", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check-simulation-lab.mjs", "scripts/check-preheat-receipt.py", "scripts/check-default-start.mjs"]
 
+[[workbench_case]]
+id = "WORKSPACE-NAVIGATION-01"
+spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
+features = ["F02", "F05", "F12", "F15"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["scripts/check-workspaces.mjs", "scripts/check-default-start.mjs", "scripts/check-workbench-preheat.mjs"]
+
 [[case]]
 id = "P0-01"
 phase = "P0"
