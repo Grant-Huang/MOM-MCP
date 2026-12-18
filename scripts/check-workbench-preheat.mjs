@@ -123,6 +123,7 @@ try {
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
   await capture("04-equipment-evidence");
   await page.getByRole("link",{name:"MCP 接入"}).click();
+  await page.getByText("来源与证据",{exact:true}).click();
   await page.getByText(/发布绑定未知/).waitFor();
   assert.equal(await (await api("publication")).json(), null);
   await page.getByRole("link",{name:"返回上一页"}).click();
