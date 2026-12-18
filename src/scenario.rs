@@ -46,8 +46,8 @@ pub struct Definition {
     order_arrival_template: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     planning_interventions: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    work_order_stages: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_order_stages: Option<bool>,
     #[serde(default)]
     manufacturing: Option<crate::mes::Setup>,
     #[serde(default)]
@@ -237,7 +237,7 @@ impl Definition {
                 return Ok(Err(code));
             }
         }
-        if self.work_order_stages {
+        if self.work_order_stages == Some(true) {
             let stages = crate::mes::work_order_stages(tx, run, setup, &self.work_orders)?;
             if let Err(code) = state.record_work_order_stages(stages) {
                 return Ok(Err(code));
@@ -1510,7 +1510,19 @@ impl Scenarios {
     }
 
     pub fn register(&self, source: &Path) -> anyhow::Result<()> {
-        let definition = parse_definition(&std::fs::read_to_string(source)?)?;
+        let mut definition = parse_definition(&std::fs::read_to_string(source)?)?;
+        // Freeze the default in newly registered CNC capacity versions. Existing
+        // definitions must keep their original stage history and replay inputs.
+        if definition.work_order_stages.is_none()
+            && definition.model == mom_model_cnc::ID
+            && definition.manufacturing.is_some()
+            && definition
+                .analysis_plan
+                .as_ref()
+                .is_some_and(|plan| !plan.shift_capacity.is_empty())
+        {
+            definition.work_order_stages = Some(true);
+        }
         self.connect()?.execute(
             "INSERT INTO scenario_definitions VALUES (?1,?2,?3)",
             params![
@@ -1584,7 +1596,7 @@ impl Scenarios {
                     .analysis_plan
                     .as_ref()
                     .is_some_and(|plan| plan.has_registered_due()),
-            lean: requested.lean && manufacturing && definition.work_order_stages,
+            lean: requested.lean && manufacturing && definition.work_order_stages == Some(true),
         };
         let trend = domains.planning
             && definition
@@ -2717,7 +2729,7 @@ impl Scenarios {
         let lean_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
             && definition.manufacturing.is_some()
-            && definition.work_order_stages;
+            && definition.work_order_stages == Some(true);
         if name == "describe_tool"
             && let Some(action) = args["name"]
                 .as_str()

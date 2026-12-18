@@ -142,7 +142,7 @@ MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs odoo
 
 如果 OpenMES 在「核对写入计划」返回 `ISOLATION_UNVERIFIED`，先用同一组环境变量运行 `python3 -B scripts/run_workbench_preheat.py --check-target openmes`。该命令只验证已登记隔离库的就绪和身份，不提交业务写入。核对 PHP CLI、`APP_ENV=testing`、`DB_CONNECTION=sqlite` 和数据库登记。工作台能监听端口只证明 Web 就绪。
 
-CI 使用 `node scripts/check-external-preheat-fixture.mjs` 验证 Odoo／OpenMES 的浏览器流程和预检拒绝。结果标记为 `fixture`，真实库结果标记为 `deployment`。
+CI 使用 `node scripts/check-external-preheat-fixture.mjs` 从独立工作目录启动并验证 Odoo／OpenMES 的浏览器流程、历史证据兼容和预检拒绝。两种模式都核对来源证据与快照接口的 `context` 一致，并在首页和下钻分别确认隔离标签、来源、W-A、已对账虚拟分钟及历史只读状态。`python3 -B scripts/check_preheat_evidence.py` 用真实 DES 和来源读回替身核验 worker 写入的两个证据文件。浏览器结果标记为 `fixture` 或 `deployment`。
 
 ## OpenMES 隔离库预热
 

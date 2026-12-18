@@ -6,8 +6,10 @@ import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
+const root = fileURLToPath(new URL("../", import.meta.url));
 const source = process.argv[2];
 const names = {odoo: "Odoo", openmes: "OpenMES"};
 assert.ok(Object.hasOwn(names, source), "Expected odoo or openmes");
@@ -17,10 +19,11 @@ await mkdir(output, {recursive: true});
 const run = await mkdtemp(join(output, "workbench-"));
 const jobs = join(run, "jobs");
 const worker = process.env.MOM_EXTERNAL_PREHEAT_TEST_WORKER;
-const app = spawn(resolve("target/debug/mom-mcp"), ["web", "--db", join(run, "web.sqlite"),
-  "--preheat-dir", jobs, "--port", "0", ...(worker ? ["--preheat-worker", worker] : [])],
-  {stdio: ["ignore", "pipe", "inherit"]});
-const exit = once(app, "exit");
+const app = spawn(join(root, "target/debug/mom-mcp"), ["web", "--db", join(run, "web.sqlite"),
+  "--preheat-dir", jobs, "--port", "0", ...(worker ? ["--preheat-worker", resolve(worker)] : [])],
+  {cwd: root, stdio: ["ignore", "pipe", "inherit"]});
+const closed = once(app, "close").catch(() => {});
+const spawned = once(app, "spawn");
 const lines = createInterface({input: app.stdout});
 let browser;
 let phase = "starting the workbench";
@@ -49,15 +52,14 @@ async function postFromPage(page, path, action) {
 async function verifySnapshotContext(page) {
   const context = page.getByRole("complementary", {name: "当前上下文"}).locator(".scope-line");
   await context.locator(".scope-env.isolated").getByText("隔离测试").waitFor();
-  await context.getByText(new RegExp(`^${name}\\b`)).waitFor();
+  await context.getByText(`${name} · W-A · 第 1440 模拟分钟`, {exact: true}).waitFor();
   await context.getByText("历史快照 · 只读", {exact: true}).waitFor();
 }
 
 try {
   const abort = AbortSignal.timeout(15_000);
   const origin = await Promise.race([
-    listeningOrigin(),
-    exit.then(() => assert.fail("Workbench exited before startup")),
+    spawned.then(listeningOrigin),
     once(abort, "abort").then(() => assert.fail("Timed out waiting for the workbench listener")),
   ]);
   lines.close();
@@ -124,6 +126,14 @@ try {
 
   phase = "verifying source readback and snapshot context";
   const evidence = JSON.parse(await readFile(join(jobs, job, `${source}-evidence.json`), "utf8"));
+  const context = {
+    environment: "isolated", source: name, site: "W-A", historical: true,
+    clock: {kind: "virtual_minute", minute: 1440},
+  };
+  assert.deepEqual(evidence.context, context);
+  const snapshot = await fetch(`${origin}/api/preheat/snapshots/${job}`);
+  assert.equal(snapshot.status, 200);
+  assert.deepEqual((await snapshot.json()).context, context);
   const sample = evidence[source];
   assert.deepEqual([sample.orders, sample.finished, sample.raw], [1, 10, 0]);
   if (source === "odoo") assert.deepEqual([sample.posted_moves, sample.lots], [1, 1]);
@@ -145,5 +155,5 @@ try {
   await browser?.close();
   lines.close();
   app.kill();
-  await exit.catch(() => {});
+  await closed;
 }
