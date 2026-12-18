@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import time
+from tempfile import TemporaryDirectory
 
 from preheat_evidence import external_metrics
 from run_weekly_des import advance_minute, configure_shifts, mcp, open_run, require, scenario, successful
@@ -54,19 +56,25 @@ def odoo_command():
         ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True)
     require(endpoint.startswith("unix:///") and not os.environ.get("DOCKER_HOST"),
             "Odoo preheat requires the local Docker context")
+    identity = subprocess.check_output(
+        ["docker", "inspect", "--type", "container", "--format", "{{.Id}}", container],
+        text=True).strip()
+    require(re.fullmatch(r"[a-f0-9]{64}", identity), "Cannot identify the registered Odoo container")
     server = Path(__file__).with_name("odoo_preheat_server.py").read_text()
-    return ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", container,
+    command = ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", identity,
             "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
             '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
+    return command, identity
 
 
 @contextmanager
-def bridge(folder, source="odoo"):
+def bridge(folder, source="odoo", *, approved=None, inspect=False):
+    container_identity = None
     if source == "openmes":
         command = [os.environ.get("MOM_OPENMES_PREHEAT_PHP", "php"),
                    str(Path(__file__).with_name("openmes_preheat_server.php"))]
     else:
-        command = odoo_command()
+        command, container_identity = odoo_command()
     with (folder / f"{source}-worker.log").open("a") as log, subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
     ) as process:
@@ -78,8 +86,16 @@ def bridge(folder, source="odoo"):
                 log.flush()
             raise ReceiptUnavailable(f"{source} preheat stopped. See the local worker log.")
 
-        require(reply().get("ready") is True, f"{source} rejected the simulation database")
         try:
+            ready = reply()
+            require(ready.get("ready") is True and ready.get("identity"), f"{source} rejected the simulation database")
+            identity = hashlib.sha256(
+                json.dumps([source, container_identity, ready["identity"]]).encode()
+            ).hexdigest()
+            require(approved is None or approved == identity, "The verified isolation target changed")
+            if inspect:
+                yield identity
+                return
             def exchange(message, on_written):
                 process.stdin.write(json.dumps(message) + "\n")
                 process.stdin.flush()
@@ -94,6 +110,12 @@ def bridge(folder, source="odoo"):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def check_target(source):
+    with TemporaryDirectory(prefix="mom-target-") as folder:
+        with bridge(Path(folder), source, inspect=True) as identity:
+            return identity
 
 
 @contextmanager
@@ -145,7 +167,7 @@ def production_state(db, run, opening, *, need_start):
     return state["stock"], start
 
 
-def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, source="odoo"):
+def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, source="odoo", approved=None):
     job = folder.name
     require(re.fullmatch(r"[a-f0-9]{32}", job), "Expected workbench job identifier")
     opening = 10
@@ -169,7 +191,10 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
     db, scope = prepare(binary, folder, publish)
     init = {"job": job, "minute": 0, "events": [], "raw": opening,
             "consumed": 0, "finished": 0}
-    with source_session(lambda: bridge(folder, source)) as send, \
+    def connect():
+        return bridge(folder, source, approved=approved) if approved else bridge(folder, source)
+
+    with source_session(connect) as send, \
             mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
         def write(message, drop_receipt=False):
             nonlocal retries

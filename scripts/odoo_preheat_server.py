@@ -206,7 +206,10 @@ def serve(registry, uid, database, context):
         cr.execute("SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = current_user")
         if cr.fetchone() != (False, False, False):
             raise RuntimeError("Odoo preheat database role must be restricted")
-    print("MOM=" + json.dumps({"ready": True}), flush=True)
+        identity = session["ir.config_parameter"].sudo().get_param("database.uuid")
+        if not identity:
+            raise RuntimeError("Odoo simulation identity unavailable")
+    print("MOM=" + json.dumps({"ready": True, "identity": [database, identity]}), flush=True)
     for line in os.fdopen(3):
         request = json.loads(line)
         with registry.cursor() as cr:

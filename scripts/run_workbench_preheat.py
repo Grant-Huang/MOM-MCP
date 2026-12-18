@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 from statistics import median
 import threading
+import sys
 
 from analyze_weekly_des import ORIGIN, QTY, QUANTITY_SCALE, group_orders
 from preheat_evidence import first_pass, metric
@@ -179,12 +180,18 @@ def execute(folder, binary, minutes, seed):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-target" and sys.argv[2] in ("odoo", "openmes"):
+        from run_external_preheat import check_target
+        print(check_target(sys.argv[2]))
+        return
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("minutes", type=int)
     parser.add_argument("seed", type=int)
     parser.add_argument("--watch-parent", action="store_true")
+    parser.add_argument("--approved-target")
     parser.add_argument("--target", choices=("mock", "odoo", "openmes"), default="mock")
     parser.add_argument("--test-drop-source-receipt", "--test-drop-odoo-receipt",
                         action="store_true", help=argparse.SUPPRESS)
@@ -206,7 +213,7 @@ def main():
         if args.target != "mock":
             from run_external_preheat import execute as execute_source
             execute_source(folder, args.binary, args.minutes, args.seed, publish, source=args.target,
-                           lose_receipt=args.test_drop_source_receipt)
+                           lose_receipt=args.test_drop_source_receipt, approved=args.approved_target)
         else:
             execute(folder, args.binary, args.minutes, args.seed)
 

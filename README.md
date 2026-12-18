@@ -22,11 +22,12 @@ python3 scripts/start_mom_mcp.py \
 - 世界接入通过联合启动核对 MES、ERP 的来源与诊断。部署方用 `--binding` 启动获批来源，可同时指定独立 ERP 绑定。 [核验并发布绑定](docs/WORLD_PROTOCOL.md#世界接入工作空间)
 - 在「对照与运营分析」和「MCP 接入」展开「来源与证据」，核对预热任务、历史只读快照和联合发布。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
 - 本机默认打开「系统概览」。沿左栏进入「世界接入」核对授权来源、能力及发布，进入「仿真建模」查看 W-A 工厂和场景模板，或到「模拟实验室」创建实验。概览列出最近实验、预热任务与待处理问题。「系统管理」收纳高级验收，「帮助」提供项目说明。窄屏使用「展开导航」查看文字菜单。以 `--settings-site SITE-A` 启动后，仿真建模会提供获准站点的设置入口。 [导航与页面映射](docs/ANALYSIS_WORKBENCH_DESIGN.md#工作空间导航)
+- 在「模拟实验室」先选内置模拟 MES 或获准隔离目标，再核对写入位置与影响。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
 - 快照中的指标标明实测、推导、预设或未知。Odoo 和 OpenMES 隔离预热的完工读回无法证明一次通过率或缺料工单数，运营分析和下钻均显示未知。
 - W-A 离线预热按检查点续跑，可对账 90 天小时历史与 83 天小时加 7 天分钟历史。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
-- 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 7 天预热（Carbon 写入待接入，上限同样按 7 天预留）。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
+- 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 7 天预热（Carbon 写入待接入）。页面分别显示 DES 已提交、来源已写入及已对账分钟。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
 - Carbon 库存窗口可按受信配置汇总采购入库、生产领用和移库，并与期初、期末账面余额对账。 [库存流水验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
 - 受信启动方可归集三家来源的白名单工单，供现有工单号查询与迟交分析。OpenMES 支持有限分页；Odoo 和 Carbon 提供交期，停工证据保持未知。 [差距交付清单](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/MOCK_MES_SOURCE_GAP.md#逐项交付清单)

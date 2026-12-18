@@ -1,5 +1,10 @@
 //! Loopback workbench orchestration for isolated simulation targets.
 use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
+use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
@@ -14,7 +19,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,11 +41,13 @@ struct Inner {
     odoo_configured: bool,
     openmes_configured: bool,
     active: Mutex<Option<String>>,
+    confirmations: Mutex<HashMap<String, Confirmation>>,
+    next_confirmation: AtomicU64,
     lifecycle: Mutex<()>,
     model_version: Mutex<Option<String>>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Membership {
     experiment: String,
@@ -48,7 +55,7 @@ struct Membership {
     reproduced_from: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     id: String,
@@ -58,6 +65,22 @@ struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
 }
+
+struct Confirmation {
+    plan: Plan,
+    number: u64,
+    issued: Instant,
+    identity: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    plan: Plan,
+    confirmation: u64,
+}
+
+const CONFIRMATION_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize, Default)]
 struct Progress {
@@ -116,6 +139,8 @@ impl Workbench {
                 .iter()
                 .all(|variable| std::env::var(variable).is_ok_and(|value| !value.is_empty())),
             active: Mutex::new(None),
+            confirmations: Mutex::new(HashMap::new()),
+            next_confirmation: AtomicU64::new(1),
             lifecycle: Mutex::new(()),
             model_version: Mutex::new(None),
         })))
@@ -148,6 +173,7 @@ impl Workbench {
                     )
                 }),
             )
+            .route("/api/preheat/preview", post(preview))
             .route("/api/preheat/jobs", get(jobs).post(submit))
             .route("/api/preheat/publication", get(publication))
             .route("/api/worlds", get(worlds))
@@ -361,18 +387,149 @@ async fn snapshot(
     Ok(Json(evidence))
 }
 
-async fn submit(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Response {
-    let Ok(folder) = service.folder(&plan.id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"INVALID_PLAN_ID"})),
-        )
-            .into_response();
-    };
+fn refusal(status: StatusCode, error: &'static str) -> Response {
+    (status, Json(json!({"error":error}))).into_response()
+}
+
+fn plan_allowed(service: &Workbench, plan: &Plan) -> bool {
     if plan.membership.is_some() {
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        return false;
     }
-    submit_plan(service, plan, folder, None).into_response()
+    let limit = match plan.target.as_str() {
+        "mock" => MOCK_MINUTE_LIMIT,
+        "odoo" if service.0.odoo_configured => 7 * 1_440,
+        "openmes" if service.0.openmes_configured => 7 * 1_440,
+        _ => return false,
+    };
+    (1..=limit).contains(&plan.minutes)
+}
+
+async fn verified_target(service: &Workbench, target: &str) -> Option<String> {
+    if target == "mock" {
+        return Some(String::from("mock"));
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new("python3")
+            .arg("-B")
+            .arg(&service.0.worker)
+            .args(["--check-target", target])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let identity = std::str::from_utf8(&output.stdout).ok()?.trim();
+    (output.status.success()
+        && identity.len() == 64
+        && identity.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| identity.to_owned())
+}
+
+async fn preview(State(service): State<Workbench>, Json(plan): Json<Plan>) -> Response {
+    if service.folder(&plan.id).is_err() {
+        return refusal(StatusCode::BAD_REQUEST, "INVALID_PLAN_ID");
+    }
+    if !plan_allowed(&service, &plan) {
+        return refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_TARGET_OR_DURATION",
+        );
+    }
+    let Some(identity) = verified_target(&service, &plan.target).await else {
+        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "ISOLATION_UNVERIFIED");
+    };
+    let destination = if plan.target == "mock" {
+        String::from("本机任务专用运行库")
+    } else {
+        format!("核验隔离库 {}", &identity[..12])
+    };
+    let mut confirmations = service
+        .0
+        .confirmations
+        .lock()
+        .expect("preheat confirmations");
+    confirmations.retain(|_, entry| entry.issued.elapsed() < CONFIRMATION_LIFETIME);
+    if confirmations.len() >= 128 && !confirmations.contains_key(&plan.id) {
+        return refusal(StatusCode::TOO_MANY_REQUESTS, "CONFIRMATION_LIMIT");
+    }
+    let number = service.0.next_confirmation.fetch_add(1, Ordering::Relaxed);
+    confirmations.insert(
+        plan.id.clone(),
+        Confirmation {
+            plan: plan.clone(),
+            number,
+            issued: Instant::now(),
+            identity,
+        },
+    );
+    Json(json!({
+        "confirmation":number, "target":plan.target, "minutes":plan.minutes, "site":"W-A",
+        "environment":environment(&plan.target), "destination":destination, "expires_in":CONFIRMATION_LIFETIME.as_secs(),
+        "impact": if plan.target == "mock" { "在任务专用运行库创建模拟记录与验收快照" }
+                 else { "在已核验隔离库写入任务专属业务记录，在本机保留验收快照" },
+    }))
+    .into_response()
+}
+
+fn existing_job(folder: &Path, plan: &Plan) -> Option<Response> {
+    match read_json::<Plan>(&folder.join("plan.json")) {
+        Ok(Some(existing)) if existing == *plan => {
+            Some(Json(json!({"id":plan.id})).into_response())
+        }
+        Ok(Some(_)) => Some(refusal(StatusCode::CONFLICT, "IDEMPOTENCY_CONFLICT")),
+        Ok(None) => None,
+        Err(error) => Some(internal(error).into_response()),
+    }
+}
+
+async fn submit(State(service): State<Workbench>, Json(request): Json<Submission>) -> Response {
+    let plan = request.plan;
+    let Ok(folder) = service.folder(&plan.id) else {
+        return refusal(StatusCode::BAD_REQUEST, "INVALID_PLAN_ID");
+    };
+    if let Some(response) = existing_job(&folder, &plan) {
+        return response;
+    }
+    if !plan_allowed(&service, &plan) {
+        return refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_TARGET_OR_DURATION",
+        );
+    }
+    let Some(identity) = verified_target(&service, &plan.target).await else {
+        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "ISOLATION_UNVERIFIED");
+    };
+    let mut confirmations = service
+        .0
+        .confirmations
+        .lock()
+        .expect("preheat confirmations");
+    if let Some(response) = existing_job(&folder, &plan) {
+        return response;
+    }
+    let Some(confirmation) = confirmations.get(&plan.id).filter(|item| {
+        item.plan == plan
+            && item.number == request.confirmation
+            && item.issued.elapsed() < CONFIRMATION_LIFETIME
+    }) else {
+        return refusal(StatusCode::CONFLICT, "CONFIRMATION_STALE");
+    };
+    if confirmation.identity != identity {
+        confirmations.remove(&plan.id);
+        return refusal(StatusCode::CONFLICT, "TARGET_CHANGED");
+    }
+    let result = start_plan(service.clone(), plan.clone(), folder, None, Some(identity));
+    if result.is_ok() {
+        confirmations.remove(&plan.id);
+    }
+    match result {
+        Err(StatusCode::CONFLICT) => refusal(StatusCode::CONFLICT, "JOB_CONFLICT"),
+        result => result.into_response(),
+    }
 }
 
 fn submit_plan(
@@ -381,22 +538,29 @@ fn submit_plan(
     folder: PathBuf,
     input: Option<Value>,
 ) -> Reply<Value> {
-    // Mock minute-grain runs share simulation::HOST_COMMAND_LIMIT (20_160); leave setup headroom.
-    // Longer Mock horizons need coarse-grain / multi-segment support (#261 / #392).
-    // Odoo / OpenMES / Carbon isolation: up to 7 days.
-    let limit = match plan.target.as_str() {
-        "mock" => MOCK_MINUTE_LIMIT,
-        "odoo" if service.0.odoo_configured => 7 * 1_440,
-        "openmes" if service.0.openmes_configured => 7 * 1_440,
-        _ => return Err(StatusCode::UNPROCESSABLE_ENTITY),
-    };
-    if !(1..=limit).contains(&plan.minutes) {
+    if plan.target != "mock"
+        || plan.membership.is_none()
+        || !(1..=MOCK_MINUTE_LIMIT).contains(&plan.minutes)
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    start_plan(service, plan, folder, input, None)
+}
+
+fn start_plan(
+    service: Workbench,
+    plan: Plan,
+    folder: PathBuf,
+    input: Option<Value>,
+    identity: Option<String>,
+) -> Reply<Value> {
+    if plan.target != "mock" && identity.is_none() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut active = service.0.active.lock().expect("preheat lock");
     if let Some(existing) = read_json::<Plan>(&folder.join("plan.json")).map_err(internal)? {
         return if existing == plan {
-            Ok(Json(json!({"id": plan.id})))
+            Ok(Json(json!({"id":plan.id})))
         } else {
             Err(StatusCode::CONFLICT)
         };
@@ -429,11 +593,11 @@ fn submit_plan(
     *active = Some(plan.id.clone());
     drop(active);
     let id = plan.id.clone();
-    launch(service, plan, folder);
+    launch(service, plan, folder, identity);
     Ok(Json(json!({"id": id})))
 }
 
-fn launch(service: Workbench, plan: Plan, folder: PathBuf) {
+fn launch(service: Workbench, plan: Plan, folder: PathBuf, identity: Option<String>) {
     tokio::spawn(async move {
         let mut command = Command::new("python3");
         command
@@ -453,7 +617,8 @@ fn launch(service: Workbench, plan: Plan, folder: PathBuf) {
             )
             .kill_on_drop(true);
         if plan.target != "mock" {
-            command.args(["--target", &plan.target]);
+            let identity = identity.expect("verified external target required");
+            command.args(["--target", &plan.target, "--approved-target", &identity]);
         }
         let outcome = tokio::time::timeout(Duration::from_secs(1800), async {
             let mut child = command.spawn()?;
