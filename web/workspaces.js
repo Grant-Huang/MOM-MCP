@@ -75,7 +75,7 @@ function modelContext(model) {
   const evidence = document.createElement("details");
   evidence.append(text("summary", "来源与证据"),
     text("p", `内置场景 ${model.scenario_id} · 模型版本 ${model.version} · 尚无运行时钟。`),
-    link("核对独立发布范围", "/world?view=publication"));
+    link("核对独立发布范围", "/#mcp"));
   bar.append(line,evidence);
   return bar;
 }
