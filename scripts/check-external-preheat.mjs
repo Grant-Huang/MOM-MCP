@@ -28,11 +28,11 @@ try {
   assert.ok(origin, line);
   const targets = await fetch(`${origin}/api/preheat/targets`).then(response => response.json());
   assert.equal(targets[source], true);
-  const submit = body => fetch(`${origin}/api/preheat/jobs`, {
+  const submit = body => fetch(`${origin}/api/preheat/preview`, {
     method: "POST", headers: {"x-mom-workbench":"1", "content-type":"application/json"},
     body: JSON.stringify(body),
   });
-  for (const [target, minutes] of [["carbon", 10], [source, 1441]]) {
+  for (const [target, minutes] of [["carbon", 10], [source, 10081]]) {
     assert.equal((await submit({id: "0".repeat(32), minutes, seed: 43, target})).status, 422);
   }
   browser = await chromium.launch({executablePath: process.env.MOM_CHROMIUM || undefined});
@@ -40,7 +40,8 @@ try {
   await page.goto(`${origin}/#des`);
   await page.locator(`input[value="${source}"]`).check();
   await page.locator('[name="days"]').fill("1");
-  await page.getByRole("button", {name: "提交预热"}).click();
+  await page.getByRole("button", {name: "核对写入计划"}).click();
+  await page.getByRole("button", {name: `开始预热 · ${names[source]}`}).click();
   await page.waitForURL(/#des\?job=/);
   const job = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("job");
   await page.waitForFunction(() => {

@@ -165,7 +165,9 @@ function preheatReply(array $message): void
     flush();
 }
 
-preheatReply(['ready' => true]);
+$fileIdentity = stat($database);
+requirePreheat($fileIdentity !== false, 'OpenMES simulation identity unavailable');
+preheatReply(['ready' => true, 'identity' => [$database, $fileIdentity['dev'], $fileIdentity['ino']]]);
 while (($line = fgets(STDIN)) !== false) {
     $message = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
     $job = $message['job'];

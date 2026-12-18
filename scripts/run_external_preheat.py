@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import time
+from tempfile import TemporaryDirectory
 
 from preheat_evidence import external_metrics
 from run_weekly_des import configure_shifts, mcp, read_events, require, scenario, successful
@@ -61,7 +63,7 @@ def odoo_command():
 
 
 @contextmanager
-def bridge(folder, source="odoo"):
+def bridge(folder, source="odoo", *, approved=None, inspect=False):
     if source == "openmes":
         command = [os.environ.get("MOM_OPENMES_PREHEAT_PHP", "php"),
                    str(Path(__file__).with_name("openmes_preheat_server.php"))]
@@ -78,8 +80,14 @@ def bridge(folder, source="odoo"):
                 log.flush()
             raise ReceiptUnavailable(f"{source} preheat stopped. See the local worker log.")
 
-        require(reply().get("ready") is True, f"{source} rejected the simulation database")
         try:
+            ready = reply()
+            require(ready.get("ready") is True and ready.get("identity"), f"{source} rejected the simulation database")
+            identity = hashlib.sha256(json.dumps([source, ready["identity"]]).encode()).hexdigest()
+            require(approved is None or approved == identity, "The verified isolation target changed")
+            if inspect:
+                yield identity
+                return
             def exchange(message, on_written):
                 process.stdin.write(json.dumps(message) + "\n")
                 process.stdin.flush()
@@ -94,6 +102,12 @@ def bridge(folder, source="odoo"):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def check_target(source):
+    with TemporaryDirectory(prefix="mom-target-") as folder:
+        with bridge(Path(folder), source, inspect=True) as identity:
+            return identity
 
 
 def prepare(binary, folder, publish):
@@ -119,7 +133,7 @@ def production_state(db, run, opening, *, need_start):
     return state["stock"], start
 
 
-def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, source="odoo"):
+def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, source="odoo", approved=None):
     job = folder.name
     require(re.fullmatch(r"[a-f0-9]{32}", job), "Expected workbench job identifier")
     opening = 10
@@ -143,9 +157,12 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
     db, scope = prepare(binary, folder, publish)
     init = {"job": job, "minute": 0, "events": [], "raw": opening,
             "consumed": 0, "finished": 0}
+    def connect():
+        return bridge(folder, source, approved=approved) if approved else bridge(folder, source)
+
     with ExitStack() as stack, mcp(binary, "stdio", "--db", str(db), "--world-execute", *scope) as (call, _):
         connection = stack.enter_context(ExitStack())
-        exchange = connection.enter_context(bridge(folder, source))
+        exchange = connection.enter_context(connect())
 
         def write(message, drop_receipt=False):
             nonlocal exchange, retries
@@ -165,7 +182,7 @@ def execute(folder, binary, minutes, seed, publish, *, lose_receipt=False, sourc
                 return exchange(message, accept_write)
             except (ReceiptUnavailable, BrokenPipeError):
                 connection.close()
-                exchange = connection.enter_context(bridge(folder, source))
+                exchange = connection.enter_context(connect())
                 retries += 1
                 receipt = exchange(message, publish_write)
                 require(not drop_receipt or receipt["replayed"], "The committed receipt did not replay")

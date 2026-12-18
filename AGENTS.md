@@ -35,3 +35,5 @@ Use the role and deployment matrix in docs/DESIGN.md for UI and authorization ch
 Use the World Workspace for paired binding diagnostics. Run scripts/preview_world_binding.py before switching the authorized source and scripts/check-world-workspace.mjs before delivery. Probe results attest only to the local development bridge.
 
 Use the shared context bar to distinguish run, viewed snapshot and publication. Keep publication claims tied to backend receipts.
+
+For lab preheat preview the selected target before submitting. Use scripts/check-preheat-confirmation.mjs to verify isolation and confirmation behavior.

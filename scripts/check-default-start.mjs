@@ -109,9 +109,13 @@ try {
   assert.equal(publication.source,"OpenMES");
   assert.equal((await fetch(mcp+"/api/preheat/publication")).status,404);
   const id = "b".repeat(32);
-  const submitted = await fetch(web+"/api/preheat/jobs", {method:"POST",
-    headers:{"content-type":"application/json","x-mom-workbench":"1"},
-    body:JSON.stringify({id,minutes:1,seed:43,target:"mock"})});
+  const headers = {"content-type":"application/json","x-mom-workbench":"1"};
+  const plan = {id,minutes:1,seed:43,target:"mock"};
+  const preview = await fetch(web+"/api/preheat/preview", {method:"POST",headers,body:JSON.stringify(plan)});
+  assert.equal(preview.status,200);
+  const {confirmation} = await preview.json();
+  const submitted = await fetch(web+"/api/preheat/jobs", {method:"POST",headers,
+    body:JSON.stringify({plan,confirmation})});
   assert.equal(submitted.status,200);
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage();

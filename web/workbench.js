@@ -27,7 +27,7 @@ function phaseBadge(phase) {
 
 const state = {loading: true, jobs: [], evidence: null, job: null, pending: false, request: null,
   lastWork: "#home", lastAdmin: "#des", returnFromWorld: "#home",
-  targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: "mock"}};
+  targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: sessionStorage.getItem("mom-preheat-target") ?? "mock"}};
 const externalTargets = {odoo: "Odoo", openmes: "OpenMES"};
 const targetLabel = target => externalTargets[target] ? `${externalTargets[target]} · 隔离模拟` : "Mock MES";
 const titles = {home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", world: "世界接入"};
@@ -145,20 +145,27 @@ function evidence(page) {
 
 function des() {
   const input = (name, label, max) => `<label class="field">${label}<input name="${name}" type="number" min="0" max="${max}" step="1" required value="${escape(state.draft[name])}"></label>`;
-  return heading("DES 设置与预热","本机受信管理 · 使用固定场景、班次及异常规则调试 W-A 数控车间。",link("运行历史","#verify")) +
-    `<div class="grid columns"><div class="stack"><form class="card stack" id="preheat-form">
-      <h2>新任务参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
+  const choices = Object.entries({mock:"内置模拟 MES", ...externalTargets}).map(([target,name]) => {
+    const configured = target === "mock" || state.targets[target];
+    return `<label class="choice ${configured ? "" : "unavailable"}">
+      <input type="radio" name="target" value="${target}" ${configured ? "" : "disabled"}
+        ${state.draft.target === target ? "checked" : ""}>
+      <strong>${name}</strong><span class="pill neutral">${target === "mock" ? "本机任务库" :
+        configured ? "隔离库待核验" : "未配置隔离库"}</span></label>`;
+  }).join("");
+  return heading("DES 设置与预热","模拟实验室 · 准备 W-A 的模拟数据并生成验收快照。",link("运行历史","#verify")) +
+    `<div class="grid columns"><form class="card stack" id="preheat-form">
+      <fieldset><legend>工厂与写入环境</legend><p>W-A · 内置模拟或获准隔离测试</p>
+        <fieldset class="choices"><legend>本次写入目标</legend>${choices}</fieldset></fieldset>
+      <fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
       ${input("seed","随机种子",4294967295)}
-      <p class="muted">Mock MES 最长约 13 天 20 小时（逐分钟推进受受信命令预算约束；更长需粗档）。Odoo、OpenMES 与 Carbon 隔离场景最长 7 天（Carbon 写入待接入）。</p>
-      <div class="actions"><button class="primary" type="submit" id="submit-run" ${state.loading ? "disabled" : ""}>提交预热</button><span class="note form-feedback" id="form-status" role="status"></span></div></form>
-      <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>
-      <section class="card stack"><h2>本次写入目标</h2><div class="choices" role="group" aria-label="目标 MES">
-      <label class="choice"><input form="preheat-form" type="radio" name="target" value="mock" ${state.draft.target === "mock" ? "checked" : ""}><strong>Mock MES</strong><span class="pill info">本地预热</span></label>
-      ${Object.entries(externalTargets).map(([target, name]) => `<label class="choice ${state.targets[target] ? "" : "unavailable"}">
-        <input form="preheat-form" type="radio" name="target" value="${target}" ${state.targets[target] ? "" : "disabled"}
-          ${state.draft.target === target ? "checked" : ""}>
-        <strong>${name}</strong><span class="pill ${state.targets[target] ? "info" : "neutral"}">${state.targets[target] ? "隔离模拟" : "未配置隔离库"}</span></label>`).join("")}
-      <label class="choice unavailable"><input type="radio" name="target" disabled><strong>Carbon</strong><span class="pill neutral">写入待接入</span></label></div></section></div>`;
+      <section class="stack" aria-label="写入核对">
+        <p id="plan-summary">核验后显示写入范围与影响。</p>
+        <div class="actions"><button class="secondary" type="button" id="preview-run">核对写入计划</button>
+          <button class="primary" type="submit" id="submit-run" disabled>开始预热</button></div>
+        <span class="note form-feedback" id="form-status" role="status"></span>
+      </section></form>
+      <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>`;
 }
 
 function jobPanel(job, data) {
@@ -358,7 +365,12 @@ async function navigate() {
     state.world = worldReport;
     state.jobs = jobs;
     state.targets = targets;
-    if (!inWorld && !targets[state.draft.target]) state.draft.target = "mock";
+    if (!inWorld && state.draft.target !== "mock" && !targets[state.draft.target]) {
+      state.draft.target = "";
+      sessionStorage.setItem("mom-preheat-target","");
+      state.request = null;
+      state.approval = null;
+    }
     if (page.snapshot) {
       const candidate = jobs.find(job => job.plan.id === page.snapshot && job.phase === "accepted");
       if (candidate) {
@@ -370,6 +382,7 @@ async function navigate() {
     state.loading = false;
     if (page.page === "des") {
       render(page);
+      updateSubmit();
       const id = page.job || jobs.find(job => !terminal(job.phase))?.plan.id;
       if (id) {
         if (!page.job) {
@@ -394,7 +407,18 @@ async function navigate() {
 
 function updateSubmit() {
   const button = $("#submit-run");
-  if (button) button.disabled = state.loading || state.pending || Boolean(state.job && !terminal(state.job.phase));
+  if (!button) return;
+  const name = state.draft.target === "mock" ? "内置模拟 MES" : externalTargets[state.draft.target];
+  const busy = state.loading || state.pending || Boolean(state.job && !terminal(state.job.phase));
+  button.textContent = name ? `开始预热 · ${name}` : "开始预热 · 请选择目标";
+  button.disabled = busy || !state.approval;
+  $("#preheat-form").querySelectorAll("fieldset, input[name=seed]").forEach(control => {
+    control.disabled = state.pending;
+  });
+  $("#preview-run").disabled = busy || !name;
+  $("#plan-summary").textContent = state.approval ?
+    `已核验写入 ${name} · ${state.approval.site} · ${environmentLabels[state.approval.environment][1]} · ${state.approval.destination} · ${state.approval.minutes} 分钟。 ${state.approval.impact}。` :
+    name ? `当前选择 ${name}。核验后显示写入范围与影响。` : "请选择可用的写入目标。";
 }
 
 async function updateJob(id, version) {
@@ -451,40 +475,90 @@ document.addEventListener("change",event=>{
 document.addEventListener("input",event=>{
   if (event.target.form?.id === "preheat-form") {
     state.draft[event.target.name] = event.target.value;
+    if (event.target.name === "target") sessionStorage.setItem("mom-preheat-target",event.target.value);
     state.request = null;
+    state.approval = null;
+    momUI.feedback($("#form-status"), "", "info");
+    updateSubmit();
   }
 });
+
+const writeHeaders = {"content-type":"application/json","x-mom-workbench":"1"};
+async function writeRequest(path, body) {
+  const response = await fetch(apiRoot + path, {method:"POST",headers:writeHeaders,body:JSON.stringify(body)});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(result.error ?? String(response.status));
+  return result;
+}
+const writeErrors = {
+  JOB_CONFLICT:"已有预热任务在运行，请到验证中心查看。",
+  CONFIRMATION_STALE:"核对已过期，请重新核对。",
+  TARGET_CHANGED:"写入目标已改变，请重新选择并核对。",
+  ISOLATION_UNVERIFIED:"无法核实当前隔离目标，请检查授权和连接后重新核对。",
+  INVALID_TARGET_OR_DURATION:"请选择可用目标和有效时长。隔离预热最长 7 天。",
+};
+
+function clearUnverifiedTarget(error) {
+  if (!["ISOLATION_UNVERIFIED","TARGET_CHANGED"].includes(error)) return;
+  state.approval = null;
+  state.request = null;
+  state.draft.target = "";
+  sessionStorage.setItem("mom-preheat-target","");
+  $("#preheat-form").querySelectorAll('input[name="target"]').forEach(target => { target.checked = false; });
+}
+
+document.addEventListener("click",async event=>{
+  if (event.target.id !== "preview-run") return;
+  const form = $("#preheat-form");
+  if (!form.reportValidity() || state.pending) return;
+  const data = new FormData(form);
+  const plan = {
+    id: crypto.randomUUID().replaceAll("-",""),
+    target: data.get("target"),
+    minutes: Number(data.get("days"))*1440 + Number(data.get("hours"))*60 + Number(data.get("minutes")),
+    seed: Number(data.get("seed")),
+  };
+  const version = routeVersion;
+  state.request = plan;
+  state.approval = null;
+  state.pending = true;
+  updateSubmit();
+  momUI.feedback($("#form-status"), "正在核对写入计划", "info");
+  try {
+    const result = await writeRequest("/preview",plan);
+    if (version === routeVersion && state.request === plan) {
+      state.approval = result;
+      momUI.feedback($("#form-status"), "请确认写入位置与影响。", "info");
+    }
+  } catch (error) {
+    if (version === routeVersion && state.request === plan) {
+      clearUnverifiedTarget(error.message);
+      momUI.feedback($("#form-status"), writeErrors[error.message] ?? "核对失败，请重试。", "error");
+    }
+  } finally {
+    state.pending = false;
+    updateSubmit();
+  }
+});
+
 document.addEventListener("submit",async event=>{
   if (event.target.id !== "preheat-form") return;
   event.preventDefault();
-  if (state.loading || state.pending || (state.job && !terminal(state.job.phase))) return;
-  const data = new FormData(event.target);
-  const target = data.get("target");
-  const minutes = Number(data.get("days"))*1440+Number(data.get("hours"))*60+Number(data.get("minutes"));
-  const mockMax = 20160 - 240;
-  if (minutes < 1 || minutes > mockMax) {
-    momUI.feedback($("#form-status"), "请输入 1 分钟至约 13 天 20 小时的总时长（Mock 逐分钟预算）。", "warning");
-    return;
-  }
-  if (externalTargets[target] && minutes > 7 * 1440) {
-    momUI.feedback($("#form-status"), `${externalTargets[target]} 隔离预热最长 7 天。`, "warning");
-    return;
-  }
+  if ($("#submit-run").disabled || !state.approval) return;
   const version = routeVersion;
   state.pending = true;
   momUI.feedback($("#form-status"), "正在提交预热", "info");
   updateSubmit();
   try {
-    state.request ||= {id: crypto.randomUUID().replaceAll("-",""), target, minutes, seed:Number(data.get("seed"))};
-    const {id} = await api("/jobs", {method:"POST",headers:{"content-type":"application/json","x-mom-workbench":"1"},
-      body:JSON.stringify(state.request)});
+    const {id} = await writeRequest("/jobs",{plan:state.request,confirmation:state.approval.confirmation});
     state.request = null;
+    state.approval = null;
     if (version === routeVersion) location.hash = `des?job=${encodeURIComponent(id)}`;
   } catch (error) {
     if (version === routeVersion) {
-      const busy = error.message === "409";
-      const message = busy ? "已有预热任务在运行，请到验证中心查看。" : "暂时无法确认提交，请重试。";
-      momUI.feedback($("#form-status"), message, busy ? "warning" : "error");
+      if (["CONFIRMATION_STALE","INVALID_TARGET_OR_DURATION"].includes(error.message)) state.approval = null;
+      clearUnverifiedTarget(error.message);
+      momUI.feedback($("#form-status"), writeErrors[error.message] ?? "暂时无法确认提交，请重试。", "error");
     }
   } finally {
     state.pending = false;

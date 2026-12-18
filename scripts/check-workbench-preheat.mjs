@@ -42,8 +42,13 @@ try {
     assert.fail("Did not observe " + phases.join(" or ") + " for " + id);
   };
   const known = {id:"a".repeat(32), minutes:1440, seed:43, target:"odoo"};
-  const post = (body, headers = {}) => api("jobs", {method:"POST", headers:{"content-type":"application/json",
-    "x-mom-workbench":"1", ...headers},body:JSON.stringify(body)});
+  const post = async (plan, headers = {}) => {
+    const options = {method:"POST",headers:{"content-type":"application/json","x-mom-workbench":"1",...headers}};
+    const preview = await api("preview",{...options,body:JSON.stringify(plan)});
+    if (!preview.ok) return preview;
+    const {confirmation} = await preview.json();
+    return api("jobs",{...options,body:JSON.stringify({plan,confirmation})});
+  };
   assert.equal((await post(known)).status, 422);
   assert.equal((await post({...known, target:"mock", minutes:20160 - 240 + 1})).status, 422);
   const invalid = await post({...known, id:"invalid", target:"mock"});
@@ -86,11 +91,15 @@ try {
   await capture("01-site-settings");
   await page.getByRole("link",{name:"DES 设置与预热",exact:true}).click();
   await page.getByRole("heading",{name:"DES 设置与预热"}).waitFor();
-  for (const target of ["Odoo","OpenMES","Carbon"]) {
+  for (const target of ["Odoo","OpenMES"]) {
     assert.ok(await page.getByRole("radio",{name:new RegExp(target)}).isDisabled());
   }
   await page.getByLabel("天",{exact:true}).fill("1");
-  await page.getByRole("button",{name:"提交预热"}).click();
+  const launch = page.getByRole("button",{name:"开始预热 · 内置模拟 MES"});
+  assert.ok(await launch.isDisabled());
+  await page.getByRole("button",{name:"核对写入计划"}).click();
+  await page.getByText(/已核验写入 内置模拟 MES.*1440 分钟/).waitFor();
+  await launch.click();
   await page.waitForURL(/#des\?job=[a-f0-9]{32}$/);
   const id = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("job");
   const initial = await (await api("jobs/" + id)).json();

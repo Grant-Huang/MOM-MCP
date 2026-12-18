@@ -9,23 +9,16 @@ cargo build --locked --bin mom-mcp
 target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。Mock 逐分钟预热受受信运行命令预算约束（`HOST_COMMAND_LIMIT` = 20,160，约 14 天；入口上限为 19,920 以留出开销）。更长 Mock 窗口需粗档或多段接续（见 #261 / #392）。Odoo / OpenMES 最长 7 天。Carbon 仍置灰。随机种子为 32 位无符号整数。W-A 场景、两班班表、库存与故障规则使用固定基线。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
+浏览器打开 `http://127.0.0.1:4173/`。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。Mock 逐分钟预热受受信运行命令预算约束（`HOST_COMMAND_LIMIT` = 20,160，约 14 天；入口上限为 19,920 以留出开销）。更长 Mock 窗口需粗档或多段接续（见 #261 / #392）。Odoo / OpenMES 最长 7 天。Carbon 写入尚未接入。随机种子为 32 位无符号整数。W-A 场景、两班班表、库存与故障规则使用固定基线。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
 ## 本机提交接口
 
-`POST /api/preheat/jobs` 接收 JSON。 `id` 为 32 位小写十六进制，`minutes` 对 Mock 为 1 至 19,920（命令预算 20,160 减去开销），对已配置的 `odoo` / `openmes` 为 1 至 10,080（7 天；Carbon 写入待接入，上限同样预留 7 天），`seed` 为 32 位无符号整数。失败任务可在任务目录查看 `error.log`（worker stderr）。`GET /api/preheat/targets` 返回两个外部目标的配置状态。本机请求必须有 `x-mom-workbench: 1`。如果带 `Origin`，它必须等于当前 HTTP 地址（包括端口）。本机命令行可省略 `Origin`。提交返回任务 `id`，随后用 `GET /api/preheat/jobs/<id>` 查询进度。
+先向 `POST /api/preheat/preview` 发送计划。计划包含 32 位小写十六进制 `id`、`target`、`minutes` 和 32 位无符号整数 `seed`。Mock 支持 1 至 19,920 分钟，已核验的 Odoo 与 OpenMES 支持 1 至 10,080 分钟。响应给出工厂、环境、写入位置的公开简标、时长、影响和 120 秒内有效的 `confirmation`。在核对写入位置后，将同一计划放入 `plan` 并附上 `confirmation`，发送到 `POST /api/preheat/jobs`。
 
-```sh
-mom_workbench_url=http://127.0.0.1:4173
-mom_workbench_id=$(openssl rand -hex 16)
-curl --fail-with-body -sS "$mom_workbench_url/api/preheat/jobs" \
-  -H 'Content-Type: application/json' -H 'x-mom-workbench: 1' \
-  -H "Origin: $mom_workbench_url" \
-  --data "{\"id\":\"$mom_workbench_id\",\"minutes\":1,\"seed\":43,\"target\":\"mock\"}"
-```
+两个入口都只监听本机，要求 `x-mom-workbench: 1`，如有 `Origin` 则必须同源。后端在预览和提交重新读取外部隔离身份，执行器在第一次写入和重新连接前对照已批准身份。无确认、确认过期、目标改变或隔离未核实都会拒绝新任务。相同编号和参数的重试返回同一任务；确认号码不作为外部系统凭据。通过 `GET /api/preheat/jobs/<id>` 查进度。失败任务的 `error.log` 留在本机。
 
 - 无效 `id` 返回 400 和 `INVALID_PLAN_ID`。非回环主机、跨源请求及缺少提交标记分别返回 403 和 `LOOPBACK_HOST_REQUIRED`、`ORIGIN_MISMATCH`、`WORKBENCH_HEADER_REQUIRED`。这些原因在 JSON 的 `error` 字段。
-- 未启用写入目标或超限运行返回 422。冲突任务返回 409。相同编号和参数可重复提交并取回同一任务。
+- 未启用写入目标、隔离未核实或超限运行返回 422。确认过期、目标身份变化、幂等冲突或已有任务占用返回 409，各有独立错误码。
 - 直接运行受信预热脚本时可指定尚未创建的多级目标目录。若目标已包含 `run` 子目录，脚本拒绝覆盖。
 
 ## 验收清单
@@ -33,6 +26,7 @@ curl --fail-with-body -sS "$mom_workbench_url/api/preheat/jobs" \
 | 核查项 | 通过条件 |
 | --- | --- |
 | 隔离与拒绝 | 每个任务独立运行库；并发新提交、不同参数重用原请求编号、缺提交头、外部 MES 与超限时长被拒绝。 |
+| 写入确认 | `node scripts/check-preheat-confirmation.mjs` 覆盖手机、平板及桌面布局、隔离拒绝、参数变化、核对后换库、错误重试和幂等。 |
 | 实际运行状态 | 刷新后仍可查到任务。显示准备、已提交模拟分钟、恢复快照对账和终态。进行中的任务不可读为快照。 |
 | 快照签收 | 校验快照时点及游标、原料账、首检、批次与序列号、合格入库趋势、恢复后的只读权限及异常结果。对账完成且进程成功退出后，首页才列出快照。 |
 | 运营下钻 | 选择指定快照，从缺料、质量、设备或开工等待进入同范围业务记录，返回仍选中原快照；无记录时显示空结果。 |
@@ -129,4 +123,4 @@ python3 -B scripts/run_workbench_preheat.py "$run_dir" "$(pwd)/target/debug/mom-
 MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs openmes
 ```
 
-验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时样例对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例；时长上限与 Odoo/OpenMES 同为 7 天。
+验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时样例对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例。
