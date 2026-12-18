@@ -50,7 +50,7 @@ try {
   }, undefined, {timeout: 30_000});
   assert.equal((await fetch(`${origin}/api/preheat/snapshots/${job}`)).status, 404);
   await page.screenshot({path: join(run, `01-${source}-writing-and-audit.png`), fullPage: true});
-  await page.getByText("对账通过，快照已可用").waitFor({timeout: 240_000});
+  await page.locator("#job-progress").getByText("对账通过，快照已可用").waitFor({timeout: 240_000});
   const status = await fetch(`${origin}/api/preheat/jobs/${job}`).then(response => response.json());
   assert.equal(status.minute, 1440);
   assert.equal(status.written_minute, 1440);
