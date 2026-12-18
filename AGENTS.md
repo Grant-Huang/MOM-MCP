@@ -37,3 +37,5 @@ Use the World Workspace for paired binding diagnostics. Run scripts/preview_worl
 Use the shared context bar to distinguish run, viewed snapshot and publication. Keep publication claims tied to backend receipts.
 
 Use the loopback simulation laboratory at /lab for grouped W-A experiments. Run scripts/check-simulation-lab.mjs and scripts/check-preheat-receipt.py for changes to the lab lifecycle, frozen settings, or preheat receipts. Keep published site versions and the deployed MCP publication independent of experiment inputs and archive state.
+
+Use the current workspace routes in docs/ANALYSIS_WORKBENCH_DESIGN.md for navigation changes. Run node scripts/check-workspaces.mjs for desktop and narrow-screen task journeys. Keep advanced acceptance in system management and verify that navigation does not write or change publication.

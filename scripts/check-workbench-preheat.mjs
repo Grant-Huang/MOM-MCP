@@ -63,9 +63,9 @@ try {
   const pageErrors = [];
   page.on("pageerror", error=>pageErrors.push(error.message));
   await page.goto(server.base);
-  await page.getByRole("heading", {name:"车间运营概览"}).waitFor();
-  await page.getByRole("navigation",{name:"实验验收",exact:true}).waitFor();
-  await page.getByText("暂无已验收快照", {exact:false}).waitFor();
+  await page.getByRole("heading", {name:"系统概览"}).waitFor();
+  await page.getByRole("navigation",{name:"工作空间",exact:true}).waitFor();
+  await page.getByText("暂无实验和预热记录。", {exact:true}).waitFor();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(()=>document.activeElement.textContent.trim()),"跳到主要内容");
   await page.keyboard.press("Enter");
@@ -74,8 +74,8 @@ try {
   await page.reload();
   assert.equal(await page.getByRole("button",{name:"展开侧栏"}).getAttribute("aria-expanded"),"false");
   await page.getByRole("button",{name:"展开侧栏"}).click();
-  await page.getByRole("link",{name:"系统管理"}).click();
-  await page.getByRole("navigation",{name:"受信管理与验收"}).waitFor();
+  await page.getByRole("link",{name:"仿真建模", exact:true}).click();
+  await page.getByRole("navigation",{name:"仿真建模任务"}).waitFor();
   await page.getByRole("link",{name:"站点设置",exact:true}).click();
   await page.getByRole("heading",{name:"站点设置验收"}).waitFor();
   assert.equal(await page.locator('[data-nav="settings"]').getAttribute("aria-current"),"page");
@@ -84,7 +84,7 @@ try {
   const settings = JSON.parse(await page.locator("#result").textContent());
   assert.equal(settings.site_id,"SITE-A");
   await capture("01-site-settings");
-  await page.getByRole("link",{name:"DES 设置与预热",exact:true}).click();
+  await page.getByRole("link",{name:"仿真调试",exact:true}).click();
   await page.getByRole("heading",{name:"DES 设置与预热"}).waitFor();
   for (const target of ["Odoo","OpenMES","Carbon"]) {
     assert.ok(await page.getByRole("radio",{name:new RegExp(target)}).isDisabled());
@@ -122,8 +122,8 @@ try {
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
   await page.getByText(evidence.details.equipment[0].ref,{exact:true}).waitFor();
   await capture("04-equipment-evidence");
-  await page.getByRole("link",{name:"世界接入"}).click();
-  await page.getByText(/未配置/).first().waitFor();
+  await page.getByRole("link",{name:"MCP 接入"}).click();
+  await page.getByText(/发布绑定未知/).waitFor();
   assert.equal(await (await api("publication")).json(), null);
   await page.getByRole("link",{name:"返回上一页"}).click();
   await page.getByRole("heading",{name:/设备停机记录/}).waitFor();
@@ -136,13 +136,15 @@ try {
   // which runs after the viewport resize settles. Wait for it instead of racing it.
   await page.locator(".shell.collapsed").waitFor();
   assert.equal(await page.locator(".shell").evaluate(node=>node.classList.contains("collapsed")),true);
-  await page.getByRole("link",{name:"关于 MOM-MCP"}).click();
+  await page.getByRole("button",{name:"展开导航"}).click();
+  await page.getByRole("link",{name:"帮助"}).click();
   await page.getByRole("heading",{name:/模拟离散制造现场/}).waitFor();
   assert.equal(await page.locator('[data-nav="about"]').getAttribute("aria-current"),"page");
   await page.getByRole("link",{name:"打开接入验收台"}).click();
   await page.getByRole("heading",{name:"接入验收台"}).waitFor();
   await page.getByRole("button",{name:"加载 MCP 工具"}).click();
   await page.getByText("已发现 2 个工具").waitFor();
+  await page.getByRole("button",{name:"展开导航"}).click();
   await page.getByRole("link",{name:"场景验收",exact:true}).click();
   await page.getByRole("heading",{name:"场景验收台"}).waitFor();
   await capture("05-mobile-acceptance");
@@ -220,7 +222,7 @@ try {
   await page.goto(server.base + "/#des?job=" + rejected.id);
   await page.locator(".note.error").filter({hasText:"任务失败，快照不可用"}).waitFor();
   await page.route("**/api/preheat/jobs", route => route.abort());
-  await page.getByRole("link",{name:"验证中心",exact:true}).click();
+  await page.getByRole("link",{name:"运行历史",exact:true}).click();
   await page.getByRole("alert").filter({hasText:"暂时无法读取运行数据"}).waitFor();
   await page.unroute("**/api/preheat/jobs");
   await page.getByRole("button",{name:"重试"}).click();

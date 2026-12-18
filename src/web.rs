@@ -18,6 +18,8 @@ use tokio::{net::TcpListener, process::Command};
 
 #[path = "web/preheat.rs"]
 pub(crate) mod preheat;
+#[path = "web/workspaces.rs"]
+mod workspaces;
 
 #[derive(Clone)]
 struct Bridge {
@@ -38,11 +40,22 @@ struct Ui {
 impl Ui {
     // Only local, compile-time page content is inserted into the shared shell.
     fn page(self, body: &str, page: &str, title: &str, admin: bool) -> Html<String> {
-        let main = self.workbench && !admin;
+        let mode = if !self.workbench || admin && page != "settings" {
+            "system"
+        } else {
+            match page {
+                "world" | "domains" | "capabilities" | "mcp" | "diagnostics" => "world",
+                "modeling" | "factory" | "rules" | "templates" | "versions" | "des"
+                | "settings" => "modeling",
+                "lab" | "home" | "verify" | "evidence" => "lab",
+                "system" => "system",
+                _ => "overview",
+            }
+        };
         let hidden = |visible| if visible { "" } else { "hidden" };
         let shell = include_str!("../web/shell.html")
             .replace("{{page}}", page)
-            .replace("{{mode}}", if main { "work" } else { "admin" })
+            .replace("{{mode}}", mode)
             .replace("{{crumb}}", title)
             .replace(
                 "{{context}}",
@@ -52,10 +65,19 @@ impl Ui {
                     "本地验收"
                 },
             )
-            .replace("{{work-hidden}}", hidden(main))
-            .replace("{{admin-hidden}}", hidden(!main))
+            .replace("{{world-hidden}}", hidden(mode == "world"))
+            .replace("{{modeling-hidden}}", hidden(mode == "modeling"))
+            .replace("{{lab-hidden}}", hidden(mode == "lab"))
+            .replace("{{system-hidden}}", hidden(mode == "system"))
             .replace("{{workbench-hidden}}", hidden(self.workbench))
-            .replace("{{settings-hidden}}", hidden(self.settings));
+            .replace(
+                "{{settings-hidden}}",
+                hidden(self.workbench && self.settings),
+            )
+            .replace(
+                "{{legacy-settings-hidden}}",
+                hidden(!self.workbench && self.settings),
+            );
         Html(
             body.replace("<!-- ui-shell -->", &shell)
                 .replace("<!-- /ui-shell -->", "</div></div>"),
@@ -340,7 +362,7 @@ pub async fn serve(
                 ui.page(
                     include_str!("../web/acceptance.html"),
                     "acceptance",
-                    "后台 / 接入验收",
+                    "系统管理 / 接入验收",
                     true,
                 )
             }),
@@ -399,7 +421,7 @@ pub async fn serve(
                 ui.page(
                     include_str!("../web/scenarios.html"),
                     "scenarios",
-                    "后台 / 场景验收",
+                    "系统管理 / 场景验收",
                     true,
                 )
             }),
@@ -439,7 +461,20 @@ pub async fn serve(
                     }
                     bridge
                         .ui
-                        .page(&page, "settings", "后台 / 站点设置", true)
+                        .page(
+                            &page,
+                            if bridge.ui.workbench {
+                                "settings"
+                            } else {
+                                "acceptance-settings"
+                            },
+                            if bridge.ui.workbench {
+                                "仿真建模 / 站点设置"
+                            } else {
+                                "系统管理 / 站点设置"
+                            },
+                            true,
+                        )
                         .into_response()
                 } else {
                     StatusCode::NOT_FOUND.into_response()
@@ -485,6 +520,11 @@ pub async fn serve(
                 )
             }),
         )
+    };
+    let app = if ui.workbench {
+        app.merge(workspaces::router(ui))
+    } else {
+        app
     };
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!(
