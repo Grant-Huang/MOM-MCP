@@ -18720,6 +18720,8 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
 
     let scenario = "wa-shift-capacity";
     let mut definition = wa_device_fault_definition(scenario);
+    // Cover an explicitly enabled definition; P25-56 covers the CNC capacity default.
+    definition["work_order_stages"] = json!(true);
     definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
     for center in definition["production_flow"]["work_centers"]
         .as_array_mut()
@@ -18914,6 +18916,57 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(
         query(json!({"line":"LINE-B","shift":"SHIFT-0","local_date":"2026-03-08"})).await["code"],
         "NOT_VISIBLE"
+    );
+    // Read lean evidence from the same run used by the capacity snapshot.
+    let mut lean_flags = args[3..].to_vec();
+    lean_flags.push("--world-lean-analysis");
+    let lean = connect_mes_world(&db, &run, &lean_flags).await;
+    let card = call(&lean, "world.describe", json!({})).await;
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    for id in ["mes.lean.read_overview", "mes.lean.read_work_order_flow"] {
+        let entry = ops.iter().find(|op| op["id"] == id).unwrap();
+        assert_eq!(entry["status"], "enabled", "{id}: {entry}");
+    }
+    let overview = call(
+        &lean,
+        "world.query",
+        json!({"operation":"mes.lean.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    assert_eq!(
+        overview["data"]["time_base"], "run_virtual_minute",
+        "{overview}"
+    );
+    let flow = call(
+        &lean,
+        "world.query",
+        json!({"operation":"mes.lean.read_work_order_flow",
+            "arguments":{"work_order":"ARRIVAL-1"}}),
+    )
+    .await;
+    assert_eq!(flow["ok"], true, "{flow}");
+    assert_eq!(flow["data"]["time_base"], "run_virtual_minute", "{flow}");
+    let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
+    assert!(!segments.is_empty(), "{flow}");
+    assert!(
+        segments.iter().all(|segment| {
+            matches!(
+                (segment["from_minute"].as_u64(), segment["until_minute"].as_u64()),
+                (Some(from), Some(until)) if from < until && until <= 10
+            ) && segment["stage"].is_string()
+        }),
+        "{flow}"
+    );
+    assert_eq!(
+        call(
+            &lean,
+            "world.query",
+            json!({"operation":"mes.lean.read_work_order_flow",
+                "arguments":{"work_order":"WO-1"}})
+        )
+        .await["code"],
+        "WORK_ORDER_NOT_FOUND"
     );
     assert_eq!(
         call(&host, "get_run", json!({"run_id":run})).await,
