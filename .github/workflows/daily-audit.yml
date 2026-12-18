@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verify design charter and generate task brief
+        run: node scripts/check-design-charter.mjs --brief >> "$GITHUB_STEP_SUMMARY"
       - run: npm ci
       - name: Resolve baseline and report changes
         env:

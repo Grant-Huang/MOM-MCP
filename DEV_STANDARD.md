@@ -1,5 +1,7 @@
 # MOM-MCP 开发规范
 
+开工、评审和部署前阅读[设计宪章](docs/DESIGN_CHARTER.md)。
+
 版本 v0.1。适用于人工与 Agent 的开发、验收、评审和发布。任务授权、项目特性和阶段验收共同界定交付范围。治理试点和平台证据由治理计划与登记表维护。 [交付入口](AGENTS.md) · [治理计划](docs/governance/GUARDRAIL_ADOPTION_PLAN.md) · [围栏登记表](docs/governance/guardrail-registry.toml)
 
 ## 产品与架构约束
