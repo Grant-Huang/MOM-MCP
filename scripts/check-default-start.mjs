@@ -142,6 +142,7 @@ try {
   await page.keyboard.press("Enter");
   await page.getByText(/查看与发布不匹配/).waitFor();
   phase = "follow the World Workspace link and reload with the selected snapshot";
+  await page.setViewportSize({width:1366,height:768});
   await Promise.all([
     page.waitForURL(url => url.pathname === "/world" && url.searchParams.get("snapshot") === id),
     page.getByRole("link",{name:"世界接入"}).click(),
