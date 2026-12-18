@@ -200,8 +200,8 @@ function bindingSummary(page) {
   const row = (title, id, source, time, capabilities) =>
     [title, ...[id,source,time,capabilities].map(value => escape(value ?? "未知"))];
   const rows = [
-    run ? row("实验运行", "R-" + run.plan.id.slice(0,12), targetLabel(run.plan.target),
-      `0 至 ${run.minute} 模拟分钟（计划 ${run.plan.minutes}）`, phases[run.phase]) : row("实验运行"),
+    run ? row("预热任务", "R-" + run.plan.id.slice(0,12), targetLabel(run.plan.target),
+      `0 至 ${run.minute} 模拟分钟（计划 ${run.plan.minutes}）`, phases[run.phase]) : row("预热任务"),
     data ? row("查看快照", "S-" + page.snapshot.slice(0,12), data.source,
       `${data.from} 至 ${data.until}`, "运营指标、异常明细") : row("查看快照"),
   ];
@@ -218,7 +218,7 @@ function bindingSummary(page) {
   const published = !publication && !adapter?.binding ? "发布绑定未知" : !data || !publication ? "查看与发布是否匹配未知" :
     "查看与发布不匹配（本地验收快照与授权工单快照）";
   return `<section class="stack" aria-label="来源与范围">
-    <p>当前或最近实验与查看快照：${local} · ${published}</p>
+    <p>当前或最近预热任务与查看快照：${local} · ${published}</p>
     ${table(["对象","标识","来源","时间范围","状态与能力"],rows)}
     <small>预热和查看快照不会改变对外授权。发布信息仅对应本机联合启动的监听服务。</small></section>`;
 }

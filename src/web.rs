@@ -317,7 +317,7 @@ pub async fn serve(
     let state = Bridge {
         db,
         control_tools,
-        settings: settings_service,
+        settings: settings_service.clone(),
         production,
         executable: std::env::current_exe()?,
         ui,
@@ -472,7 +472,7 @@ pub async fn serve(
         .route("/api/call", post(call))
         .with_state(state);
     let app = if let Some(workbench) = workbench {
-        app.merge(workbench.router(ui))
+        app.merge(workbench.router(ui, settings_service))
     } else {
         app.route(
             "/",

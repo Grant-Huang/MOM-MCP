@@ -27,6 +27,12 @@ def save_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def publish(path, value):
+    staging = path.with_suffix(".tmp")
+    save_json(staging, value)
+    staging.replace(path)
+
+
 @contextmanager
 def mcp(binary, *arguments):
     with subprocess.Popen(
@@ -88,27 +94,7 @@ def successful(call, tool, **arguments):
 
 
 def scenario():
-    definition = json.loads((ROOT / "fixtures/wa-cnc.json").read_text())
-    definition.update(scenario_id=SCENARIO, title="W-A · 七天运营分析")
-    definition["model_parameters"] = {
-        "asset": "VMC-01", "stop_on_alarm": True,
-        "alarm_delay": {"distribution": "truncated_normal", "mean_minutes": 250,
-                        "standard_deviation_minutes": 65, "min_minutes": 60},
-        "repair_delay": {"distribution": "truncated_normal", "mean_minutes": 20,
-                         "standard_deviation_minutes": 5, "min_minutes": 5},
-    }
-    definition["manufacturing"].update(equipment_events=True, initial_stock=2550)
-    definition["capabilities"].append("request_maintenance")
-    definition["event_rules"] = [
-        {"event": "work_order_arrival", "delay": {
-            "distribution": "truncated_normal", "mean_minutes": 35,
-            "standard_deviation_minutes": 7, "min_minutes": 16,
-        }},
-        {"event": "receipt_arrival", "repeat": False, "delay": {
-            "distribution": "uniform", "min_minutes": 9519.1, "max_minutes": 9519.2,
-        }},
-    ]
-    return definition
+    return json.loads((ROOT / "fixtures/wa-weekly-analysis.json").read_text())
 
 
 def configure_shifts(binary, database, definition, shift_hours=None):
@@ -135,7 +121,7 @@ def configure_shifts(binary, database, definition, shift_hours=None):
 def read_events(call, run, after, through):
     records = []
     while after < through:
-        page = successful(call, "read_events", run_id=run, after=after, limit=100)
+        page = successful(call, "read_events", run_id=run, after=after, limit=min(100, through - after))
         events = page["events"]
         require(bool(events), ("missing event page", after, through))
         require(events[0]["cursor"] == after + 1, ("event cursor gap", after))
@@ -145,20 +131,38 @@ def read_events(call, run, after, through):
     return records
 
 
-def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, event_call=None):
+def open_run(call, scenario_id, seed, key, journal=None):
+    if journal and journal.exists():
+        base = json.loads(journal.read_text())
+    else:
+        base = successful(call, "open_scenario", scenario_id=scenario_id, version=1)["run_id"]
+        if journal:
+            publish(journal, base)
+    return successful(call, "open_from_base", run_id=base, seed=seed, idempotency_key=key)["run_id"]
+
+
+def advance_minute(call, run, minute, after, event_call=None):
+    result = successful(call, "advance_to", run_id=run, target_minute=minute)
+    require(result["committed_minute"] == minute, result)
+    return result, read_events(event_call or call, run, after, result["event_cursor"])
+
+
+def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, event_call=None,
+             journal=None, opening=None):
     with mcp(binary, "stdio", "--db", str(database), "--world-execute", *scope) as (call, _):
-        base = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)
-        run = successful(call, "open_from_base", run_id=base["run_id"], seed=seed,
-                         idempotency_key="week-seed")["run_id"]
+        run = open_run(call, SCENARIO, seed, "week-seed", journal / "base.json" if journal else None)
+        daily_path = journal / "daily.json" if journal else None
+        daily = json.loads(daily_path.read_text()) if daily_path and daily_path.exists() else []
+        recorded = daily[-1]["minute"] if daily else 0
+        opening = scenario()["manufacturing"]["initial_stock"] if opening is None else opening
+        committed = successful(call, "get_run", run_id=run)["clock"]
         after = 0
-        daily = []
         repair_requests = []
         started = time.monotonic()
         for minute in range(1, end + 1):
-            result = successful(call, "advance_to", run_id=run, target_minute=minute)
-            require(result["committed_minute"] == minute, result)
+            result, events = advance_minute(call, run, minute, after, event_call)
             cursor = result["business_cursor"]
-            for event in read_events(event_call or call, run, after, result["event_cursor"]):
+            for event in events:
                 if event["kind"] == "cnc_equipment_stopped" and minute < end:
                     asset = event["payload"]["asset"]
                     repair = successful(
@@ -169,14 +173,17 @@ def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, even
                     )
                     repair_requests.append({"minute": minute, "asset": asset, "accepted": repair["ok"]})
             after = result["event_cursor"]
-            if progress and (minute == end or minute % 60 == 0):
+            if progress and minute >= committed and (minute == end or minute % 60 == 0):
                 progress(minute)
-            if minute % DAY == 0 or minute == end:
+            if minute > recorded and (minute % DAY == 0 or minute == end):
+                require(minute >= committed, "Missing daily checkpoint before the committed minute")
                 with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
                     row = connection.execute("SELECT state FROM mes_runs WHERE run=?", (run,)).fetchone()
                     # The mock allocates the MES state only after its first business change.
-                    stock = json.loads(row[0])["stock"] if row else scenario()["manufacturing"]["initial_stock"]
+                    stock = json.loads(row[0])["stock"] if row else opening
                 daily.append({"minute": minute, "raw_stock": stock})
+                if daily_path:
+                    publish(daily_path, daily)
                 if not progress:
                     print(f"Committed day {minute // DAY}/{end // DAY} ({minute} minutes)", flush=True)
 
@@ -191,7 +198,7 @@ def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, even
         require(fork["run_id"] != run and fork["committed_minute"] == end, fork)
         for field in ("event_cursor", "business_cursor", "scenario_fingerprint"):
             require(fork[field] == snapshot[field], (field, fork, snapshot))
-        evidence = {"status": status, "snapshot": snapshot["snapshot_id"], "run_id": fork["run_id"], "restored_run": fork["run_id"],
+        evidence = {"status": status, "committed_run": run, "snapshot": snapshot["snapshot_id"], "run_id": fork["run_id"], "restored_run": fork["run_id"],
                     "daily": daily, "repair_requests": repair_requests,
                     "advance_seconds": round(time.monotonic() - started, 2)}
     return evidence
@@ -217,21 +224,34 @@ def verify_readback(binary, database, scope, evidence, *, end=END):
             require(page["next_after_minute"] > after, page)
             after = page["next_after_minute"]
         require([minute for minute, _ in points] == list(range(1, end + 1)), "trend has gaps")
+        require(successful(call, "get_run", run_id=run) == status, "Readback changed the restored run")
     evidence["trend"] = points
 
 
-def prepare_run(binary, output, *, definition=None, shift_hours=None):
+def prepare_run(binary, output, *, definition=None, shift_hours=None, frozen=None):
     database = output / "runs.sqlite"
     settings = output / "settings.sqlite"
-    if definition is None:
-        definition = scenario()
-    path = output / "scenario.json"
-    save_json(path, definition)
-    subprocess.run([str(binary), "register-scenario", "--db", str(database), "--file", str(path)],
-                   check=True)
-    configure_shifts(binary, settings, definition, shift_hours)
-    scope = ["--production-site", "SITE-A", "--production-settings-db", str(settings),
-             "--production-start", START]
+    definition = definition if definition is not None else scenario()
+    start = START
+    site = "SITE-A"
+    if frozen is not None:
+        definition = frozen["scenario"]
+        start = frozen["start"]
+        site = frozen["settings"]["site_id"]
+        settings = output.parent / "settings.sqlite"
+        require(settings.is_file(), "Frozen settings database is missing")
+    if not database.exists():
+        path = output / "scenario.json"
+        publish(path, definition)
+        staging = output / "runs.preparing.sqlite"
+        staging.unlink(missing_ok=True)
+        subprocess.run([str(binary), "register-scenario", "--db", str(staging), "--file", str(path)],
+                       check=True)
+        if frozen is None:
+            configure_shifts(binary, settings, definition, shift_hours)
+        staging.replace(database)
+    scope = ["--production-site", site, "--production-settings-db", str(settings),
+             "--production-start", start]
     return database, scope
 
 def main():
