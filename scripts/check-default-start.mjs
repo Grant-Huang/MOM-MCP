@@ -74,6 +74,8 @@ try {
   assert.deepEqual(await (await fetch(web+"/api/preheat/jobs")).json(),[]);
   assert.equal((await fetch(mcp+"/")).status,404);
   assert.equal((await fetch(mcp+"/api/preheat/jobs")).status,404);
+  assert.equal((await fetch(mcp+"/api/experiments")).status,404);
+  assert.equal((await fetch(mcp+"/lab")).status,404);
   assert.equal((await fetch(mcp+"/ui.css")).status,404);
   assert.equal((await fetch(web+"/ui/fonts/not-a-font.woff2")).status,404);
   assert.equal((await fetch(web+"/settings")).status,404);
@@ -124,7 +126,13 @@ try {
   await page.reload();
   await page.getByLabel("运行快照").selectOption(id);
   await page.getByText(/查看与发布不匹配/).waitFor();
-  await page.getByRole("link",{name:"世界接入"}).click();
+  await Promise.all([
+    page.waitForURL(url => {
+      const [view, query] = url.hash.slice(1).split("?");
+      return view === "world" && new URLSearchParams(query).get("snapshot") === id;
+    }),
+    page.getByRole("link",{name:"世界接入"}).click(),
+  ]);
   await page.reload();
   await page.getByText(/查看与发布不匹配/).waitFor();
   const summary = page.getByRole("region",{name:"来源与范围"});
@@ -135,6 +143,23 @@ try {
   for (const secret of [credential, scratch, root, "WO-123"]) {
     assert.ok(!(await page.locator("body").innerText()).includes(secret));
     assert.ok(!JSON.stringify(publication).includes(secret));
+  }
+  const labId = "1".repeat(32);
+  const lab = async (path, body) => {
+    const response = await fetch(web + "/api/experiments" + path, {method:"POST",
+      headers:{"content-type":"application/json","x-mom-workbench":"1"},body:JSON.stringify(body)});
+    assert.equal(response.status,200);
+  };
+  await lab("", {id:labId,name:"发布隔离",factory:{kind:"sample"},scenario:"wa-weekly-analysis",minutes:1,seed:43,initial_stock:0});
+  await lab("/" + labId + "/archive", {});
+  await page.goto(web + "/lab?id=" + labId);
+  await page.getByText("已归档",{exact:true}).waitFor();
+  assert.deepEqual(await (await fetch(web+"/api/preheat/publication")).json(),publication);
+  const discovered = await exchange(mcp,"/MCP",credential,publicHost,"tools/list",{});
+  const publicTools = JSON.parse(discovered.body).result.tools;
+  assert.ok(publicTools.length > 0);
+  for (const field of ["seed","initial_stock","model_version","input_fingerprint","/lab"]) {
+    assert.ok(!JSON.stringify(publicTools).includes(field), field);
   }
   assert.deepEqual(await query(),before);
   pair.child.kill();
