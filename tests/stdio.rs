@@ -22453,6 +22453,51 @@ async fn assert_mes_world_http(
         call_http(&client, "world.query", shift_args.clone()).await,
         *expected_capacity
     );
+    let lean = call_http(
+        &client,
+        "world.query",
+        json!({"operation":"mes.lean.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(lean["ok"], true, "{lean}");
+    assert_eq!(lean["data"]["time_base"], "run_virtual_minute");
+    for stage in ["processing", "waiting_quality"] {
+        assert!(
+            lean["data"]["waiting"]["by_activity_minutes"][stage]
+                .as_u64()
+                .is_some_and(|minutes| minutes > 0),
+            "{lean}"
+        );
+    }
+    let orders = call_http(
+        &client,
+        "world.query",
+        json!({"operation":"mes.planning.read_orders","arguments":{"view":"all"}}),
+    )
+    .await;
+    let completed = orders["data"]["items"]
+        .as_array()
+        .expect("planning listed manufacturing orders")
+        .iter()
+        .find(|order| order["qualified_minute"].is_u64())
+        .unwrap_or_else(|| panic!("No inspected order in {orders}"));
+    let flow = call_http(
+        &client,
+        "world.query",
+        json!({"operation":"mes.lean.read_work_order_flow","arguments":{"work_order":completed["work_order"]}}),
+    )
+    .await;
+    assert_eq!(flow["ok"], true, "{flow}");
+    assert_eq!(flow["data"]["time_base"], "run_virtual_minute");
+    let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
+    assert!(
+        segments.iter().any(|segment| {
+            segment["stage"] == "waiting_quality"
+                && segment["from_minute"].as_u64().unwrap()
+                    < segment["until_minute"].as_u64().unwrap()
+        }),
+        "{flow}"
+    );
     let mut cross_run = shift_args.clone();
     cross_run["arguments"]["run_id"] = json!("other");
     assert_eq!(
@@ -22526,7 +22571,7 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     let settings = settings.to_str().unwrap();
     configure_wa_site_a(settings).await;
 
-    let mut definition = wa_device_fault_definition("wa-world-desktops");
+    let mut definition = wa_device_fault_definition("wa-shift-capacity-world-desktops");
     definition["model_parameters"] = json!({"alarm_enabled":false});
     definition["manufacturing"]["initial_stock"] = json!(80);
     definition["manufacturing"]["machining_duration_minutes"] = json!(4);
@@ -22539,7 +22584,6 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     });
     definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":8}]}});
     definition["equipment_facts"] = json!({"devices":{"VMC-01":{},"VMC-02":{},"VMC-03":{}}});
-    definition["work_order_stages"] = json!(true);
     definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
     definition["production_flow"]["work_centers"][0]["line"] = json!("LINE-A");
     definition["capabilities"]
@@ -22551,6 +22595,11 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         "product":"FRAME","routing_version":"route-1","demand_quantity":10,
         "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
     }]);
+    let mut disabled = definition.clone();
+    disabled["scenario_id"] = json!("wa-shift-capacity-lean-disabled");
+    disabled["work_order_stages"] = json!(false);
+    let registered = register_definition(&db, disabled);
+    assert!(registered.status.success(), "{registered:?}");
     let registered = register_definition(&db, definition);
     assert!(registered.status.success(), "{registered:?}");
 
@@ -22574,7 +22623,8 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         .concat(),
     )
     .await;
-    let run = open(&host, "wa-world-desktops").await;
+    let run = open(&host, "wa-shift-capacity-world-desktops").await;
+    let disabled = open(&host, "wa-shift-capacity-lean-disabled").await;
     let sparse = open(&host, "wa-cnc").await;
     let item = call(
         &host,
@@ -22612,12 +22662,13 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         )
         .await
     };
-    let (lean_only, full, sparse) = tokio::join!(
+    let (lean_only, full, sparse, disabled) = tokio::join!(
         bind(&run, &["--world-lean-analysis"]),
         bind(&run, &flags),
         bind(&sparse, &flags),
+        bind(&disabled, &["--world-lean-analysis"]),
     );
-    for (client, enabled) in [(&lean_only, 2), (&full, 18), (&sparse, 7)] {
+    for (client, enabled) in [(&lean_only, 2), (&full, 18), (&sparse, 7), (&disabled, 0)] {
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), 4);
         assert!(tools.iter().all(|tool| tool.name.starts_with("world.")));

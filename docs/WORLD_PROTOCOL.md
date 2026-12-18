@@ -164,6 +164,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 计划 | `--world-planning-analysis` | 制造运行登记了 `analysis_plan.due`。趋势另需自动检验与已提交逐分钟历史。 | `mes.planning.read_overview`、`mes.planning.read_orders`、`mes.planning.read_changes`、`mes.production.read_trend` |
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 
+新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
+
 查询沿用已授权的冻结站点和唯一运行，参数只接受卡片公布的业务字段。附带 `run_id` 或站点参数会被拒绝。成功回包在 `data` 中返回原业务数据和 `time_base: "run_virtual_minute"`，分页沿用回包中的游标和水位。精益总览的设备、质量、库存、交期与在制汇总仅使用同一连接已授权的域，未获得的证据在 `gaps` 中标明。阶段下钻使用计划 `work_in_process` 或 `backlog` 返回的实例工单号。
 
 受信推进、写入和快照操作使用部署方私有执行入口。 [部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#3-agentpod-接入统一-mes-世界入口) · [P25-56 验收](acceptance/P25.md#制造运营桌面的统一读取)
