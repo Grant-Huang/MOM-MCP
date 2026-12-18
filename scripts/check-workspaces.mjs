@@ -77,6 +77,10 @@ try {
     await page.getByRole("link", {name:"继续世界接入", exact:true}).waitFor();
     await page.getByRole("link", {name:"创建工厂模型", exact:true}).click();
     await page.getByText(/登记设备/).waitFor();
+    const modelContext = page.getByRole("complementary",{name:"当前上下文"});
+    await modelContext.getByText("内置模拟",{exact:true}).waitFor();
+    await modelContext.getByText("来源与证据",{exact:true}).click();
+    await modelContext.getByText(/尚无运行时钟/).waitFor();
     await page.getByText(/本站点设置未启用/).waitFor();
     await page.getByRole("link", {name:"使用场景模板"}).click();
     await page.getByRole("heading", {name:"内置场景模板"}).waitFor();
