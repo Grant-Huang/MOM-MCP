@@ -40,7 +40,7 @@ const CONFLICT: Error = Error(StatusCode::CONFLICT, "EXPERIMENT_STATE_CONFLICT")
 const INVALID_ID: Error = Error(StatusCode::BAD_REQUEST, "INVALID_ID");
 
 fn storage(error: impl Into<anyhow::Error>) -> Error {
-    Error(internal(error.into()), "EXPERIMENT_STORAGE")
+    Error(internal(error.into()).status, "EXPERIMENT_STORAGE")
 }
 
 fn invalid(code: &'static str) -> Error {
@@ -451,7 +451,7 @@ async fn run(
     }
     let input = frozen_run(&experiment, request.group).map_err(storage)?;
     super::submit_plan(lab.workbench.clone(), plan, folder, Some(input))
-        .map_err(|status| Error(status, "RUN_NOT_STARTED"))
+        .map_err(|error| Error(error.status, "RUN_NOT_STARTED"))
 }
 
 async fn resume(

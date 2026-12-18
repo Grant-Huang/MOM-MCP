@@ -141,6 +141,10 @@ input, select, textarea { min-width: 0; width: 100%; border: 1px solid #cbd5e1; 
 .choice input { width: auto; accent-color: var(--accent) }
 .choice.unavailable { cursor: not-allowed; background: #f1f5f9; color: #64748b }
 .choice.unavailable input { cursor: not-allowed }
+.confirm { display: grid; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper) }
+.confirm dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px; margin: 0 }
+.confirm dt { color: var(--muted); font-weight: 600 }
+.confirm dd { margin: 0; overflow-wrap: anywhere }
 .run-panel { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--paper) }
 .run-panel ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); list-style: none; padding: 0; margin: 10px 0; gap: 5px }
 .run-panel li:not([class]) { background: #eef2f7 }

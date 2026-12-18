@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -42,18 +42,51 @@ try {
     assert.fail("Did not observe " + phases.join(" or ") + " for " + id);
   };
   const known = {id:"a".repeat(32), minutes:1440, seed:43, target:"odoo"};
-  const post = async (plan, headers = {}) => {
+  // Every submit goes through the verified preview first; the page also echoes
+  // the target revision it confirmed (#430), which direct callers may omit.
+  const post = async (body, headers = {}) => {
     const options = {method:"POST",headers:{"content-type":"application/json","x-mom-workbench":"1",...headers}};
+    const {revision, ...plan} = body;
     const preview = await api("preview",{...options,body:JSON.stringify(plan)});
     if (!preview.ok) return preview;
     const {confirmation} = await preview.json();
-    return api("jobs",{...options,body:JSON.stringify({plan,confirmation})});
+    return api("jobs",{...options,body:JSON.stringify({plan,confirmation,revision})});
   };
-  assert.equal((await post(known)).status, 422);
-  assert.equal((await post({...known, target:"mock", minutes:20160 - 240 + 1})).status, 422);
+  const code = async promise => (await (await promise).json()).error;
+  const jobFolders = async () => (await readdir(join(root, "jobs"), {withFileTypes: true}))
+    .filter(entry => entry.isDirectory() && /^[a-f0-9]{32}$/.test(entry.name)).length;
+  const refused = async (body, status, error) => {
+    const response = await post(body);
+    assert.equal(response.status, status);
+    assert.equal(await code(Promise.resolve(response)), error);
+  };
+  assert.equal(await jobFolders(), 0);
+  // Unconfigured isolation target, production-style target and over-budget minutes all refuse
+  // with a named reason, and none of them writes a job folder (#430).
+  await refused(known, 422, "TARGET_UNCONFIGURED");
+  await refused({...known, target:"production"}, 422, "TARGET_UNSUPPORTED");
+  await refused({...known, target:"mock", minutes:20160 - 240 + 1}, 422, "MINUTES_OUT_OF_RANGE");
+  assert.equal(await jobFolders(), 0, "refused submits must not create job folders");
+  const advertised = await (await api("targets")).json();
+  assert.deepEqual(advertised, {mock:true, odoo:false, openmes:false, revision:advertised.revision});
+  assert.match(advertised.revision, /^[0-9a-f]{16}$/);
+  // A confirmation made against a changed target list is refused, not silently re-targeted.
+  const stale = await post({...known, target:"mock", revision:"0".repeat(16)});
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), {error:"TARGET_CONFIG_CHANGED",
+    reason:"写入目标配置在页面核对后发生了变化。",
+    remedy:"请刷新目标列表并重新核对写入目标后提交；系统不会自动切换目标。"});
+  assert.equal(await jobFolders(), 0);
   const invalid = await post({...known, id:"invalid", target:"mock"});
   assert.equal(invalid.status, 400);
-  assert.deepEqual(await invalid.json(), {error:"INVALID_PLAN_ID"});
+  const invalidBody = await invalid.json();
+  assert.equal(invalidBody.error, "INVALID_PLAN_ID");
+  assert.match(invalidBody.reason, /32 位小写十六进制/);
+  assert.match(invalidBody.remedy, /重新提交/);
+  for (const path of ["jobs/invalid", "snapshots/invalid"]) {
+    assert.equal((await api(path)).status, 400);
+    assert.equal((await (await api(path)).json()).error, "INVALID_PLAN_ID");
+  }
   const crossOrigin = await post({...known, target:"mock"}, {origin:"https://other.invalid"});
   assert.equal(crossOrigin.status, 403);
   assert.deepEqual(await crossOrigin.json(), {error:"ORIGIN_MISMATCH"});
@@ -94,13 +127,26 @@ try {
   for (const target of ["Odoo","OpenMES"]) {
     assert.ok(await page.getByRole("radio",{name:new RegExp(target)}).isDisabled());
   }
+  // The submit flow reads target, parameters, confirmation, submit: DOM, layout
+  // and keyboard focus share that order, and the button names the target (#430).
+  const tops = () => page.evaluate(() => ["target-heading","params-heading","confirm-heading","submit-run"]
+    .map(id => document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN));
+  const desktopTops = await tops();
+  assert.ok(desktopTops.every((top, index) => index === 0 || top > desktopTops[index - 1]), desktopTops.join(","));
+  await page.getByText("写入影响", {exact:true}).waitFor();
+  await page.getByLabel("天",{exact:true}).fill("2");
+  await page.getByText("共 2880 模拟分钟").waitFor();
   await page.getByLabel("天",{exact:true}).fill("1");
+  await page.getByText("共 1440 模拟分钟").waitFor();
   const launch = page.getByRole("button",{name:"开始预热 · 内置模拟 MES"});
   assert.ok(await launch.isDisabled());
   await page.getByRole("button",{name:"核对写入计划"}).click();
   await page.getByText(/已核验写入 内置模拟 MES.*1440 分钟/).waitFor();
   await launch.click();
   await page.waitForURL(/#des\?job=[a-f0-9]{32}$/);
+  await page.getByText(/已提交 .* \/ 1440 模拟分钟/).waitFor();
+  await page.waitForFunction(() => document.getElementById("submit-run")?.disabled,
+    undefined, {timeout: 15_000});
   const id = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("job");
   const initial = await (await api("jobs/" + id)).json();
   assert.ok(["preparing","advancing"].includes(initial.phase));
@@ -140,6 +186,13 @@ try {
   await page.getByRole("link",{name:"返回所选快照"}).click();
   await page.getByLabel("运行快照").waitFor();
   assert.equal(await page.getByLabel("运行快照").inputValue(),id);
+  // Tablet: the confirm flow keeps its order and no horizontal scroll appears.
+  await page.setViewportSize({width:834,height:1112});
+  await page.goto(server.base + "/#des");
+  await page.getByRole("heading",{name:"选择写入目标"}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),834);
+  const tabletTops = await tops();
+  assert.ok(tabletTops.every((top, index) => index === 0 || top > tabletTops[index - 1]), tabletTops.join(","));
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   // The narrow-viewport sidebar state is applied by a matchMedia change handler,
@@ -159,6 +212,62 @@ try {
   await page.getByRole("heading",{name:"场景验收台"}).waitFor();
   await capture("05-mobile-acceptance");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  // 390×844 must show the write target long before the submit button (#430).
+  await page.goto(server.base + "/#des");
+  await page.getByRole("heading",{name:"选择写入目标"}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  const narrowTops = await page.evaluate(() => ["target-heading","submit-run"]
+    .map(id => document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN));
+  assert.ok(narrowTops[0] < 300 && narrowTops[0] < narrowTops[1], narrowTops.join(","));
+  // A target that goes away after the page confirmed it demands re-selection;
+  // the page never switches targets on its own. The stub plays the config change.
+  let advertisedStub = {mock:true, odoo:true, openmes:false, revision:"fedcba9876543210"};
+  await page.route("**/api/preheat/targets", route => route.fulfill({
+    headers:{"content-type":"application/json"}, body: JSON.stringify(advertisedStub)}));
+  await page.reload();
+  await page.getByRole("radio",{name:/Odoo/}).check();
+  await page.getByRole("button",{name:"开始预热 · Odoo · 隔离模拟"}).waitFor();
+  await page.getByText("已配置的隔离模拟库").waitFor();
+  advertisedStub = {mock:true, odoo:false, openmes:false, revision:"0123456789abcdef"};
+  await page.getByRole("button",{name:"核对写入计划"}).click();
+  await page.getByText("所选写入目标已失效或未配置").waitFor();
+  assert.equal(await page.getByRole("radio",{name:/内置模拟 MES/}).isChecked(), false,
+    "an expired target must not silently switch to the mock target");
+  assert.equal(await page.getByRole("radio",{name:/Odoo/}).isChecked(), false);
+  assert.ok(await page.getByRole("radio",{name:/Odoo/}).isDisabled());
+  const reselect = page.getByRole("button",{name:"重新选择写入目标后开始预热"});
+  await reselect.waitFor();
+  assert.equal(await reselect.isDisabled(), true);
+  await page.getByRole("radio",{name:/内置模拟 MES/}).check();
+  const mockButton = page.getByRole("button",{name:"开始预热 · 内置模拟 MES"});
+  await mockButton.waitFor();
+  await page.getByRole("button",{name:"核对写入计划"}).click();
+  await page.getByText(/已核验写入 内置模拟 MES/).waitFor();
+  assert.equal(await mockButton.isDisabled(), false);
+  assert.equal(await page.getByText("所选写入目标已失效或未配置").count(), 0);
+  // A stale confirmation revision is refused with the handling instruction, then a
+  // fresh confirmation submits.
+  await page.getByLabel("天",{exact:true}).fill("0");
+  await page.getByLabel("分钟",{exact:true}).fill("1");
+  await page.getByRole("button",{name:"核对写入计划"}).click();
+  await page.getByText(/已核验写入 内置模拟 MES.*1 分钟/).waitFor();
+  await mockButton.click();
+  await page.getByText("写入目标配置在页面核对后发生了变化").waitFor();
+  assert.equal(await page.getByRole("button",{name:"核对写入计划"}).isDisabled(), false);
+  // Following the refusal's instruction: the operator re-checks the target list
+  // (navigation refetches it) and reconfirms before the submit is accepted.
+  advertisedStub.revision = advertised.revision;
+  await page.getByRole("link",{name:"运行历史",exact:true}).click();
+  await page.getByRole("heading",{name:"验证中心"}).waitFor();
+  await page.getByRole("link",{name:"DES 设置与预热",exact:true}).click();
+  await page.getByRole("heading",{name:"选择写入目标"}).waitFor();
+  await page.getByRole("button",{name:"核对写入计划"}).click();
+  await page.getByText(/已核验写入 内置模拟 MES.*1 分钟/).waitFor();
+  await mockButton.click();
+  await page.waitForURL(/#des\?job=[a-f0-9]{32}$/);
+  const confirmed = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("job");
+  assert.equal(await waitPhase(confirmed, ["accepted","failed"]), "accepted");
+  await page.unroute("**/api/preheat/targets");
   const fonts = await page.evaluate(async () => {
     const families = ['DM Sans', 'Plus Jakarta Sans', 'JetBrains Mono'];
     return Promise.all(families.map(async family => (await document.fonts.load(`600 14px "${family}"`, "MOM-MCP 123")).length));
@@ -231,6 +340,8 @@ try {
   assert.equal((await api("snapshots/" + rejected.id)).status, 404);
   await page.goto(server.base + "/#des?job=" + rejected.id);
   await page.locator(".note.error").filter({hasText:"任务失败，快照不可用"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"核对写入计划"}).isDisabled(), false,
+    "a failed job stays resubmittable after a fresh confirmation");
   await page.route("**/api/preheat/jobs", route => route.abort());
   await page.getByRole("link",{name:"运行历史",exact:true}).click();
   await page.getByRole("alert").filter({hasText:"暂时无法读取运行数据"}).waitFor();

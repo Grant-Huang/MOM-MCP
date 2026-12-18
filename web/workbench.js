@@ -30,6 +30,16 @@ const state = {loading: true, jobs: [], evidence: null, job: null, pending: fals
   targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: sessionStorage.getItem("mom-preheat-target") ?? "mock"}};
 const externalTargets = {odoo: "Odoo", openmes: "OpenMES"};
 const targetLabel = target => externalTargets[target] ? `${externalTargets[target]} · 隔离模拟` : "Mock MES";
+// Mirror of the trusted submit limits: Mock minute grain inside the command budget,
+// configured isolation targets up to 7 days. The server revalidates both (#430).
+const mockLimit = 20160 - 240;
+const externalLimit = 7 * 1440;
+const limitFor = target => externalTargets[target] ? externalLimit : mockLimit;
+const targetValid = () => state.draft.target === "mock" || Boolean(state.targets[state.draft.target]);
+const draftMinutes = () => Number(state.draft.days) * 1440 + Number(state.draft.hours) * 60 + Number(state.draft.minutes);
+// Operator-facing name of a submit target inside the confirmation flow (#430);
+// run history and the binding summary keep the shorter targetLabel wording.
+const choiceName = target => target === "mock" ? "内置模拟 MES" : `${externalTargets[target]} · 隔离模拟`;
 const titles = {overview: "系统概览", home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", world: "业务域与来源", mcp: "MCP 接入"};
 const apiRoot = "/api/preheat";
 const headings = ["识别运行", "推进模拟时间", "读回与对账"];
@@ -194,28 +204,60 @@ function evidence(page) {
         format[page.topic](row).map(escape))) : `<p class="empty">${rows ? "这个快照内没有相关记录。" : "没有可核验的来源记录。"} </p>`}</section>`;
 }
 
+// Quote the write target, horizon, scope and impact before the operator commits (#430, C4).
+const writeImpacts = {
+  mock: "在本机隔离运行库生成工单、库存、批次与质检记录；不写入生产系统，也不改变对外发布授权。",
+  odoo: "写入已配置的 Odoo 隔离模拟库。库地址与凭据只保存在本机受信进程，不经过浏览器。",
+  openmes: "写入已配置的 OpenMES 隔离模拟库。库地址与凭据只保存在本机受信进程，不经过浏览器。",
+};
+
+function confirmSummary() {
+  const target = state.draft.target;
+  const valid = targetValid();
+  const minutes = draftMinutes();
+  const stale = !valid ? '<p class="note warning" role="alert">所选写入目标已失效或未配置。请重新选择写入目标后提交；不会自动切换到其他目标。</p>' : "";
+  const over = valid && !(minutes >= 1 && minutes <= limitFor(target)) ? `<p class="note warning" role="alert">${
+    externalTargets[target] ? `${externalTargets[target]} 隔离预热最长 7 天。` : "内置模拟 MES 逐分钟预热最长约 13 天 20 小时。"}请调整时长后再提交。</p>` : "";
+  const rows = [
+    ["写入目标", valid ? `${choiceName(target)} · ${externalTargets[target] ? "已配置的隔离模拟库" : "本机隔离运行库"}` : "无有效写入目标"],
+    ["时长", `${state.draft.days} 天 ${state.draft.hours} 小时 ${state.draft.minutes} 分钟（共 ${minutes} 模拟分钟）`],
+    ["范围", `固定 W-A 数控车间场景 · 0 至 ${minutes} 模拟分钟`],
+    ["写入影响", valid ? writeImpacts[target] : "选择有效写入目标后才能提交。"],
+  ];
+  return stale + `<dl>${rows.map(([title, detail]) => `<dt>${title}</dt><dd>${escape(detail)}</dd>`).join("")}</dl>` + over;
+}
+
+function submitLabel() {
+  return targetValid() ? `开始预热 · ${choiceName(state.draft.target)}` : "重新选择写入目标后开始预热";
+}
+
+function targetChoices() {
+  return `<label class="choice"><input form="preheat-form" type="radio" name="target" value="mock" ${state.draft.target === "mock" ? "checked" : ""}><strong>内置模拟 MES</strong><span class="pill info">本机隔离</span></label>
+    ${Object.entries(externalTargets).map(([target, name]) => `<label class="choice ${state.targets[target] ? "" : "unavailable"}">
+      <input form="preheat-form" type="radio" name="target" value="${target}" ${state.targets[target] ? "" : "disabled"}
+        ${state.draft.target === target && state.targets[target] ? "checked" : ""}>
+      <strong>${name}</strong><span class="pill ${state.targets[target] ? "info" : "neutral"}">${state.targets[target] ? "隔离模拟" : "未配置隔离库"}</span></label>`).join("")}
+    <label class="choice unavailable"><input type="radio" name="target" disabled><strong>Carbon</strong><span class="pill neutral">写入待接入</span></label>`;
+}
+
 function des() {
   const input = (name, label, max) => `<label class="field">${label}<input name="${name}" type="number" min="0" max="${max}" step="1" required value="${escape(state.draft[name])}"></label>`;
-  const choices = Object.entries({mock:"内置模拟 MES", ...externalTargets}).map(([target,name]) => {
-    const configured = target === "mock" || state.targets[target];
-    return `<label class="choice ${configured ? "" : "unavailable"}">
-      <input type="radio" name="target" value="${target}" ${configured ? "" : "disabled"}
-        ${state.draft.target === target ? "checked" : ""}>
-      <strong>${name}</strong><span class="pill neutral">${target === "mock" ? "本机任务库" :
-        configured ? "隔离库待核验" : "未配置隔离库"}</span></label>`;
-  }).join("");
+  // DOM, visual and keyboard order all follow: target, parameters, confirmation, submit.
   return heading("DES 设置与预热","模拟实验室 · 准备 W-A 的模拟数据并生成验收快照。",link("运行历史","#verify")) +
-    `<div class="grid columns"><form class="card stack" id="preheat-form">
-      <fieldset><legend>工厂与写入环境</legend><p>W-A · 内置模拟或获准隔离测试</p>
-        <fieldset class="choices"><legend>本次写入目标</legend>${choices}</fieldset></fieldset>
-      <fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
-      ${input("seed","随机种子",4294967295)}
-      <section class="stack" aria-label="写入核对">
+    `<div class="grid columns"><div class="stack">
+      <section class="card stack" aria-labelledby="target-heading"><h2 id="target-heading">选择写入目标</h2>
+        <div class="choices" role="group" aria-labelledby="target-heading" id="target-choices">${targetChoices()}</div>
+        <p class="muted">每个任务写入各自的隔离运行库。未配置的目标保持不可选；目标失效后需要重新选择，不会自动切换。</p></section>
+      <form class="card stack" id="preheat-form" aria-labelledby="params-heading">
+        <h2 id="params-heading">设置参数</h2><fieldset class="duration"><legend>预热时长</legend>${input("days","天",13)}${input("hours","小时",23)}${input("minutes","分钟",59)}</fieldset>
+        ${input("seed","随机种子",4294967295)}
+        <p class="muted">内置模拟 MES 最长约 13 天 20 小时（逐分钟推进受受信命令预算约束；更长需粗档）。Odoo、OpenMES 与 Carbon 隔离场景最长 7 天（Carbon 写入待接入）。</p></form>
+      <section class="card stack" aria-labelledby="confirm-heading"><h2 id="confirm-heading">核对并提交</h2>
+        <div class="confirm" id="submit-confirm" aria-live="polite">${state.loading ? '<p class="muted" role="status">正在读取目标配置</p>' : confirmSummary()}</div>
         <p id="plan-summary">核验后显示写入范围与影响。</p>
         <div class="actions"><button class="secondary" type="button" id="preview-run">核对写入计划</button>
-          <button class="primary" type="submit" id="submit-run" disabled>开始预热</button></div>
-        <span class="note form-feedback" id="form-status" role="status"></span>
-      </section></form>
+          <button class="primary" type="submit" form="preheat-form" id="submit-run" ${state.loading ? "disabled" : ""}>${state.loading ? "开始预热" : submitLabel()}</button>
+          <span class="note form-feedback" id="form-status" role="status"></span></div></section></div>
       <section class="card stack" id="job-progress" aria-label="运行状态">${jobPanel(null)}</section></div>`;
 }
 
@@ -359,7 +401,8 @@ function api(path, options) {
 
 async function json(path, options) {
   const response = await fetch(path, {...options, cache: "no-store"});
-  if (!response.ok) throw Error(String(response.status));
+  if (!response.ok) throw Object.assign(Error(String(response.status)),
+    {status: response.status, body: await response.json().catch(() => null)});
   return response.json();
 }
 
@@ -472,6 +515,8 @@ async function navigate() {
     state.experiments = experiments;
     state.targets = targets;
     if (page.page === "des" && state.draft.target !== "mock" && !targets[state.draft.target]) {
+      // An unavailable selection is dropped, never silently switched: the confirm
+      // step asks for re-selection instead (#430).
       state.draft.target = "";
       sessionStorage.setItem("mom-preheat-target","");
       state.request = null;
@@ -514,15 +559,33 @@ function updateSubmit() {
   const button = $("#submit-run");
   if (!button) return;
   const name = state.draft.target === "mock" ? "内置模拟 MES" : externalTargets[state.draft.target];
-  const busy = state.loading || state.pending || Boolean(state.job && !terminal(state.job.phase));
-  button.textContent = name ? `开始预热 · ${name}` : "开始预热 · 请选择目标";
+  const summary = $("#submit-confirm");
+  if (summary && !state.loading) {
+    const html = confirmSummary();
+    // Progress polling re-runs this every 700ms; only touch the live region on a real change.
+    if (summary.dataset.rendered !== html) {
+      summary.dataset.rendered = html;
+      summary.innerHTML = html;
+    }
+  }
+  if (!state.loading) {
+    const label = submitLabel();
+    if (button.textContent !== label) button.textContent = label;
+  }
+  const busy = state.loading || state.pending || !targetValid()
+    || Boolean(state.job && !terminal(state.job.phase))
+    || !(draftMinutes() >= 1 && draftMinutes() <= limitFor(state.draft.target));
+  // The server-verified confirmation gates the submit; the client checks keep
+  // the button honest while the operator types (#430).
   button.disabled = busy || !state.approval;
+  const preview = $("#preview-run");
+  if (preview) preview.disabled = busy || !name;
   $("#preheat-form").querySelectorAll("fieldset, input[name=seed]").forEach(control => {
     control.disabled = state.pending;
   });
-  $("#preview-run").disabled = busy || !name;
-  $("#plan-summary").textContent = state.approval ?
-    `已核验写入 ${name} · ${state.approval.site} · ${environmentLabels[state.approval.environment][1]} · ${state.approval.destination} · ${state.approval.minutes} 分钟。 ${state.approval.impact}。` :
+  const planSummary = $("#plan-summary");
+  if (planSummary) planSummary.textContent = state.approval ?
+    `已核验写入 ${choiceName(state.draft.target)} · ${state.approval.site} · ${environmentLabels[state.approval.environment][1]} · ${state.approval.destination} · ${state.approval.minutes} 分钟。 ${state.approval.impact}。` :
     name ? `当前选择 ${name}。核验后显示写入范围与影响。` : "请选择可用的写入目标。";
 }
 
@@ -581,7 +644,8 @@ const writeHeaders = {"content-type":"application/json","x-mom-workbench":"1"};
 async function writeRequest(path, body) {
   const response = await fetch(apiRoot + path, {method:"POST",headers:writeHeaders,body:JSON.stringify(body)});
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(result.error ?? String(response.status));
+  if (!response.ok) throw Object.assign(Error(result.error ?? String(response.status)),
+    {status: response.status, body: result});
   return result;
 }
 const writeErrors = {
@@ -590,7 +654,13 @@ const writeErrors = {
   TARGET_CHANGED:"写入目标已改变，请重新选择并核对。",
   ISOLATION_UNVERIFIED:"无法核实当前隔离目标，请检查授权和连接后重新核对。",
   INVALID_TARGET_OR_DURATION:"请选择可用目标和有效时长。隔离预热最长 7 天。",
+  TARGET_UNCONFIGURED:"该目标未在本机配置或已下线，请重新选择写入目标。",
+  TARGET_UNSUPPORTED:"该写入目标不在允许范围内，请选择内置模拟 MES 或已配置的隔离目标。",
+  MINUTES_OUT_OF_RANGE:"时长超出该目标允许的范围，请调整后重新提交。",
+  TARGET_CONFIG_CHANGED:"写入目标配置在页面核对后发生了变化，请刷新目标列表并重新核对后提交。",
 };
+// The server names what happened and what to do next; quote it verbatim (#430).
+const quoted = error => error.body?.reason ? `${error.body.reason}${error.body.remedy}` : "";
 
 function clearUnverifiedTarget(error) {
   if (!["ISOLATION_UNVERIFIED","TARGET_CHANGED"].includes(error)) return;
@@ -598,7 +668,7 @@ function clearUnverifiedTarget(error) {
   state.request = null;
   state.draft.target = "";
   sessionStorage.setItem("mom-preheat-target","");
-  $("#preheat-form").querySelectorAll('input[name="target"]').forEach(target => { target.checked = false; });
+  document.querySelectorAll('#target-choices input[name="target"]').forEach(target => { target.checked = false; });
 }
 
 document.addEventListener("click",async event=>{
@@ -627,7 +697,7 @@ document.addEventListener("click",async event=>{
   } catch (error) {
     if (version === routeVersion && state.request === plan) {
       clearUnverifiedTarget(error.message);
-      momUI.feedback($("#form-status"), writeErrors[error.message] ?? "核对失败，请重试。", "error");
+      momUI.feedback($("#form-status"), quoted(error) || (writeErrors[error.message] ?? "核对失败，请重试。"), "error");
     }
   } finally {
     state.pending = false;
@@ -644,15 +714,31 @@ document.addEventListener("submit",async event=>{
   momUI.feedback($("#form-status"), "正在提交预热", "info");
   updateSubmit();
   try {
-    const {id} = await writeRequest("/jobs",{plan:state.request,confirmation:state.approval.confirmation});
+    const {id} = await writeRequest("/jobs",{plan:state.request,confirmation:state.approval.confirmation,
+      revision: state.targets.revision});
     state.request = null;
     state.approval = null;
     if (version === routeVersion) location.hash = `des?job=${encodeURIComponent(id)}`;
   } catch (error) {
-    if (version === routeVersion) {
-      if (["CONFIRMATION_STALE","INVALID_TARGET_OR_DURATION"].includes(error.message)) state.approval = null;
-      clearUnverifiedTarget(error.message);
-      momUI.feedback($("#form-status"), writeErrors[error.message] ?? "暂时无法确认提交，请重试。", "error");
+    if (version !== routeVersion) return;
+    const code = error.message;
+    const busy = error.status === 409;
+    // Quote the server's structured refusal; the local map only covers codes
+    // that can arrive without a structured body (network layer, proxies).
+    momUI.feedback($("#form-status"), quoted(error) || (writeErrors[code] ??
+      (busy ? "已有预热任务在运行，请到验证中心查看。" : "暂时无法确认提交，请重试。")),
+      busy || error.status === 422 ? "warning" : "error");
+    if (!["JOB_CONFLICT","IDEMPOTENCY_CONFLICT"].includes(code)) state.approval = null;
+    clearUnverifiedTarget(code);
+    if (["TARGET_UNCONFIGURED","TARGET_CONFIG_CHANGED","TARGET_UNSUPPORTED"].includes(code)) {
+      // The server refused the target itself. Refresh the list, clear the stale
+      // selection from the choices and require re-selection; never switch
+      // targets silently (#430).
+      state.request = null;
+      state.targets = await api("/targets").catch(() => state.targets);
+      const choices = $("#target-choices");
+      if (choices) choices.innerHTML = targetChoices();
+      updateSubmit();
     }
   } finally {
     state.pending = false;
