@@ -212,13 +212,15 @@ try {
   await page.getByRole("heading",{name:"场景验收台"}).waitFor();
   await capture("05-mobile-acceptance");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
-  // 390×844 must show the write target long before the submit button (#430).
+  // At 390×844 the write target must be visible without scrolling and lead the form (#430).
   await page.goto(server.base + "/#des");
   await page.getByRole("heading",{name:"选择写入目标"}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
-  const narrowTops = await page.evaluate(() => ["target-heading","submit-run"]
-    .map(id => document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN));
-  assert.ok(narrowTops[0] < 300 && narrowTops[0] < narrowTops[1], narrowTops.join(","));
+  const firstTarget = await page.getByRole("radio",{name:/内置模拟 MES/}).boundingBox();
+  assert.ok(firstTarget && firstTarget.y >= 0 && firstTarget.y + firstTarget.height <= 844,
+    "the first write target must be within the initial viewport");
+  const narrowTops = await tops();
+  assert.ok(narrowTops.every((top, index) => index === 0 || top > narrowTops[index - 1]), narrowTops.join(","));
   // A target that goes away after the page confirmed it demands re-selection;
   // the page never switches targets on its own. The stub plays the config change.
   let advertisedStub = {mock:true, odoo:true, openmes:false, revision:"fedcba9876543210"};
