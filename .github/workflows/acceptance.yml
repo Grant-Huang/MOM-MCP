@@ -27,6 +27,8 @@ jobs:
           python3 -B scripts/check_world_adapter.py
           node scripts/check-world-workspace.mjs
           node scripts/check-workbench-preheat.mjs
+          node scripts/check-simulation-lab.mjs
+          python3 -B scripts/check-preheat-receipt.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -103,6 +103,31 @@ pub(crate) fn version_snapshot(
         .transpose()?)
 }
 
+pub(crate) fn versions(db: &Connection, site: &str) -> anyhow::Result<Vec<i64>> {
+    let mut query = db.prepare(
+        "SELECT version FROM mes_settings_versions WHERE site_id = ?1 AND version > 1 ORDER BY version DESC",
+    )?;
+    let mut versions = query
+        .query_map([site], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    versions.push(1);
+    Ok(versions)
+}
+
+pub(crate) fn freeze(path: &std::path::Path, snapshot: &Value) -> anyhow::Result<()> {
+    let db = Connection::open(path)?;
+    init(&db)?;
+    db.execute(
+        "INSERT INTO mes_settings_versions (site_id, version, snapshot) VALUES (?1, ?2, ?3)",
+        params![
+            snapshot["site_id"].as_str(),
+            snapshot["active_version"].as_i64(),
+            snapshot.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn change(
     db: &mut Connection,
     name: &str,

@@ -61,10 +61,25 @@ python3 -B scripts/run_workbench_preheat.py target/workbench/seven-day \
   "$(pwd)/target/debug/mom-mcp" 10080 43
 ```
 
-查看新目录中的 `progress.json` 和 `evidence.json`，以及仅供受信方使用的运行数据库。手动 Worker 命令用来验证生成和对账，浏览器任务则由 Web 服务登记并签收。失败保留原始证据，重新提交会创建新任务和新运行库。Web 停止后工作进程通过父进程管道结束。重启时无终态回执的旧任务标记为中断，可以重新提交，已签收快照继续可用。发布与验收时保留经过审查的业务汇总，避免将完整运行库作为外部下载。
+查看新目录中的 `progress.json` 和 `evidence.json`，以及仅供受信方使用的运行数据库。手动 Worker 命令用来验证生成和对账，浏览器任务则由 Web 服务登记并签收。失败保留原始证据，重新提交会创建新任务和新运行库。Web 停止后工作进程通过父进程管道结束。重启时无终态回执的工作台任务标记为中断，可以使用新任务重新提交。已签收快照继续可用。发布与验收时保留经过审查的业务汇总，避免将完整运行库作为外部下载。
 
 [工作台设计](../ANALYSIS_WORKBENCH_DESIGN.md#本地-mock-mes-预热闭环) · [七天 W-A 基线](WEEKLY_DES_ANALYSIS.md) · [远程 MCP 验收](REMOTE_MCP.md)
 
+
+## 模拟实验室验收
+
+验收项 `SIMULATION-LAB-01` 通过真实浏览器和本机工作进程创建 W-A 基准组及库存干预组。进入左栏「模拟实验室」，选择工厂与设置版本，预览后冻结输入。运行两组后查看来源、时窗、差异与快照，复现基准组，再归档并重新打开实验。
+
+```sh
+cargo build --locked --bin mom-mcp --example analysis_snapshot
+node scripts/check-simulation-lab.mjs
+python3 -B scripts/check-preheat-receipt.py
+node scripts/check-default-start.mjs
+```
+
+浏览器测试使用两个实际发布的站点版本，验证旧版本继续生效、样例隔离、跨站点与缺版本拒绝、中断续跑与复现摘要一致。联合启动验收核对实验归档前后仍读到原发布，公开工具列表不包含实验控制输入。回执测试使用模拟来源，覆盖提交后断线且重复请求只读回同一份回执。原生 Odoo 和 OpenMES 回执另按后续隔离实例步骤验证。
+
+恢复和复现从实验室的任务记录操作。手动预热及原有工作台预热仍支持单次隔离运行，单次运行的快照展示在工作台验证中心。实验室、静态原型及待实现范围见[模拟实验室设计](../ANALYSIS_WORKBENCH_DESIGN.md#模拟实验室)。
 
 ## Odoo 隔离库预热
 
