@@ -61,18 +61,20 @@ def odoo_command():
         text=True).strip()
     require(re.fullmatch(r"[a-f0-9]{64}", identity), "Cannot identify the registered Odoo container")
     server = Path(__file__).with_name("odoo_preheat_server.py").read_text()
-    return ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", identity,
+    command = ["docker", "exec", "-i", "-e", f"MOM_PREHEAT_DB={database}", identity,
             "bash", "-c", 'exec 3<&0; exec runuser -u odoo -- odoo shell -c /run/sw06/odoo.conf '
             '-d "$MOM_PREHEAT_DB" --no-http <<<"$1"', "odoo-preheat", server]
+    return command, identity
 
 
 @contextmanager
 def bridge(folder, source="odoo", *, approved=None, inspect=False):
+    container_identity = None
     if source == "openmes":
         command = [os.environ.get("MOM_OPENMES_PREHEAT_PHP", "php"),
                    str(Path(__file__).with_name("openmes_preheat_server.php"))]
     else:
-        command = odoo_command()
+        command, container_identity = odoo_command()
     with (folder / f"{source}-worker.log").open("a") as log, subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
     ) as process:
@@ -87,7 +89,6 @@ def bridge(folder, source="odoo", *, approved=None, inspect=False):
         try:
             ready = reply()
             require(ready.get("ready") is True and ready.get("identity"), f"{source} rejected the simulation database")
-            container_identity = command[5] if source == "odoo" else None
             identity = hashlib.sha256(
                 json.dumps([source, container_identity, ready["identity"]]).encode()
             ).hexdigest()
