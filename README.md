@@ -20,7 +20,7 @@ python3 scripts/start_mom_mcp.py \
 ```
 
 - 「接入外部系统」和一级「世界接入」显示 MES、ERP 的来源、能力、发布和诊断。部署方用 `--binding` 启动获批来源，可同时指定独立 ERP 绑定。开发探针位于系统管理。参见[核验并发布绑定](docs/WORLD_PROTOCOL.md#世界接入工作空间)。
-- 首页和「世界接入」分别列出当前或最近实验、正在查看的验收快照和联合发布的工单快照。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
+- 各工作空间共用环境与来源栏。先看业务指标，按需展开「来源与证据」辨认实验、只读历史快照和独立发布。
 - 工作台默认在 `http://127.0.0.1:4173/`，左栏切换「实验验收」和「系统管理」，可进入预热、验证中心以及接入和场景验收。关于页（`/about`）与这些页面共用导航和样式，折叠状态在本浏览器保存。用 `--settings-site SITE-A` 启动 Web 时，后台会显示站点设置入口。预热目录和执行脚本自动配置，可用 `--preheat-dir` 和 `--preheat-worker` 覆盖。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)

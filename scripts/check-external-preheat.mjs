@@ -63,7 +63,7 @@ try {
   assert.equal(sample.repairs, 31);
   await page.screenshot({path: join(run, `02-${source}-accepted-24-hours.png`), fullPage: true});
   await page.getByRole("link", {name: "在首页查看此快照"}).click();
-  await page.locator(".context strong").filter({hasText:`${names[source]} · 隔离模拟`}).waitFor();
+  await page.getByRole("complementary",{name:"当前上下文"}).getByText(`${names[source]} · 隔离模拟`,{exact:false}).waitFor();
   await page.screenshot({path: join(run, `03-${source}-snapshot.png`), fullPage: true});
   await page.getByRole("link", {name: /设备停机/}).first().click();
   await page.getByRole("heading", {name: /设备停机记录/}).waitFor();

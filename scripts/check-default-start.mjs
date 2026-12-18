@@ -123,9 +123,19 @@ try {
   },id);
   await page.reload();
   await page.getByLabel("运行快照").selectOption(id);
+  const details = page.getByText("来源与证据",{exact:true});
+  const context = page.getByRole("complementary",{name:"当前上下文"});
+  await context.getByText("历史快照 · 只读").waitFor();
+  for (const viewport of [{width:1366,height:768},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),viewport.width);
+  }
+  await details.focus();
+  await page.keyboard.press("Enter");
   await page.getByText(/查看与发布不匹配/).waitFor();
   await page.getByRole("link",{name:"世界接入"}).click();
   await page.reload();
+  await details.click();
   await page.getByText(/查看与发布不匹配/).waitFor();
   const summary = page.getByRole("region",{name:"来源与范围"});
   const text = await summary.innerText();
@@ -151,6 +161,7 @@ try {
   ]);
   const nextWeb = await listen(replacement,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
   await page.goto(nextWeb + "/#world?snapshot=" + id);
+  await details.click();
   await summary.getByText("Odoo",{exact:true}).waitFor();
   assert.doesNotMatch(await summary.innerText(),/世界查询|OpenMES/);
   assert.notDeepEqual((await (await fetch(nextWeb+"/api/preheat/publication")).json()).id,publication.id);

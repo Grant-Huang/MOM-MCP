@@ -203,3 +203,15 @@ code { font-family: var(--font-code); background: #f1f5f9; padding: 1px 4px; bor
 .result .note:empty, .form-feedback:empty { display: none }
 .status-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 .workbench-evidence { margin-top: 14px }
+
+.scope-bar { margin: 12px 0 16px; border-bottom: 1px solid var(--line); display: grid; gap: 7px; padding: 0 0 8px }
+.scope-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: .875rem; overflow-wrap: anywhere }
+.scope-env { background: #e9eef3; color: #23364b; border-radius: 5px; padding: 3px 7px; font-weight: 650 }
+.scope-env.production { background: #e2f2ea; color: #144a35 }
+.scope-env.isolated { background: #fff0d7; color: #653a00 }
+.scope-env.simulated { background: #e4edff; color: #284b87 }
+.scope-bar summary { cursor: pointer; width: fit-content; padding: 3px 0; font-size: .875rem }
+.scope-bar summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.scope-bar details[open] > section { margin: 8px 0 }
+
+#workbench-context { max-width: 1430px; margin: auto; padding: 0 clamp(12px,3vw,32px) }

@@ -53,11 +53,21 @@ struct Progress {
 #[derive(Serialize)]
 struct Job {
     plan: Plan,
+    environment: &'static str,
+    site: &'static str,
     created: String,
     phase: String,
     minute: u32,
     written_minute: Option<u32>,
     audited_minute: Option<u32>,
+}
+
+fn environment(target: &str) -> &'static str {
+    match target {
+        "mock" => "simulated",
+        "odoo" | "openmes" => "isolated",
+        _ => "unverified",
+    }
 }
 
 type Reply<T> = Result<Json<T>, StatusCode>;
@@ -150,6 +160,8 @@ impl Workbench {
         });
         let created = read_json(&folder.join("created.json"))?.unwrap_or_default();
         Ok(Job {
+            environment: environment(&plan.target),
+            site: "W-A",
             plan,
             created,
             phase,
@@ -283,9 +295,22 @@ async fn snapshot(
     if status.as_deref() != Some("accepted") {
         return Err(StatusCode::NOT_FOUND);
     }
-    let evidence: Value = read_json(&folder.join("evidence.json"))
+    let mut evidence: Value = read_json(&folder.join("evidence.json"))
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let plan: Plan = read_json(&folder.join("plan.json"))
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let object = evidence
+        .as_object_mut()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    object.insert(
+        "context".into(),
+        json!({
+            "environment":environment(&plan.target), "site":"W-A", "historical":true,
+            "clock":{"kind":"virtual_minute","minute":plan.minutes},
+        }),
+    );
     Ok(Json(evidence))
 }
 
