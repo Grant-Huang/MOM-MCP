@@ -195,7 +195,7 @@ try {
     "--db","pilot.sqlite","--token-file",tokenFile,"--no-world-card-v1-2",
   ]);
   const nextWeb = await listen(replacement,"stdout",/at http:\/\/(127\.0\.0\.1:\d+)/);
-  await page.goto(nextWeb + "/#world?snapshot=" + id);
+  await page.goto(nextWeb + "/world?snapshot=" + id);
   await details.click();
   await summary.getByText("Odoo",{exact:true}).waitFor();
   assert.doesNotMatch(await summary.innerText(),/世界查询|OpenMES/);
