@@ -2,7 +2,7 @@
 
 ## 接入模式
 
-部署方执行 `target/debug/mom-mcp world-adapter --binding mes.json`。下列每行分别是一份完整 JSON 文件，路径相对启动目录。只接受一个 mes 字段，拒绝重复、混配、缺项。instance 为部署方分配的公开别名（1–64 位英文、数字、下划线或连字符），更换授权对象须换别名。
+部署方执行 `target/debug/mom-mcp world-adapter --binding mes.json`。下列每行分别是一份完整 JSON 文件，路径相对启动目录。每个文件只绑定一个业务域，拒绝重复、混配、缺项。instance 为部署方分配的公开别名（1–64 位英文、数字、下划线或连字符），更换授权对象须换别名。
 
 ```jsonl
 {"mes":{"kind":"snapshot","instance":"release-A","path":"fixtures/work-order-delay-demo.json"}}
@@ -12,7 +12,29 @@
 
 构建后执行 `python3 -B scripts/check_world_adapter.py`，脚本创建实际运行和临时 Odoo 替身并依次启动三份配置。外部读取无需 DES。运行的 desktops 可选 equipment、quality、warehouse、planning、lean，默认关闭。
 
-AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。运行使用 run_virtual_minute，提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 仍独立部署。
+AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。运行使用 run_virtual_minute，提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 使用独立绑定与令牌。
+
+### 世界接入工作空间
+
+从本机概览选择「接入外部系统」，或用一级导航「世界接入」。选择 MES 或 ERP，依次查看数据源、业务能力、字段映射、MCP 发布、连接诊断和核验记录。单独启动 Web 时，未配对的域显示未配置。独立部署和外部代理是否接通需另行核对。
+
+1. 部署方准备核准配置。MES 使用上面任一配置。ERP 另备一份 Odoo 配置和独立只读账号，示例如下。
+2. 运行候选预览，核查候选来源和新增、移除、仍保留的调用。保留操作也会使用新来源，管理员需复核影响范围。预览使用 stdio，没有公共监听器。
+3. 确认范围后由部署方启动联合监听。页面只读取状态。源端拒绝、来源离线和缺映射分别显示。若发布目标在 TLS 代理后，仍需用获授权身份复测实际路由。
+
+```json
+{"erp":{"instance":"plant-a-erp","url":"http://127.0.0.1:8070","database":"isolated_odoo","company_id":7,"token_env":"MOM_ODOO_ERP_TOKEN"}}
+```
+
+```sh
+python3 -B scripts/preview_world_binding.py candidate.json --current current.json
+python3 -B scripts/start_mom_mcp.py --binding candidate.json --token-file /run/secrets/mom-mes \
+  --erp-binding erp.json --erp-token-file /run/secrets/mom-erp --erp-port 4182
+```
+
+外部来源环境由部署方声明，默认隔离。生产环境须显式传入 `--environment production`。运行和快照分别显示模拟和历史。ERP 可省略。部署配对后，工作台后端从只读报告读取核验时间、公开别名、映射版本、工具与能力卡一致性及最近状态变化。快照核对已加载投影与发布发现。运行与 Odoo 另执行受限观察，丢弃业务明细。ERP 观察用于确认来源可读，各命名查询仍需用获准业务样本核验。报告只在本机 `GET /api/worlds` 提供，退出后临时记录随配对服务释放。探针仅用于系统管理下的开发验收。
+
+验收执行 `MOM_CHROMIUM=/usr/bin/chromium node scripts/check-world-workspace.mjs`。真实运行、脱敏快照与 Odoo 替身覆盖发现、允许与拒绝调用、MES/ERP 并行独立绑定、源端授权拒绝及离线。生产 ERP、MES 和公网代理需在部署环境验收。
 
 ### 独立来源与运维入口
 

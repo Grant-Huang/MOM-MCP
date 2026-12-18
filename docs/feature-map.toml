@@ -7,7 +7,7 @@ id = "ADAPTER-MES-BINDING-01"
 spec = "WORLD_PROTOCOL.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-tests = ["scripts/check_world_adapter.py", "tests/world_protocol.rs"]
+tests = ["scripts/check_world_adapter.py", "scripts/check-world-workspace.mjs", "tests/world_protocol.rs"]
 
 [[adapter_case]]
 id = "ADAPTER-WQ-01"

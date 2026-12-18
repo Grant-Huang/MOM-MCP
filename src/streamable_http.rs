@@ -136,6 +136,9 @@ pub(crate) async fn serve_with_ready(
         .route_layer(middleware::from_fn_with_state(digest, authorize))
         .layer(middleware::map_response(no_store));
     let listener = tokio::net::TcpListener::bind(listen).await?;
+    if std::env::var_os("MOM_EMIT_LISTENER").is_some() {
+        println!("{}", listener.local_addr()?.port());
+    }
     ready();
     eprintln!("MCP listening on {}/MCP", listener.local_addr()?);
     axum::serve(listener, app).await?;

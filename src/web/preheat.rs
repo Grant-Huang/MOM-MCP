@@ -140,6 +140,7 @@ impl Workbench {
             )
             .route("/api/preheat/jobs", get(jobs).post(submit))
             .route("/api/preheat/publication", get(publication))
+            .route("/api/worlds", get(worlds))
             .route("/api/preheat/targets", get(targets))
             .route("/api/preheat/jobs/{id}", get(job))
             .route("/api/preheat/snapshots/{id}", get(snapshot))
@@ -264,6 +265,32 @@ async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
             .filter(|job| job.plan.membership.is_none())
             .collect(),
     ))
+}
+
+async fn worlds() -> Json<Option<Value>> {
+    use std::io::Read;
+    let Some(report) = std::env::var_os("MOM_WORLD_REPORT") else {
+        return Json(None);
+    };
+    let snapshot = File::open(report).ok().and_then(|file| {
+        let age = file.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+        let mut report: Value = serde_json::from_reader(file.take(256 * 1024)).ok()?;
+        if age >= Duration::from_secs(30) {
+            for domain in report.as_object_mut()?.values_mut() {
+                domain["status"] = json!("unverified");
+                domain["published"] = json!(false);
+            }
+        }
+        Some(report)
+    });
+    Json(snapshot.or_else(|| {
+        let unavailable = json!({"status":"unverified"});
+        Some(if std::env::var_os("MOM_WORLD_HAS_ERP").is_some() {
+            json!({"mes":unavailable,"erp":unavailable})
+        } else {
+            json!({"mes":unavailable})
+        })
+    }))
 }
 
 async fn publication() -> Json<Option<mom_mcp::analysis_snapshot::Publication>> {

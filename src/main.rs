@@ -148,7 +148,7 @@ enum Mode {
         #[command(flatten)]
         production: production_settings::ProductionArgs,
     },
-    /// Serve the deployment's single authorized MES binding.
+    /// Serve the deployment's single authorized business-domain binding.
     WorldAdapter {
         #[arg(long)]
         binding: PathBuf,

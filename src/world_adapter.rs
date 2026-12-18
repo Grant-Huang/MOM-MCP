@@ -1,4 +1,4 @@
-//! One immutable deployment binding per MES connection. No fallback or fan-out.
+//! One immutable deployment binding per connection. No fallback or fan-out.
 use crate::{
     odoo_world::{OdooWorld, OdooWorldDomain},
     world::{DESCRIBE, OBSERVE, SUBSCRIBE},
@@ -20,7 +20,45 @@ use std::path::PathBuf;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
-    mes: Source,
+    mes: Option<Source>,
+    erp: Option<OdooBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OdooBinding {
+    instance: String,
+    url: String,
+    database: String,
+    company_id: u64,
+    token_env: String,
+}
+
+impl OdooBinding {
+    async fn serve(self, domain: OdooWorldDomain, http: Options) -> anyhow::Result<()> {
+        let reader = mom_external_adapter::external_http::OdooWorldReader::new(
+            &self.url,
+            self.database,
+            std::env::var(self.token_env)?,
+            self.company_id,
+        )
+        .map_err(|_| anyhow::anyhow!("Invalid Odoo binding"))?;
+        let tools: &[_] = match domain {
+            OdooWorldDomain::Mes => &[DESCRIBE, OBSERVE],
+            OdooWorldDomain::Erp => &[DESCRIBE, OBSERVE, "world.query"],
+        };
+        launch(
+            OdooWorld {
+                reader,
+                domain: Some(domain),
+            },
+            self.instance,
+            json!({"mode":"per_request"}),
+            tools,
+            http,
+        )
+        .await
+    }
 }
 
 #[derive(Deserialize)]
@@ -50,7 +88,12 @@ enum Source {
 
 pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
     let binding: Binding = serde_json::from_slice(&std::fs::read(path)?)?;
-    match binding.mes {
+    let source = match (binding.mes, binding.erp) {
+        (Some(source), None) => source,
+        (None, Some(source)) => return source.serve(OdooWorldDomain::Erp, http).await,
+        _ => anyhow::bail!("Exactly one business domain must be bound"),
+    };
+    match source {
         Source::Run {
             instance,
             db,
@@ -86,23 +129,14 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             company_id,
             token_env,
         } => {
-            let reader = mom_external_adapter::external_http::OdooWorldReader::new(
-                &url,
-                database,
-                std::env::var(token_env)?,
-                company_id,
-            )
-            .map_err(|_| anyhow::anyhow!("Invalid Odoo binding"))?;
-            launch(
-                OdooWorld {
-                    reader,
-                    domain: Some(OdooWorldDomain::Mes),
-                },
+            OdooBinding {
                 instance,
-                json!({"mode":"per_request"}),
-                &[DESCRIBE, OBSERVE],
-                http,
-            )
+                url,
+                database,
+                company_id,
+                token_env,
+            }
+            .serve(OdooWorldDomain::Mes, http)
             .await
         }
         Source::Snapshot { instance, path } => {
@@ -194,6 +228,19 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
             for operation in card["operations"].as_array_mut().unwrap() {
                 if let Some(op) = operation.as_object_mut() {
                     op.remove("tool");
+                    if let Some(limits) = op
+                        .get_mut("scope")
+                        .and_then(|scope| scope.get_mut("limits"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        for limit in limits {
+                            if matches!(limit["dimension"].as_str(), Some("database" | "company"))
+                                && let Some(fields) = limit.as_object_mut()
+                            {
+                                fields.remove("value");
+                            }
+                        }
+                    }
                 }
             }
             mom_mcp::mes_world::revise_card(card);

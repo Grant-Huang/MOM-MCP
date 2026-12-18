@@ -26,11 +26,11 @@ function phaseBadge(phase) {
 }
 
 const state = {loading: true, jobs: [], evidence: null, job: null, pending: false, request: null,
-  lastWork: "#home", lastAdmin: "#des", returnFromMcp: "#home",
+  lastWork: "#home", lastAdmin: "#des", returnFromWorld: "#home",
   targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: "mock"}};
 const externalTargets = {odoo: "Odoo", openmes: "OpenMES"};
 const targetLabel = target => externalTargets[target] ? `${externalTargets[target]} · 隔离模拟` : "Mock MES";
-const titles = {home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", mcp: "MCP 接入"};
+const titles = {home: "运营概览", evidence: "异常明细", des: "DES 设置与预热", verify: "验证中心", world: "世界接入"};
 const apiRoot = "/api/preheat";
 const headings = ["识别运行", "推进模拟时间", "读回与对账"];
 
@@ -41,6 +41,7 @@ function route() {
   return {
     page: Object.hasOwn(titles, page) ? page : "home",
     snapshot: params.get("snapshot"),
+    domain: params.get("domain"),
     job: params.get("job"),
     topic: Object.hasOwn(topics, topic) ? topic : "stock",
   };
@@ -89,7 +90,8 @@ function home(page) {
     <select id="choose-snapshot" ${state.loading ? "disabled" : ""}><option value="">请选择已验收快照</option>${choices.map(({plan})=>
       `<option value="${escape(plan.id)}" ${page.snapshot === plan.id ? "selected" : ""}>
       W-A · ${targetLabel(plan.target)} · ${plan.minutes} 分钟 · ${escape(plan.id.slice(0,8))}</option>`).join("")}</select></div>`;
-  const title = heading("车间运营概览", "本机实验验收 · 查看已对账的模拟运行和异常证据。", link("去后台预热", "#des"));
+  const title = heading("车间运营概览", "本机实验验收 · 查看已对账的模拟运行和异常证据。",
+    link("接入外部系统", "#world") + link("去后台预热", "#des"));
   if (state.loading) return title + selector + '<p class="note info" role="status">正在读取运行快照</p>';
   if (!data) return title + selector + bindingSummary(page) + `<section class="empty"><p>${choices.length ?
     "选择一份快照后查看运营指标。" : "暂无已验收快照。预热提交并对账通过后，快照会出现在这里。"}</p></section>`;
@@ -199,6 +201,7 @@ function bindingSummary(page) {
   const run = recent.find(job => !terminal(job.phase)) || recent[0];
   const data = state.evidence;
   const publication = state.publication;
+  const adapter = state.world?.mes;
   const row = (title, id, source, time, capabilities) =>
     [title, ...[id,source,time,capabilities].map(value => escape(value ?? "未知"))];
   const rows = [
@@ -211,10 +214,13 @@ function bindingSummary(page) {
     const digest = publication.id.map(byte => byte.toString(16).padStart(2,"0")).join("");
     rows.push(row("对外 MCP 发布", "P-" + digest, publication.source === "Unknown" ? "未知" : publication.source,
       "观测于 " + publication.observed_at, "工单查找、迟交证据" + (publication.world_query ? "、世界查询" : "")));
+  } else if (adapter?.binding) {
+    rows.push(row("对外 MCP 发布", adapter.binding, adapter.source, adapter.checked_at,
+      worldStatus[adapter.status][0]));
   } else rows.push(row("对外 MCP 发布"));
   const local = !run || !data ? "未知" : run.plan.id === page.snapshot ? "匹配" : "不匹配";
   // Local acceptance evidence and published work-order projections are distinct artifacts.
-  const published = !publication ? "发布绑定未知" : !data ? "查看与发布是否匹配未知" :
+  const published = !publication && !adapter?.binding ? "发布绑定未知" : !data || !publication ? "查看与发布是否匹配未知" :
     "查看与发布不匹配（本地验收快照与授权工单快照）";
   return `<section class="card stack" aria-label="来源与范围"><h2>来源与范围</h2>
     <p>当前或最近预热任务与查看快照：${local} · ${published}</p>
@@ -222,9 +228,53 @@ function bindingSummary(page) {
     <small>预热和查看快照不会改变对外授权。发布信息仅对应本机联合启动的监听服务。</small></section>`;
 }
 
-function mcp(page) {
-  return heading("MCP 接入","服务到服务的独立接入入口。",link("返回上一页",state.returnFromMcp)) + bindingSummary(page) +
-    '<section class="card stack"><h2>连接地址</h2><p><code>https://&lt;部署域名&gt;/MCP</code></p><p>兼容小写 /mcp。使用 Streamable HTTP 及部署方发放的集成令牌。</p></section>';
+const worldStatus = {
+  ready: ["已核验", "查看当前可用能力和发布范围。"],
+  unconfigured: ["未配置", "请部署方配置绑定并以联合启动方式运行。独立端点的状态在此页未知。"],
+  unauthorized: ["未授权", "请部署方核对集成身份及来源的读取授权。"],
+  missing_mapping: ["缺少映射", "请部署方核对能力卡和当前版本的业务映射。"],
+  offline: ["来源离线", "请核对当前来源及监听器。连接保持原绑定。"],
+  unverified: ["未核实", "请检查联合启动诊断，确认来源已响应。"],
+};
+const worldEnvironment = {production:"正式", isolated:"隔离", simulated:"模拟", historical:"历史"};
+
+function world(page) {
+  const rows = [["mes","MES",state.world?.mes], ["erp","ERP",state.world?.erp]];
+  const detailsLink = id => {
+    const params = new URLSearchParams({domain:id});
+    if (page.snapshot) params.set("snapshot",page.snapshot);
+    return "#world?" + params;
+  };
+  const selected = rows.find(([id]) => id === page.domain);
+  const overview = heading("世界接入", "部署方管理业务来源、语义映射和发布。此页为只读核验。",
+    '<button id="retry-data" type="button" class="secondary">刷新核验</button>');
+  const listing = table(["业务域","当前来源","环境","可用能力","状态","最后核验"], rows.map(([id,label,report]) => {
+    const [status] = worldStatus[report?.status ?? "unconfigured"];
+    return [link(label,detailsLink(id),"plain"), escape(report?.source ?? "未知"),
+      worldEnvironment[report?.environment] ?? "未知",
+      report?.status === "ready" ? report.operations.filter(op => op.status === "enabled").length : "未知",
+      state.loading ? "核验中" : status, escape(report?.checked_at ?? "无记录")];
+  }));
+  const guide = link("部署与核验步骤", "/docs/WORLD_PROTOCOL.md");
+  let detail = "";
+  if (selected) {
+    const [,label,report] = selected;
+    const [status,next] = worldStatus[report?.status ?? "unconfigured"];
+    const operations = report?.operations ?? [];
+    detail = `<div class="stack">
+      <section class="card stack"><h2>${label} 数据源</h2><p>${escape(report?.source ?? "未知")} · ${worldEnvironment[report?.environment] ?? "未知"}</p><p>绑定标识 ${escape(report?.binding ?? "未知")}</p></section>
+      <section class="card stack"><h2>业务能力</h2>${table(["操作","调用入口","状态"], operations.map(op =>
+        [escape(op.id),escape(op.tool),op.status === "enabled" ? "已映射" : "缺少映射"]))}</section>
+      <section class="card stack"><h2>字段映射</h2><p>版本 ${escape(report?.mapping_version ?? "未知")}</p>${table(["操作","能力卡声明字段"], operations.filter(op => op.fields.length).map(op =>
+        [escape(op.id),op.fields.map(escape).join("、")]))}</section>
+      <section class="card stack"><h2>MCP 发布</h2><p>${report?.published ? "本机授权监听已核验" : "发布绑定未知"}</p>
+      <p>使用部署方核准的绑定和集成身份访问 <code>/MCP</code>。外部代理由部署方另行核验。</p>${guide}</section>
+      <section class="card stack"><h2>连接诊断</h2><p role="status">${status}</p><p>${next}</p></section>
+      <section class="card stack"><h2>核验记录</h2>${table(["时间","状态"], (report?.audit ?? []).map(entry =>
+        [escape(entry.checked_at),worldStatus[entry.status][0]]))}</section></div>`;
+  }
+  return overview + `<div class="stack"><section class="card stack"><h2>业务域</h2>${listing}${guide}</section>
+    ${detail}${page.snapshot ? bindingSummary(page) : ""}${link("返回上一页",state.returnFromWorld)}</div>`;
 }
 
 async function api(path, options) {
@@ -234,14 +284,14 @@ async function api(path, options) {
 }
 
 function render(page) {
-  const view = page.page === "mcp" ? state.returnFromMcp.slice(1).split("?")[0] : page.page;
+  const view = page.page === "world" ? state.returnFromWorld.slice(1).split("?")[0] : page.page;
   const mode = ["des", "verify"].includes(view) ? "admin" : "work";
   const evidenceNav = $('[data-nav="evidence"]');
   evidenceNav.hidden = !page.snapshot;
   if (page.snapshot) evidenceNav.href = evidenceLink(page.snapshot, page.topic);
   const section = mode === "admin" ? "受信管理" : "实验验收";
   momUI.navigation(page.page, mode, `${section} / ${titles[page.page]}`);
-  $("#main").innerHTML = {home,evidence,des,verify,mcp}[page.page](page);
+  $("#main").innerHTML = {home,evidence,des,verify,world}[page.page](page);
 }
 
 let routeVersion = 0;
@@ -254,19 +304,25 @@ async function navigate() {
   if (["home","evidence"].includes(page.page)) state.lastWork = location.hash || "#home";
   state.loading = true;
   state.publication = null;
+  state.world = null;
   state.evidence = null;
   state.job = null;
   render(page);
 
   try {
-    const [jobs, targets, publication] = await Promise.all([api("/jobs"), api("/targets"),
-      ["home","mcp"].includes(page.page) ? api("/publication").catch(() => null) : null]);
+    const inWorld = page.page === "world";
+    const [jobs, targets, publication, worldReport] = await Promise.all([
+      inWorld ? api("/jobs").catch(() => []) : api("/jobs"),
+      inWorld ? api("/targets").catch(() => ({})) : api("/targets"),
+      ["home","world"].includes(page.page) ? api("/publication").catch(() => null) : null,
+      ["home","world"].includes(page.page) ? fetch("/api/worlds", {cache:"no-store"}).then(response => response.json()).catch(() => null) : null]);
     if (version !== routeVersion) return;
     state.publication = publication;
+    state.world = worldReport;
     state.jobs = jobs;
     state.targets = targets;
-    if (!targets[state.draft.target]) state.draft.target = "mock";
-    if (["home","evidence","mcp"].includes(page.page) && page.snapshot) {
+    if (!inWorld && !targets[state.draft.target]) state.draft.target = "mock";
+    if (["home","evidence","world"].includes(page.page) && page.snapshot) {
       const candidate = jobs.find(job => job.plan.id === page.snapshot && job.phase === "accepted");
       if (candidate) {
         const data = await api(`/snapshots/${encodeURIComponent(page.snapshot)}`);
@@ -337,17 +393,17 @@ async function updateJob(id, version) {
 }
 
 document.addEventListener("click", event=>{
-  const action = event.target.closest('a[data-view], [data-nav="mcp"], #retry-data');
+  const action = event.target.closest('a[data-view], [data-nav="world"], #retry-data');
   if (!action || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   if (action.id === "retry-data") {
     navigate();
   } else if (action.dataset.view) {
     location.hash = action.dataset.view === "admin" ? state.lastAdmin : state.lastWork;
-  } else if (route().page !== "mcp") {
-    state.returnFromMcp = location.hash || "#home";
+  } else if (route().page !== "world") {
+    state.returnFromWorld = location.hash || "#home";
     const selected = new URLSearchParams(state.lastWork.split("?")[1]).get("snapshot");
-    location.hash = selected ? `mcp?snapshot=${encodeURIComponent(selected)}` : "mcp";
+    location.hash = selected ? `world?snapshot=${encodeURIComponent(selected)}` : "world";
   }
 });
 document.addEventListener("change",event=>{
