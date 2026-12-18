@@ -127,11 +127,16 @@ try {
   browser = await chromium.launch({executablePath:process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage();
   await page.goto(web);
-  await page.waitForFunction(async id => {
-    const job = await (await fetch("/api/preheat/jobs/"+id)).json();
-    if (job.phase === "failed") throw Error("Preheat failed");
-    return job.phase === "accepted";
-  },id);
+  // Poll from Node: a waitForFunction whose page function is async resolves on
+  // its first evaluation (the Promise object is truthy), racing the worker.
+  let accepted = "";
+  for (let until = Date.now() + 180_000; accepted !== "accepted" && Date.now() < until;) {
+    const job = await (await fetch(web+"/api/preheat/jobs/"+id)).json();
+    assert.notEqual(job.phase,"failed","Preheat failed");
+    accepted = job.phase;
+    if (accepted !== "accepted") await new Promise(done => setTimeout(done,500));
+  }
+  assert.equal(accepted,"accepted");
   phase = "select the accepted snapshot";
   await page.goto(web + "/#home");
   await page.getByLabel("运行快照").selectOption(id);

@@ -9,23 +9,40 @@ cargo build --locked --bin mom-mcp
 target/debug/mom-mcp web --db target/workbench/acceptance.sqlite --port 4173
 ```
 
-浏览器进入「模拟实验室 → 准备数据 · 预热」。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。Mock 逐分钟预热受受信运行命令预算约束（`HOST_COMMAND_LIMIT` = 20,160，约 14 天；入口上限为 19,920 以留出开销）。更长 Mock 窗口需粗档或多段接续（见 #261 / #392）。Odoo / OpenMES 最长 7 天。Carbon 写入尚未接入。随机种子为 32 位无符号整数。W-A 场景、两班班表、库存与故障规则使用固定基线。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
+浏览器进入「模拟实验室 → 准备数据 · 预热」。工作台默认使用 `<数据库路径>.preheat` 和仓库的 `scripts/run_workbench_preheat.py`，可通过两项预热参数覆盖。按部署身份限制预热目录访问。Mock 逐分钟预热受受信运行命令预算约束（`HOST_COMMAND_LIMIT` = 20,160，约 14 天；入口上限为 19,920 以留出开销）。更长 Mock 窗口需粗档或多段接续（见 #261 / #392）。Odoo / OpenMES 最长 7 天。Carbon 写入尚未接入。随机种子为 32 位无符号整数。W-A 场景、两班班表、库存与故障规则使用固定基线。「DES 设置与预热」按「选择写入目标 → 设置参数 → 核对并提交」组织：提交按钮始终显示所选目标（如「开始预热 · 内置模拟 MES」），先「核对写入计划」由服务端核验目标与隔离身份，核对区展示目标、时长、范围与写入影响并随选择更新；目标失效或配置变化时要求重新选择，不会自动切换。「关于」打开 `/about`，旧验收和站点设置路径仍可使用。自动化旧验收使用 `--acceptance-only` 保留原介绍首页。
 
 ## 本机提交接口
 
-先向 `POST /api/preheat/preview` 发送计划。计划包含 32 位小写十六进制 `id`、`target`、`minutes` 和 32 位无符号整数 `seed`。Mock 支持 1 至 19,920 分钟，已核验的 Odoo 与 OpenMES 支持 1 至 10,080 分钟。响应给出工厂、环境、写入位置的公开简标、时长、影响和 120 秒内有效的 `confirmation`。在核对写入位置后，将同一计划放入 `plan` 并附上 `confirmation`，发送到 `POST /api/preheat/jobs`。
+先向 `POST /api/preheat/preview` 发送计划。计划包含 32 位小写十六进制 `id`、`target`、`minutes` 和 32 位无符号整数 `seed`。Mock 支持 1 至 19,920 分钟（命令预算 20,160 减去开销），已配置的 Odoo 与 OpenMES 支持 1 至 10,080 分钟（7 天；Carbon 写入待接入，上限同样预留 7 天）。响应给出工厂、环境、写入位置的公开简标、时长、影响和 120 秒内有效的 `confirmation`。在核对写入位置后，将同一计划放入 `plan` 并附上 `confirmation`，发送到 `POST /api/preheat/jobs`。`revision` 可选：页面提交时回带 `GET /api/preheat/targets` 给出的目标配置摘要，本机命令行可省略。失败任务可在任务目录查看 `error.log`（worker stderr）。`GET /api/preheat/targets` 返回 `mock`（恒为 true）、两个外部目标的配置状态和 `revision`（16 位十六进制摘要，只反映目标可用性，不含库名或地址）。
 
-两个入口都只监听本机，要求 `x-mom-workbench: 1`，如有 `Origin` 则必须同源。后端在预览和提交重新读取外部隔离身份，执行器在第一次写入和重新连接前对照已批准身份。无确认、确认过期、目标改变或隔离未核实都会拒绝新任务。相同编号和参数的重试返回同一任务；确认号码不作为外部系统凭据。通过 `GET /api/preheat/jobs/<id>` 查进度。失败任务的 `error.log` 留在本机。
+两个入口都只监听本机，要求 `x-mom-workbench: 1`，如有 `Origin` 则必须同源。后端在预览和提交重新读取外部隔离身份，执行器在第一次写入和重新连接前对照已批准身份。无确认、确认过期、目标改变、隔离未核实或配置摘要不一致都会拒绝新任务。相同编号和参数的重试返回同一任务；确认号码不作为外部系统凭据。通过 `GET /api/preheat/jobs/<id>` 查进度。失败任务的 `error.log` 留在本机。
 
-- 无效 `id` 返回 400 和 `INVALID_PLAN_ID`。非回环主机、跨源请求及缺少提交标记分别返回 403 和 `LOOPBACK_HOST_REQUIRED`、`ORIGIN_MISMATCH`、`WORKBENCH_HEADER_REQUIRED`。这些原因在 JSON 的 `error` 字段。
-- 未启用写入目标、隔离未核实或超限运行返回 422。确认过期、目标身份变化、幂等冲突或已有任务占用返回 409，各有独立错误码。
+服务端在预览和每次提交时独立重校验隔离目标、授权（回环 Host、同源与提交标记）、时长和幂等键；生产或未核实来源没有对应目标，永远不会被写入。拒绝响应的 JSON 含 `error`、`reason`（原因）和 `remedy`（处理办法）：
+
+| 场景 | 状态 | `error` |
+| --- | --- | --- |
+| `id` 不是 32 位小写十六进制（POST、`GET /api/preheat/jobs/<id>`、`GET /api/preheat/snapshots/<id>`） | 400 | `INVALID_PLAN_ID` |
+| 非回环主机 / 跨源 / 缺少提交标记 | 403 | `LOOPBACK_HOST_REQUIRED` / `ORIGIN_MISMATCH` / `WORKBENCH_HEADER_REQUIRED` |
+| 目标不在允许范围（含生产或未核实来源名称） | 422 | `TARGET_UNSUPPORTED` |
+| 已知隔离目标未配置或已下线 | 422 | `TARGET_UNCONFIGURED` |
+| 时长超出该目标上限 | 422 | `MINUTES_OUT_OF_RANGE` |
+| 无法核实隔离目标（授权或连接问题） | 422 | `ISOLATION_UNVERIFIED` |
+| 核对请求超过上限 | 429 | `CONFIRMATION_LIMIT` |
+| 新任务与页面核对的目标配置摘要不一致 | 409 | `TARGET_CONFIG_CHANGED` |
+| 无确认、确认号码不符或核对过期 | 409 | `CONFIRMATION_STALE` |
+| 核对后目标身份变化 | 409 | `TARGET_CHANGED` |
+| 编号已用于参数不同的任务 | 409 | `IDEMPOTENCY_CONFLICT` |
+| 已有任务在运行或目录已存在 | 409 | `JOB_CONFLICT` |
+
+- 相同编号和相同参数可重复提交并取回同一任务；重复回放只返回编号，不再写入。带过期 `revision` 的新任务被拒绝，须重新核对目标后提交。确认号码不作为外部系统凭据。
 - 直接运行受信预热脚本时可指定尚未创建的多级目标目录。若目标已包含 `run` 子目录，脚本拒绝覆盖。
 
 ## 验收清单
 
 | 核查项 | 通过条件 |
 | --- | --- |
-| 隔离与拒绝 | 每个任务独立运行库；并发新提交、不同参数重用原请求编号、缺提交头、外部 MES 与超限时长被拒绝。 |
+| 提交前核对 | 390×844、平板与桌面下，写入目标标题先于参数、核对与提交按钮出现，无横向滚动。按钮和核对区随目标与参数更新。目标失效或拒绝后要求重选，不自动切换；核对摘要、请求与实际任务目标一致。 |
+| 隔离与拒绝 | 每个任务独立运行库；并发新提交、不同参数重用原请求编号、缺提交头、外部 MES 与超限时长被拒绝。过期配置摘要的新任务返回 `TARGET_CONFIG_CHANGED`；被拒绝的提交不产生任务目录。 |
 | 写入确认 | `node scripts/check-preheat-confirmation.mjs` 覆盖手机、平板及桌面布局、隔离拒绝、参数变化、核对后换库、错误重试和幂等。 |
 | 实际运行状态 | 刷新后仍可查到任务。显示准备、已提交模拟分钟、恢复快照对账和终态。进行中的任务不可读为快照。 |
 | 快照签收 | 校验快照时点及游标、原料账、首检、批次与序列号、合格入库趋势、恢复后的只读权限及异常结果。对账完成且进程成功退出后，运营分析才列出快照。 |

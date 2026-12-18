@@ -53,9 +53,11 @@ try {
   for (const viewport of [{width:390,height:844},{width:768,height:1024},{width:1366,height:768}]) {
     await page.setViewportSize(viewport);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),viewport.width);
-    const order = await page.evaluate(()=>[...document.querySelector("#preheat-form").querySelectorAll("input,button")].map(e=>e.name||e.id));
-    assert.ok(order.indexOf("target") < order.indexOf("days"));
-    assert.ok(order.indexOf("days") < order.indexOf("submit-run"));
+    // The page reads target, parameters, confirmation, submit: the section
+    // headings and the submit button keep that vertical order (#430).
+    const order = await page.evaluate(()=>["target-heading","params-heading","confirm-heading","submit-run"]
+      .map(id => document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN));
+    assert.ok(order.every((top, index) => index === 0 || top > order[index - 1]), order.join(","));
     const target = await mock.boundingBox();
     const button = await page.locator("#submit-run").boundingBox();
     assert.ok(target.y < button.y);
