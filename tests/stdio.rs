@@ -18720,6 +18720,8 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
 
     let scenario = "wa-shift-capacity";
     let mut definition = wa_device_fault_definition(scenario);
+    // 部署复测（#443）：班次产能场景族必须显式登记 work_order_stages 才有精益域。
+    definition["work_order_stages"] = json!(true);
     definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
     for center in definition["production_flow"]["work_centers"]
         .as_array_mut()
@@ -18918,6 +18920,53 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(
         call(&host, "get_run", json!({"run_id":run})).await,
         waterline
+    );
+    // 精益域（#443）：定义登记 work_order_stages 后，同一运行的世界面直接可读精益流动。
+    let mut lean_flags = args[3..].to_vec();
+    lean_flags.push("--world-lean-analysis");
+    let lean = connect_mes_world(&db, &run, &lean_flags).await;
+    let card = call(&lean, "world.describe", json!({})).await;
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    for id in ["mes.lean.read_overview", "mes.lean.read_work_order_flow"] {
+        let entry = ops.iter().find(|op| op["id"] == id).unwrap();
+        assert_eq!(entry["status"], "enabled", "{id}: {entry}");
+    }
+    let overview = call(
+        &lean,
+        "world.query",
+        json!({"operation":"mes.lean.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    assert_eq!(overview["data"]["time_base"], "run_virtual_minute", "{overview}");
+    let flow = call(
+        &lean,
+        "world.query",
+        json!({"operation":"mes.lean.read_work_order_flow",
+            "arguments":{"work_order":"ARRIVAL-1"}}),
+    )
+    .await;
+    assert_eq!(flow["ok"], true, "{flow}");
+    assert_eq!(flow["data"]["time_base"], "run_virtual_minute", "{flow}");
+    let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
+    assert!(!segments.is_empty(), "{flow}");
+    assert!(
+        segments.iter().all(|segment| {
+            segment["from_minute"].is_u64()
+                && segment["until_minute"].is_u64()
+                && segment["stage"].is_string()
+        }),
+        "{flow}"
+    );
+    assert_eq!(
+        call(
+            &lean,
+            "world.query",
+            json!({"operation":"mes.lean.read_work_order_flow",
+                "arguments":{"work_order":"WO-1"}})
+        )
+        .await["code"],
+        "WORK_ORDER_NOT_FOUND"
     );
     if let Ok(folder) = std::env::var("MOM_ACCEPTANCE_RESULTS") {
         let path = std::path::Path::new(&folder).join("p25-36-shift-capacity.json");
