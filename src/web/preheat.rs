@@ -25,6 +25,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+#[path = "lab.rs"]
+mod lab;
+
+const MOCK_MINUTE_LIMIT: u32 = 20_160 - 240;
+
 #[derive(Clone)]
 pub(crate) struct Workbench(Arc<Inner>);
 
@@ -38,6 +43,16 @@ struct Inner {
     active: Mutex<Option<String>>,
     confirmations: Mutex<HashMap<String, Confirmation>>,
     next_confirmation: AtomicU64,
+    lifecycle: Mutex<()>,
+    model_version: Mutex<Option<String>>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Membership {
+    experiment: String,
+    group: lab::Group,
+    reproduced_from: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -47,6 +62,8 @@ struct Plan {
     minutes: u32,
     seed: u32,
     target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    membership: Option<Membership>,
 }
 
 struct Confirmation {
@@ -109,6 +126,7 @@ impl Workbench {
             .open(root.join(".workbench.lock"))?;
         lock.try_lock()
             .map_err(|err| anyhow::anyhow!("preheat directory already in use: {err}"))?;
+        fs::create_dir_all(root.join("experiments"))?;
         Ok(Self(Arc::new(Inner {
             _root_lock: lock,
             root,
@@ -123,10 +141,17 @@ impl Workbench {
             active: Mutex::new(None),
             confirmations: Mutex::new(HashMap::new()),
             next_confirmation: AtomicU64::new(1),
+            lifecycle: Mutex::new(()),
+            model_version: Mutex::new(None),
         })))
     }
 
-    pub(super) fn router(self, ui: super::Ui) -> Router {
+    pub(super) fn router(
+        self,
+        ui: super::Ui,
+        settings: Option<crate::settings::Settings>,
+    ) -> Router {
+        let experiments = lab::router(self.clone(), settings, ui);
         Router::new()
             .route(
                 "/",
@@ -157,6 +182,7 @@ impl Workbench {
             .route("/api/preheat/snapshots/{id}", get(snapshot))
             .route_layer(middleware::from_fn(local_only))
             .with_state(self)
+            .merge(experiments)
     }
 
     fn folder(&self, id: &str) -> Result<PathBuf, StatusCode> {
@@ -252,18 +278,31 @@ fn internal(error: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
-    let mut jobs = Vec::new();
-    for entry in fs::read_dir(&service.0.root).map_err(|err| internal(err.into()))? {
-        let entry = entry.map_err(|err| internal(err.into()))?;
-        if let Some(id) = entry.file_name().to_str()
-            && let Ok(folder) = service.folder(id)
-            && folder.join("plan.json").is_file()
-        {
-            jobs.push(service.job_at(&folder).map_err(internal)?);
+impl Workbench {
+    fn jobs(&self) -> anyhow::Result<Vec<Job>> {
+        let mut jobs = Vec::new();
+        for entry in fs::read_dir(&self.0.root)? {
+            let entry = entry?;
+            if let Some(id) = entry.file_name().to_str()
+                && let Ok(folder) = self.folder(id)
+                && folder.join("plan.json").is_file()
+            {
+                jobs.push(self.job_at(&folder)?);
+            }
         }
+        Ok(jobs)
     }
-    Ok(Json(jobs))
+}
+
+async fn jobs(State(service): State<Workbench>) -> Reply<Vec<Job>> {
+    Ok(Json(
+        service
+            .jobs()
+            .map_err(internal)?
+            .into_iter()
+            .filter(|job| job.plan.membership.is_none())
+            .collect(),
+    ))
 }
 
 async fn worlds() -> Json<Option<Value>> {
@@ -309,7 +348,11 @@ async fn job(State(service): State<Workbench>, RoutePath(id): RoutePath<String>)
     if !folder.join("plan.json").is_file() {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Json(service.job_at(&folder).map_err(internal)?))
+    let job = service.job_at(&folder).map_err(internal)?;
+    if job.plan.membership.is_some() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(job))
 }
 
 async fn snapshot(
@@ -317,6 +360,10 @@ async fn snapshot(
     RoutePath(id): RoutePath<String>,
 ) -> Reply<Value> {
     let folder = service.folder(&id)?;
+    let plan: Option<Plan> = read_json(&folder.join("plan.json")).map_err(internal)?;
+    if plan.is_none_or(|plan| plan.membership.is_some()) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let status: Option<String> = read_json(&folder.join("result.json")).map_err(internal)?;
     if status.as_deref() != Some("accepted") {
         return Err(StatusCode::NOT_FOUND);
@@ -345,8 +392,11 @@ fn refusal(status: StatusCode, error: &'static str) -> Response {
 }
 
 fn plan_allowed(service: &Workbench, plan: &Plan) -> bool {
+    if plan.membership.is_some() {
+        return false;
+    }
     let limit = match plan.target.as_str() {
-        "mock" => 20_160 - 240,
+        "mock" => MOCK_MINUTE_LIMIT,
         "odoo" if service.0.odoo_configured => 7 * 1_440,
         "openmes" if service.0.openmes_configured => 7 * 1_440,
         _ => return false,
@@ -472,7 +522,7 @@ async fn submit(State(service): State<Workbench>, Json(request): Json<Submission
         confirmations.remove(&plan.id);
         return refusal(StatusCode::CONFLICT, "TARGET_CHANGED");
     }
-    let result = submit_plan(service.clone(), plan.clone(), folder, identity);
+    let result = start_plan(service.clone(), plan.clone(), folder, None, Some(identity));
     if result.is_ok() {
         confirmations.remove(&plan.id);
     }
@@ -482,14 +532,50 @@ async fn submit(State(service): State<Workbench>, Json(request): Json<Submission
     }
 }
 
-fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf, identity: String) -> Reply<Value> {
+fn submit_plan(
+    service: Workbench,
+    plan: Plan,
+    folder: PathBuf,
+    input: Option<Value>,
+) -> Reply<Value> {
+    if plan.target != "mock"
+        || plan.membership.is_none()
+        || !(1..=MOCK_MINUTE_LIMIT).contains(&plan.minutes)
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    start_plan(service, plan, folder, input, None)
+}
+
+fn start_plan(
+    service: Workbench,
+    plan: Plan,
+    folder: PathBuf,
+    input: Option<Value>,
+    identity: Option<String>,
+) -> Reply<Value> {
+    if plan.target != "mock" && identity.is_none() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     let mut active = service.0.active.lock().expect("preheat lock");
+    if let Some(existing) = read_json::<Plan>(&folder.join("plan.json")).map_err(internal)? {
+        return if existing == plan {
+            Ok(Json(json!({"id":plan.id})))
+        } else {
+            Err(StatusCode::CONFLICT)
+        };
+    }
     if active.is_some() || folder.exists() {
         return Err(StatusCode::CONFLICT);
     }
-    fs::create_dir(&folder).map_err(|err| internal(err.into()))?;
+    // Only a complete plan becomes visible to readers or eligible for retry.
+    let staging = folder.with_extension("preparing");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|err| internal(err.into()))?;
+    }
+    fs::create_dir(&staging).map_err(|err| internal(err.into()))?;
     write_json(
-        &folder.join("created.json"),
+        &staging.join("created.json"),
         &std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -497,10 +583,21 @@ fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf, identity: String
             .to_string(),
     )
     .map_err(internal)?;
-    write_json(&folder.join("plan.json"), &plan).map_err(internal)?;
+    if let Some(input) = input {
+        write_json(&staging.join("lab_input.json"), &input).map_err(internal)?;
+        crate::settings_versions::freeze(&staging.join("settings.sqlite"), &input["settings"])
+            .map_err(internal)?;
+    }
+    write_json(&staging.join("plan.json"), &plan).map_err(internal)?;
+    fs::rename(&staging, &folder).map_err(|err| internal(err.into()))?;
     *active = Some(plan.id.clone());
     drop(active);
     let id = plan.id.clone();
+    launch(service, plan, folder, identity);
+    Ok(Json(json!({"id": id})))
+}
+
+fn launch(service: Workbench, plan: Plan, folder: PathBuf, identity: Option<String>) {
     tokio::spawn(async move {
         let mut command = Command::new("python3");
         command
@@ -520,6 +617,7 @@ fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf, identity: String
             )
             .kill_on_drop(true);
         if plan.target != "mock" {
+            let identity = identity.expect("verified external target required");
             command.args(["--target", &plan.target, "--approved-target", &identity]);
         }
         let outcome = tokio::time::timeout(Duration::from_secs(1800), async {
@@ -545,5 +643,4 @@ fn submit_plan(service: Workbench, plan: Plan, folder: PathBuf, identity: String
         }
         *service.0.active.lock().expect("preheat lock") = None;
     });
-    Ok(Json(json!({"id": id})))
 }

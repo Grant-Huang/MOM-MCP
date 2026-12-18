@@ -35,6 +35,13 @@ workflow = ".github/workflows/acceptance.yml"
 # Covers shared navigation, configured site settings, snapshot return, local fonts, retry and local submission rejections.
 tests = ["scripts/check-workbench-preheat.mjs", "scripts/check-preheat-confirmation.mjs", "scripts/check_preheat_evidence.py", "scripts/check-default-start.mjs", "scripts/check-document-routes.mjs"]
 
+[[workbench_case]]
+id = "SIMULATION-LAB-01"
+spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
+features = ["F05", "F08", "F12", "F15"]
+workflow = ".github/workflows/acceptance.yml"
+tests = ["scripts/check-simulation-lab.mjs", "scripts/check-preheat-receipt.py", "scripts/check-default-start.mjs"]
+
 [[case]]
 id = "P0-01"
 phase = "P0"

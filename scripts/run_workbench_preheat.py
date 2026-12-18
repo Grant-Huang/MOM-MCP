@@ -19,9 +19,9 @@ from run_weekly_des import (
     END,
     mcp,
     prepare_run,
+    publish,
     require,
     run_week,
-    save_json,
     successful,
     verify_readback,
 )
@@ -32,14 +32,7 @@ MOCK_PREHEAT_MAX = 20_160 - 240
 EXTERNAL_PREHEAT_MAX = 7 * DAY
 
 
-def publish(path, payload):
-    # Readers see either the preceding complete receipt or the new one.
-    staging = path.with_suffix(".tmp")
-    save_json(staging, payload)
-    staging.replace(path)
-
-
-def reconcile(binary, folder, database, scope, evidence, end):
+def reconcile(binary, folder, database, scope, evidence, end, frozen=None):
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         snapshot, = connection.execute(
             "SELECT payload FROM scenario_run_snapshots WHERE id=?", (evidence["snapshot"],)
@@ -132,8 +125,22 @@ def reconcile(binary, folder, database, scope, evidence, end):
                                  reason=None if waiting else "窗口内无已开工工单"),
         "stopMinutes": metric("derived", "运行事件中的停复机区间合计"),
     }
+
+    binding = {}
+    if frozen:
+        require(snapshot["seed"] == str(frozen["seed"]) or snapshot["seed"] == frozen["seed"],
+                "Snapshot seed differs from the frozen input")
+        calendar = snapshot["settings"]["calendar"]
+        expected = {key: value for key, value in frozen["settings"].items() if key != "ok"}
+        require(calendar == expected, "Snapshot settings differ from the frozen input")
+        require(opening == frozen["scenario"]["manufacturing"]["initial_stock"],
+                "Snapshot stock differs from the frozen input")
+        binding = {"input_fingerprint": frozen["fingerprint"], "model_version": frozen["model_version"],
+                   "run_id": evidence["committed_run"], "restored_run": evidence["restored_run"],
+                   "factory_fingerprint": evidence["status"]["scenario_fingerprint"]}
     publish(folder / "evidence.json", {
-        "snapshot": evidence["snapshot"], "source": "Mock MES", "site": "W-A",
+        **binding, "snapshot": evidence["snapshot"], "source": "Mock MES",
+        "site": frozen["settings"]["site_id"] if frozen and frozen["factory"]["kind"] == "site" else "W-A",
         "from": ORIGIN.isoformat(), "until": (ORIGIN + timedelta(minutes=end)).isoformat(),
         "minutes": end, "totals": {"orders": len(orders), "good": len(serials), "failed": failed,
             "firstPass": first_pass(passed, failed),
@@ -152,17 +159,24 @@ def reconcile(binary, folder, database, scope, evidence, end):
 
 def execute(folder, binary, minutes, seed):
     output = folder / "run"
-    output.mkdir(parents=True)
-    database, scope = prepare_run(binary, output)
+    frozen_file = folder / "lab_input.json"
+    frozen = json.loads(frozen_file.read_text()) if frozen_file.exists() else None
+    output.mkdir(parents=True, exist_ok=frozen is not None)
+    database, scope = prepare_run(binary, output, frozen=frozen)
 
     def progress(minute, phase="advancing"):
         publish(folder / "progress.json", {"phase": phase, "minute": minute})
 
-    progress(0)
-    evidence = run_week(binary, database, scope, end=minutes, seed=seed, progress=progress)
+    if not (folder / "progress.json").exists():
+        progress(0)
+    if frozen:
+        require(minutes == frozen["minutes"] and seed == frozen["seed"], "Worker received different frozen inputs")
+    evidence = run_week(binary, database, scope, end=minutes, seed=seed, progress=progress,
+                        journal=output if frozen else None,
+                        opening=frozen["scenario"]["manufacturing"]["initial_stock"] if frozen else None)
     progress(minutes, "reconciling")
     verify_readback(binary, database, scope, evidence, end=minutes)
-    reconcile(binary, folder, database, scope, evidence, minutes)
+    reconcile(binary, folder, database, scope, evidence, minutes, frozen)
 
 
 def main():
