@@ -24844,7 +24844,7 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
 }
 
 #[tokio::test]
-async fn p25_71_offline_checkpoint_continues_without_losing_history() {
+async fn p25_84_offline_checkpoint_continues_without_losing_history() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("preheat.sqlite");
     let settings_db = directory.path().join("settings.sqlite");
