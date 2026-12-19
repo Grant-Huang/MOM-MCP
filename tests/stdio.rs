@@ -26513,3 +26513,187 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-spc.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled = wa_automatic_rework_definition("wa-quality-spc");
+    let inspection = &mut sampled["manufacturing"]["automatic_inspection"];
+    inspection["reject_every"] = Value::Null;
+    inspection["quality_facts"]["sampling_v1"] =
+        json!({"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false});
+    let registered = register_definition(&db, sampled);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let bare = wa_automatic_rework_definition("wa-quality-spc-bare");
+    let registered = register_definition(&db, bare);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let sampled_run = open(&host, "wa-quality-spc").await;
+    let bare_run = open(&host, "wa-quality-spc-bare").await;
+    for minute in 1..=40 {
+        for run in [&sampled_run, &bare_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.quality.read_spc","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &sampled_run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &sampled_run,
+        &[site.as_slice(), &["--world-quality-spc"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let declared = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_spc")
+        .unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "quality_spc@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+
+    let empty = query(&enabled, json!({"from_minute":0,"to_minute":1})).await;
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert_eq!(empty["data"]["measurement_count"], 0);
+
+    let first = query(&enabled, json!({"characteristic":"diameter"})).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 40);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["data"]["capability"]["certified"], false);
+    assert_eq!(
+        first["data"]["capability"]["specification_limits_are_not_control_limits"],
+        true
+    );
+    assert!(first["data"]["specification"].is_object());
+    assert!(first["data"]["control_limits"].is_object());
+    if first["data"]["attributes"]["p"]["defective"] == 0
+        && first["data"]["attributes"]["p"]["inspected"]
+            .as_u64()
+            .is_some_and(|count| count > 0)
+    {
+        assert_eq!(first["data"]["attributes"]["p"]["proportion"], 0.0);
+    }
+
+    let frozen = query(
+        &enabled,
+        json!({
+            "characteristic":"diameter",
+            "baseline_from_minute":0,
+            "baseline_to_minute":20,
+            "from_minute":20,
+            "to_minute":41
+        }),
+    )
+    .await;
+    let frozen_again = query(
+        &enabled,
+        json!({
+            "characteristic":"diameter",
+            "baseline_from_minute":0,
+            "baseline_to_minute":20,
+            "from_minute":0,
+            "to_minute":41
+        }),
+    )
+    .await;
+    assert_eq!(frozen["ok"], true, "{frozen}");
+    assert_eq!(frozen["data"]["baseline_frozen"], true);
+    assert_eq!(
+        frozen["data"]["chart"]["center"],
+        frozen_again["data"]["chart"]["center"]
+    );
+    assert_eq!(
+        frozen["data"]["chart"]["ucl"],
+        frozen_again["data"]["chart"]["ucl"]
+    );
+    assert_eq!(
+        frozen["data"]["chart"]["lcl"],
+        frozen_again["data"]["chart"]["lcl"]
+    );
+
+    let compared = query(
+        &enabled,
+        json!({
+            "characteristic":"diameter",
+            "before_from_minute":0,
+            "before_to_minute":20,
+            "after_from_minute":20,
+            "after_to_minute":41
+        }),
+    )
+    .await;
+    assert_eq!(compared["ok"], true, "{compared}");
+    assert_eq!(compared["data"]["comparison"]["improvement_claimed"], false);
+
+    let again = query(&enabled, json!({"characteristic":"diameter"})).await;
+    assert_eq!(again["data"], first["data"]);
+    assert_eq!(
+        query(&enabled, json!({"from_minute":10,"to_minute":10})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        query(&enabled, json!({"unit":"inch"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    let bare_enabled = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-quality-spc"]].concat(),
+    )
+    .await;
+    let missing = query(&bare_enabled, json!({})).await;
+    assert_eq!(missing["ok"], true, "{missing}");
+    assert!(missing["data"]["measurement_count"].is_null());
+}
