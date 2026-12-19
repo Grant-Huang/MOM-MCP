@@ -26845,3 +26845,87 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_76_process_sampling_keeps_trajectory_and_energy() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("process-sampling.sqlite");
+    let mut sampled: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    sampled["scenario_id"] = json!("wa-process-sampling");
+    sampled["process_sampling"] = json!({
+        "interval_minutes": 1,
+        "points": [{
+            "id": "LOAD",
+            "equipment_id": "VMC-01",
+            "unit": "kW",
+            "running_kw": 60.0,
+            "idle_kw": 5.0,
+            "fault_kw": 0.0,
+            "high_limit": 80.0,
+            "hysteresis": 2.0
+        }],
+        "meters": [
+            {"id": "M-MAIN", "point_id": "LOAD", "parent": null},
+            {"id": "M-SUB", "point_id": "LOAD", "parent": "M-MAIN"}
+        ],
+        "interventions": []
+    });
+    let mut plain: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    plain["scenario_id"] = json!("wa-process-plain");
+    assert!(
+        register_definition(&db, sampled).status.success(),
+        "sampled register"
+    );
+    assert!(register_definition(&db, plain).status.success());
+    let (host, _host) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (inspector, _inspector) =
+        connect_with_flags(&db, "0", &["--scenario-tools", "--control-tools"]).await;
+    let sampled_run = open(&host, "wa-process-sampling").await;
+    let plain_run = open(&host, "wa-process-plain").await;
+    for minute in 1..=4 {
+        for run in [&sampled_run, &plain_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id": run, "target_minute": minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+    let kinds = |payload: &Value| {
+        payload["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["kind"].clone())
+            .collect::<Vec<_>>()
+    };
+    let sampled_events = call(
+        &host,
+        "read_events",
+        json!({"run_id": sampled_run, "limit": 100}),
+    )
+    .await;
+    let plain_events = call(
+        &host,
+        "read_events",
+        json!({"run_id": plain_run, "limit": 100}),
+    )
+    .await;
+    assert_eq!(kinds(&sampled_events), kinds(&plain_events));
+    let before = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    let inspection = call(&inspector, "inspect_run", json!({"run_id": sampled_run})).await;
+    assert_eq!(inspection["ok"], true, "{inspection}");
+    assert_eq!(inspection["process_sampling"]["energy_kwh"], 4.0);
+    assert_eq!(inspection["process_sampling"]["bucket_count"], 4);
+    assert!(inspection["process_sampling"]["kwh_per_good_piece"].is_null());
+    let again = call(&inspector, "inspect_run", json!({"run_id": sampled_run})).await;
+    assert_eq!(
+        again["process_sampling"]["energy_kwh"],
+        inspection["process_sampling"]["energy_kwh"]
+    );
+    let after = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+}

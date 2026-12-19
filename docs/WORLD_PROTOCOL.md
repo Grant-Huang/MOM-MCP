@@ -1,5 +1,7 @@
 # 世界协议服务
 
+工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。公开 `world.describe` 和 `world.query` 不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。
+
 ## 接入模式
 
 部署方执行 `target/debug/mom-mcp world-adapter --binding mes.json`。下列每行分别是一份完整 JSON 文件，路径相对启动目录。每个文件只绑定一个业务域，拒绝重复、混配、缺项。instance 为部署方分配的公开别名（1–64 位英文、数字、下划线或连字符），更换授权对象须换别名。
