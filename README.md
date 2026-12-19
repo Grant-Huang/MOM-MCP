@@ -234,7 +234,7 @@ python3 -B scripts/run_five_domain_template.py verify
 
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 
-部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
+部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。待检量包含已完工并进入终检、尚未通过或报废的数量。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
 
 只读接入按发现、最小查询和既有错误码分类。服务端不自动重试。用 `python3 -B scripts/check_read_reliability.py` 复跑成功、空集、缺证据、拒绝、未授权、离线、超时和恢复。脱敏样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
 
