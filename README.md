@@ -74,6 +74,8 @@ python3 scripts/start_mom_mcp.py \
 绑定运行可另开 `--world-inventory-operations`，只读查询库存周转、同单位消耗 ABC、需求波动、呆滞和当前缺料。缺成本时金额周转和金额 ABC 保持不可算，预留不二次扣减。默认 28 项卡片保持不变。 [库存运营验收 P25-73](docs/acceptance/P25.md#库存周转与缺料预警)
 绑定运行可另开 `--world-quality-measurements`，只读查询连续测量序列、按测量时点匹配的规格分段，以及平衡交叉 Gage R&R。缺单位不合并；缺试次、评价人或校准只保留原始记录和限制。默认 28 项卡片保持不变。 [连续测量验收 P25-72](docs/acceptance/P25.md#连续测量规格分段与量具研究)
 
+场景可冻结 `process_sampling`。提交分钟后按功率曲线积分电量，缺采不补成长时间超限，子表不计入站点合计。恒定 60 kW 运行 2 小时为 120 kWh。采样不改变工单和故障轨迹，也不进入公开 MCP。 [工艺采样验收 P25-76](docs/acceptance/P25.md#工艺采样报警与能耗积分)
+
 外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从 `world-adapter` 的运行绑定读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
 ## 外部系统接入

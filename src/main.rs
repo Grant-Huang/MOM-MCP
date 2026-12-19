@@ -21,6 +21,7 @@ mod operations;
 mod planning;
 mod planning_facts;
 mod probe;
+mod process_sampling;
 mod production_flow;
 mod production_settings;
 mod quality;

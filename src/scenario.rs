@@ -42,6 +42,8 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     equipment_facts: Option<equipment_facts::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    process_sampling: Option<crate::process_sampling::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     warehouse_calendar: Option<crate::warehouse_calendar::Calendar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order_arrival_template: Option<String>,
@@ -394,6 +396,9 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             &plan.shift_capacity,
             definition.production_flow.as_ref(),
         )?;
+    }
+    if let Some(config) = &definition.process_sampling {
+        config.validate()?;
     }
     if let Some(config) = &definition.equipment_facts {
         let (Some(setup), Some(topology)) =
@@ -1385,6 +1390,7 @@ impl Scenarios {
         )?;
         tx.execute_batch(crate::run_control::SCHEMA)?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
+        crate::process_sampling::ensure(&tx)?;
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         tx.execute_batch(crate::planning::SCHEMA)?;
         tx.execute_batch(crate::warehouse::SCHEMA)?;
@@ -3641,11 +3647,14 @@ impl Scenarios {
             if name == "inspect_run" {
                 let replay_verified =
                     state.verify_replay(seed.parse()?, &definition.event_rules, &model)?;
-                return Ok(Ok(
-                    json!({"ok":true,"seed":seed,"definition":definition,"model":definition.model,
+                let mut inspection = json!({"ok":true,"seed":seed,"definition":definition,"model":definition.model,
                     "model_version":definition.model_version,"engine_version":env!("CARGO_PKG_VERSION"),
-                    "diagnosis":model.base.diagnosis(),"replay_verified":replay_verified,"replay":state}),
-                ));
+                    "diagnosis":model.base.diagnosis(),"replay_verified":replay_verified,"replay":state});
+                if let Some(config) = &definition.process_sampling {
+                    inspection["process_sampling"] =
+                        crate::process_sampling::summary(&tx, run, config, None)?;
+                }
+                return Ok(Ok(inspection));
             }
 
             if definition.equipment_facts.is_some() && target_minute.is_none() {

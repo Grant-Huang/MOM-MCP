@@ -11,11 +11,12 @@ use crate::{production_settings::RunSettings, simulation::Simulation};
 /// Frozen cross-domain order. Later stages may read facts written earlier
 /// in the same minute. Arrival deposits land before timed material issue.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ORDER: [&str; 7] = [
+pub(super) const ORDER: [&str; 8] = [
     "warehouse_events",
     "order_arrivals",
     "material_receipts",
     "equipment_events",
+    "process_sampling",
     "timed_operations",
     "assembly_receipt",
     "warehouse_finish",
@@ -93,6 +94,9 @@ pub(super) fn project(
             crate::mes::project_equipment(tx, run, setup, &definition.work_orders, scanned)?;
         }
     }
+    if let Some(config) = &definition.process_sampling {
+        crate::process_sampling::project(tx, run, config, clock, None)?;
+    }
     if manufacturing
         && run_timed_operations
         && auto_start
@@ -123,6 +127,7 @@ mod tests {
                 "order_arrivals",
                 "material_receipts",
                 "equipment_events",
+                "process_sampling",
                 "timed_operations",
                 "assembly_receipt",
                 "warehouse_finish",
