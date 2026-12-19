@@ -14756,6 +14756,8 @@ async fn p25_14_preheat_snapshot_saves_watermarks_and_retries_atomically() {
                     | "scenario_requests"
                     | "scenario_write_authorizations"
                     | "scenario_advance_receipts"
+                    | "scenario_run_control"
+                    | "scenario_run_control_audit"
                     | "scenario_run_snapshots"
                     | "warehouse_advancing"
             )
