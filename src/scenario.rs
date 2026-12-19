@@ -2051,7 +2051,7 @@ impl Scenarios {
             data["time_context"] = crate::world_time::run(
                 Some(&settings),
                 clock,
-                timeline.map_or(0, |timeline| timeline.events.len()),
+                timeline.map_or(0, |timeline| timeline.event_cursor()),
                 cursor,
             );
         }
@@ -2794,7 +2794,7 @@ impl Scenarios {
                 clock,
                 stored
                     .as_ref()
-                    .map_or(0, |state| state.timeline.events.len()),
+                    .map_or(0, |state| state.timeline.event_cursor()),
                 cursor,
             )
         };
@@ -2858,7 +2858,7 @@ impl Scenarios {
                 committed_minute: clock,
                 event_cursor: stored
                     .as_ref()
-                    .map_or(0, |state| state.timeline.events.len() as u64),
+                    .map_or(0, |state| state.timeline.event_cursor() as u64),
                 business_cursor: cursor.try_into()?,
             };
             if current != expected {
@@ -2942,7 +2942,7 @@ impl Scenarios {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
             let total = stored
                 .as_ref()
-                .map_or(0, |state| state.timeline.events.len());
+                .map_or(0, |state| state.timeline.event_cursor());
             if after > total {
                 return Ok(Err(reject("INVALID_CURSOR", "after")));
             }
@@ -3611,7 +3611,7 @@ impl Scenarios {
                     |row| row.get(0),
                 )?;
                 let receipt = json!({"ok":true,"run_id":run,"committed_minute":target,
-                    "event_cursor":state.timeline.events.len(),"business_cursor":business_cursor});
+                    "event_cursor":state.timeline.event_cursor(),"business_cursor":business_cursor});
                 tx.execute(
                     "INSERT INTO scenario_advance_receipts (run,minute,response) VALUES (?1,?2,?3)",
                     params![run, target, receipt.to_string()],
@@ -3619,7 +3619,7 @@ impl Scenarios {
                 receipt
             } else {
                 json!({"ok":true,"clock":state.timeline.clock,
-                    "event_cursor":state.timeline.events.len(),"stop":stop})
+                    "event_cursor":state.timeline.event_cursor(),"stop":stop})
             };
             tx.commit()?;
             return Ok(Ok(response));
@@ -5302,7 +5302,7 @@ fn run_view(
     state: Option<&Simulation>,
     snapshot: Option<&RunSettings>,
 ) -> Value {
-    let mut view = json!({"ok":true,"run_id":run,"scenario_id":scenario,"version":version,"closed":closed,"clock":state.map_or(0, |state| state.timeline.clock),"event_cursor":state.map_or(0, |state| state.timeline.events.len()),"cursor":cursor});
+    let mut view = json!({"ok":true,"run_id":run,"scenario_id":scenario,"version":version,"closed":closed,"clock":state.map_or(0, |state| state.timeline.clock),"event_cursor":state.map_or(0, |state| state.timeline.event_cursor()),"cursor":cursor});
     if let Some(snapshot) = snapshot {
         view["site_id"] = json!(snapshot.site());
         view["settings_version"] = json!(snapshot.version());

@@ -6,6 +6,18 @@ const DAY: u64 = 24 * HOUR;
 const FORMAT: u32 = 1;
 
 #[derive(clap::Args)]
+pub(crate) struct ContinueArgs {
+    #[arg(long)]
+    db: PathBuf,
+    #[arg(long)]
+    scenario: String,
+    #[arg(long)]
+    seed: u64,
+    #[command(flatten)]
+    production: production_settings::ProductionArgs,
+}
+
+#[derive(clap::Args)]
 pub(crate) struct Args {
     #[arg(long)]
     db: PathBuf,
@@ -329,6 +341,196 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         "INSERT INTO offline_preheat_checkpoint VALUES (1,?1)
          ON CONFLICT(id) DO UPDATE SET state=excluded.state",
         [saved],
+    )?;
+    tx.commit()?;
+    Ok(receipt)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct HistoryArgs {
+    #[arg(long)]
+    db: PathBuf,
+    /// Return events after this cumulative cursor.
+    #[arg(long, default_value_t = 0)]
+    after: usize,
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+}
+
+fn archived_events(tx: &Transaction<'_>) -> anyhow::Result<Vec<mom_des::Event>> {
+    let mut archived = Vec::new();
+    let mut previous_end = 0;
+    let mut query =
+        tx.prepare("SELECT start, end, events FROM offline_preheat_segments ORDER BY start")?;
+    for row in query.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })? {
+        let (start, end, raw) = row?;
+        anyhow::ensure!(start == previous_end, "offline archive windows do not meet");
+        let events: Vec<mom_des::Event> = serde_json::from_str(&raw)?;
+        archived.extend(events);
+        previous_end = end;
+    }
+    anyhow::ensure!(
+        archived
+            .iter()
+            .enumerate()
+            .all(|(index, event)| event.cursor == index + 1),
+        "offline archive lost or repeated an event cursor"
+    );
+    Ok(archived)
+}
+
+/// Page the archived event history by cumulative cursor.
+/// Sampling grain does not remove events from this archive.
+pub(crate) fn history(args: HistoryArgs) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        (1..=1000).contains(&args.limit),
+        "history limit must be between 1 and 1000"
+    );
+    let store = Scenarios::new(args.db, None)?;
+    let connection = store.connect()?;
+    let tx = connection.unchecked_transaction()?;
+    let events = archived_events(&tx)?;
+    anyhow::ensure!(
+        args.after <= events.len(),
+        "history cursor is past the archive"
+    );
+    let page: Vec<_> = events.iter().skip(args.after).take(args.limit).collect();
+    let cursor = page.last().map_or(args.after, |event| event.cursor);
+    Ok(json!({
+        "ok": true,
+        "events": page,
+        "event_cursor": cursor,
+        "has_more": cursor < events.len(),
+        "archived_events": events.len(),
+    })
+    .to_string())
+}
+
+fn checkpoint_fingerprint(
+    definition: &Definition,
+    profile: &Profile,
+    settings: &RunSettings,
+) -> anyhow::Result<String> {
+    let parameters = simulation::effective_model_parameters(
+        &definition.model,
+        definition.model_version,
+        &definition.model_parameters,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let factory = definition.factory_fingerprint(parameters, Some(settings))?;
+    Ok(digest(serde_json::to_vec(&(FORMAT, profile, factory))?))
+}
+
+/// Reopen a completed offline checkpoint as a runnable minute workflow.
+/// Intermediate checkpoints stay offline and are not snapshots.
+pub(crate) fn continue_run(args: ContinueArgs) -> anyhow::Result<String> {
+    let source = args
+        .production
+        .source()
+        .ok_or_else(|| anyhow::anyhow!("production settings required"))?;
+    let settings = source.snapshot()?;
+    let store = Scenarios::new(args.db.clone(), None)?;
+    let mut connection = store.connect()?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS offline_preheat_continuations (
+            id INTEGER PRIMARY KEY CHECK(id=1), receipt TEXT NOT NULL
+         );",
+    )?;
+    let saved: String = tx.query_row(
+        "SELECT state FROM offline_preheat_checkpoint WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    let mut checkpoint: Checkpoint = serde_json::from_str(&saved)?;
+    let definition: Definition = serde_json::from_str(&tx.query_row(
+        "SELECT definition FROM scenario_definitions WHERE id=?1 AND version=1",
+        [&checkpoint.profile.scenario],
+        |row| row.get::<_, String>(0),
+    )?)?;
+    anyhow::ensure!(
+        checkpoint.format == FORMAT
+            && checkpoint.profile.scenario == args.scenario
+            && checkpoint.profile.seed == args.seed
+            && checkpoint.settings.site() == source.site.id()
+            && checkpoint.settings.site() == settings.site()
+            && checkpoint.fingerprint
+                == checkpoint_fingerprint(&definition, &checkpoint.profile, &settings)?
+            && definition.model == mom_model_cnc::ID
+            && definition.model_version == mom_model_cnc::VERSION,
+        "offline continuation requires the completed checkpoint for this scenario, seed and model"
+    );
+    if let Some(receipt) = tx
+        .query_row(
+            "SELECT receipt FROM offline_preheat_continuations WHERE id=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(receipt);
+    }
+    let seal: String = tx.query_row(
+        "SELECT digest FROM offline_preheat_integrity WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(
+        seal == integrity(&tx, &checkpoint.run, &saved)?,
+        "offline checkpoint or archive damaged"
+    );
+    let last_end: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(end), -1) FROM offline_preheat_segments",
+        [],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(
+        checkpoint.timeline.clock == checkpoint.profile.end
+            && last_end == checkpoint.profile.end as i64
+            && checkpoint.timeline.events.is_empty()
+            && business_cursor(&tx, &checkpoint.run)? == checkpoint.business_cursor,
+        "offline continuation requires the completed checkpoint watermark"
+    );
+    let archived = archived_events(&tx)?;
+    anyhow::ensure!(
+        archived.len() == checkpoint.timeline.event_cursor(),
+        "offline archive does not match the checkpoint cursor"
+    );
+    checkpoint
+        .timeline
+        .restore_archived_events(archived)
+        .map_err(anyhow::Error::msg)?;
+    let mut state = Simulation::from_offline_checkpoint(checkpoint.timeline);
+    state.equipment = checkpoint.equipment;
+    state.work_order_stages = checkpoint.work_order_stages;
+    let event_cursor = state.timeline.event_cursor();
+    tx.execute(
+        "INSERT INTO des_runs (run,state) VALUES (?1,?2)
+         ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+        params![checkpoint.run, serde_json::to_string(&state)?],
+    )?;
+    tx.execute(
+        "UPDATE scenario_runs SET closed=0 WHERE id=?1",
+        [&checkpoint.run],
+    )?;
+    let receipt = json!({
+        "ok": true,
+        "run_id": checkpoint.run,
+        "committed_minute": state.timeline.clock,
+        "event_cursor": event_cursor,
+        "business_cursor": checkpoint.business_cursor,
+        "continued": true,
+    })
+    .to_string();
+    tx.execute(
+        "INSERT INTO offline_preheat_continuations VALUES (1,?1)",
+        [&receipt],
     )?;
     tx.commit()?;
     Ok(receipt)

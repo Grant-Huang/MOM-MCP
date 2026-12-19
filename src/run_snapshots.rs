@@ -97,7 +97,7 @@ impl SavedState {
                 == self
                     .des
                     .as_ref()
-                    .map_or(0, |des| des.timeline.events.len() as u64)
+                    .map_or(0, |des| des.timeline.event_cursor() as u64)
             && BUSINESS_TABLES
                 .iter()
                 .all(|table| self.tables.contains_key(*table))

@@ -339,3 +339,5 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 在带 warehouse_plan 的隔离场景中，给 warehouse_calendar.receipts 的按件到货计划增加
 `"purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}`。
 例如数量 1000、计划分钟 6 时，第 2 分钟记录采购承诺，第 6 分钟到 1 件，第 10 分钟另到 997 件及 2 件待检。模板参见 tests/stdio.rs 的 P25-67。未设置 purchase 时维持原日历行为。
+
+受信命令 offline-preheat-history 按累计游标分页。仅完整封存且符合驻留预算的检查点可用 offline-preheat-continue 续跑，不自动发布。参见 docs/acceptance/WEEKLY_DES_ANALYSIS.md。

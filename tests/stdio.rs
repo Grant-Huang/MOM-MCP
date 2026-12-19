@@ -24844,6 +24844,377 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
 }
 
 #[tokio::test]
+async fn p25_84_offline_checkpoint_continues_without_losing_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("preheat.sqlite");
+    let settings_db = directory.path().join("settings.sqlite");
+    let settings = settings_db.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let scenario = "wa-preheat-continue";
+    assert!(
+        register_definition(&db, wa_device_fault_definition(scenario))
+            .status
+            .success()
+    );
+    let preheat = |from: u64, until: u64, seed: &str| {
+        std::process::Command::new(acceptance_binary())
+            .args([
+                "offline-preheat",
+                "--db",
+                db.to_str().unwrap(),
+                "--scenario",
+                scenario,
+                "--seed",
+                seed,
+                "--end",
+                "180",
+                "--fine-after",
+                "60",
+                "--from",
+                &from.to_string(),
+                "--until",
+                &until.to_string(),
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(preheat(0, 65, "43").status.success());
+    let retry = preheat(0, 65, "43");
+    assert!(retry.status.success());
+    let intermediate = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat-continue",
+            "--db",
+            db.to_str().unwrap(),
+            "--scenario",
+            scenario,
+            "--seed",
+            "43",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ])
+        .output()
+        .unwrap();
+    assert!(!intermediate.status.success());
+    assert!(preheat(65, 180, "43").status.success());
+
+    let history = |after: usize| {
+        let output = std::process::Command::new(acceptance_binary())
+            .args([
+                "offline-preheat-history",
+                "--db",
+                db.to_str().unwrap(),
+                "--after",
+                &after.to_string(),
+                "--limit",
+                "50",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let mut cursor = 0;
+    let mut seen = 0;
+    let archived = loop {
+        let page = history(cursor);
+        let archived = page["archived_events"].as_u64().unwrap() as usize;
+        let events = page["events"].as_array().unwrap();
+        if let Some(first) = events.first() {
+            assert_eq!(first["cursor"], cursor as u64 + 1, "{page}");
+        }
+        seen += events.len();
+        cursor = page["event_cursor"].as_u64().unwrap() as usize;
+        if page["has_more"] == false {
+            break archived;
+        }
+    };
+    assert!(archived > 0);
+    assert_eq!(cursor, archived);
+    assert_eq!(seen, archived);
+
+    let run: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(state, '$.run') FROM offline_preheat_checkpoint",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (host, mut host_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let closed = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id": run,
+            "expected_committed_minute": 180,
+            "expected_event_cursor": archived,
+            "expected_business_cursor": 0,
+            "idempotency_key": "closed-checkpoint"
+        }),
+    )
+    .await;
+    assert_eq!(closed["code"], "RUN_CLOSED", "{closed}");
+    host_child.kill().await.unwrap();
+
+    let continue_run = |seed: &str| {
+        std::process::Command::new(acceptance_binary())
+            .args([
+                "offline-preheat-continue",
+                "--db",
+                db.to_str().unwrap(),
+                "--scenario",
+                scenario,
+                "--seed",
+                seed,
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                settings,
+            ])
+            .output()
+            .unwrap()
+    };
+    let wrong_seed = continue_run("44");
+    assert!(!wrong_seed.status.success());
+
+    let corrupt = directory.path().join("corrupt.sqlite");
+    std::fs::copy(&db, &corrupt).unwrap();
+    rusqlite::Connection::open(&corrupt)
+        .unwrap()
+        .execute(
+            "UPDATE offline_preheat_segments SET events='[]' WHERE start=0",
+            [],
+        )
+        .unwrap();
+    let corrupt_result = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat-continue",
+            "--db",
+            corrupt.to_str().unwrap(),
+            "--scenario",
+            scenario,
+            "--seed",
+            "43",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ])
+        .output()
+        .unwrap();
+    assert!(!corrupt_result.status.success());
+
+    let stale = directory.path().join("stale.sqlite");
+    std::fs::copy(&db, &stale).unwrap();
+    rusqlite::Connection::open(&stale)
+        .unwrap()
+        .execute(
+            "UPDATE offline_preheat_checkpoint SET state=json_set(state, '$.timeline.clock', 120)",
+            [],
+        )
+        .unwrap();
+    let stale_result = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat-continue",
+            "--db",
+            stale.to_str().unwrap(),
+            "--scenario",
+            scenario,
+            "--seed",
+            "43",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ])
+        .output()
+        .unwrap();
+    assert!(!stale_result.status.success());
+
+    let wrong_model = directory.path().join("model.sqlite");
+    std::fs::copy(&db, &wrong_model).unwrap();
+    rusqlite::Connection::open(&wrong_model)
+        .unwrap()
+        .execute(
+            "UPDATE scenario_definitions SET definition=json_set(definition, '$.model_version', 99)",
+            [],
+        )
+        .unwrap();
+    let model_result = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat-continue",
+            "--db",
+            wrong_model.to_str().unwrap(),
+            "--scenario",
+            scenario,
+            "--seed",
+            "43",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ])
+        .output()
+        .unwrap();
+    assert!(!model_result.status.success());
+
+    let continued = continue_run("43");
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&continued.stdout).unwrap();
+    assert_eq!(receipt["committed_minute"], 180);
+    assert_eq!(receipt["event_cursor"], archived);
+    assert_eq!(receipt["continued"], true);
+    let again = continue_run("43");
+    assert_eq!(again.stdout, continued.stdout);
+    let wrong_retry = continue_run("44");
+    assert!(!wrong_retry.status.success());
+
+    let (host, mut host_child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let status = call(&host, "get_run", json!({"run_id": run})).await;
+    assert_eq!(status["closed"], false, "{status}");
+    assert_eq!(status["clock"], 180, "{status}");
+    assert_eq!(status["event_cursor"], archived, "{status}");
+    let page = call(
+        &host,
+        "read_events",
+        json!({"run_id": run, "after": 0, "limit": 5}),
+    )
+    .await;
+    assert_eq!(page["events"][0]["cursor"], 1, "{page}");
+    let advanced = call(
+        &host,
+        "advance_to",
+        json!({"run_id": run, "target_minute": 181}),
+    )
+    .await;
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    assert_eq!(advanced["committed_minute"], 181);
+    assert!(advanced["event_cursor"].as_u64().unwrap() >= archived as u64);
+    host_child.kill().await.unwrap();
+
+    let facts = directory.path().join("facts.sqlite");
+    let definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    let registered = register_definition(&facts, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let rejected = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat",
+            "--db",
+            facts.to_str().unwrap(),
+            "--scenario",
+            definition["scenario_id"].as_str().unwrap(),
+            "--seed",
+            "43",
+            "--end",
+            "60",
+            "--fine-after",
+            "0",
+            "--from",
+            "0",
+            "--until",
+            "60",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let message = String::from_utf8_lossy(&rejected.stderr);
+    assert!(message.contains("timed CNC"), "{message}");
+
+    let wide = directory.path().join("wide.sqlite");
+    assert!(
+        register_definition(&wide, wa_device_fault_definition("wa-wide-archive"))
+            .status
+            .success()
+    );
+    let events: Vec<Value> = (1..=10_001)
+        .map(|cursor| json!({"cursor": cursor, "minute": cursor, "kind": "observation", "payload": null}))
+        .collect();
+    let store = rusqlite::Connection::open(&wide).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE offline_preheat_segments (
+                start INTEGER PRIMARY KEY, end INTEGER NOT NULL UNIQUE,
+                events TEXT NOT NULL, points TEXT NOT NULL, receipt TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO offline_preheat_segments VALUES (0, 1, ?1, '[]', '{}')",
+            [serde_json::to_string(&events).unwrap()],
+        )
+        .unwrap();
+    let wide_page = std::process::Command::new(acceptance_binary())
+        .args([
+            "offline-preheat-history",
+            "--db",
+            wide.to_str().unwrap(),
+            "--after",
+            "9990",
+            "--limit",
+            "20",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wide_page.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wide_page.stderr)
+    );
+    let wide_page: Value = serde_json::from_slice(&wide_page.stdout).unwrap();
+    assert_eq!(wide_page["archived_events"], 10_001);
+    assert_eq!(wide_page["events"][0]["cursor"], 9_991);
+    assert_eq!(wide_page["event_cursor"], 10_001);
+    assert_eq!(wide_page["has_more"], false);
+}
+
+#[tokio::test]
 async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("minute-commit.sqlite");
