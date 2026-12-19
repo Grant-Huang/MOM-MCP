@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM,
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, LOT_GENEALOGY,
     QUALITY_MEASUREMENTS, QUALITY_SPC, QUALITY_YIELD, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
 };
 
@@ -21,6 +21,7 @@ pub fn attach(operation: &mut Value) {
         && id != QUALITY_YIELD
         && id != INVENTORY_OPERATIONS
         && id != QUALITY_MEASUREMENTS
+        && id != LOT_GENEALOGY
         && id != QUALITY_SPC
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
@@ -89,6 +90,7 @@ fn question(id: &str) -> &'static str {
         QUALITY_YIELD => "窗口内缺陷分布、DPU、DPMO 和可比工序滚动良率是什么",
         INVENTORY_OPERATIONS => "窗口内库存周转、消耗分类、呆滞和缺料是什么",
         QUALITY_MEASUREMENTS => "窗口内连续测量、规格分段和量具研究是什么",
+        LOT_GENEALOGY => "批次上下游、受影响工单和来料不合格件是什么",
         QUALITY_SPC => "窗口内控制图、过程能力和同口径对比是什么",
         _ => "读取已授权的制造事实",
     }
@@ -102,6 +104,7 @@ fn grain(id: &str) -> &'static str {
         QUALITY_YIELD => "站点、工序、设备和查询窗口",
         INVENTORY_OPERATIONS => "站点、物料、库位与查询窗口",
         QUALITY_MEASUREMENTS => "站点、特性、工单和查询窗口",
+        LOT_GENEALOGY => "站点、批次与当前已提交水位",
         QUALITY_SPC => "站点、特性、工单和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"

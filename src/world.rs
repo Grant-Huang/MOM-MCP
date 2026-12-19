@@ -69,6 +69,7 @@ pub struct World {
     quality_yield_requested: bool,
     inventory_operations_requested: bool,
     quality_measurements_requested: bool,
+    lot_genealogy_requested: bool,
     quality_spc_requested: bool,
 }
 
@@ -356,6 +357,9 @@ impl World {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
             },
+            lot_genealogy: analysis
+                && desktops.lot_genealogy
+                && scenarios.has_warehouse_plan(&run)?,
             quality_spc: analysis && desktops.quality_spc && {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
@@ -395,6 +399,9 @@ impl World {
             if desktops.quality_measurements && !query_access.quality_measurements {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_MEASUREMENTS);
             }
+            if desktops.lot_genealogy && !query_access.lot_genealogy {
+                disconnected_queries.push(mom_mcp::mes_world::LOT_GENEALOGY);
+            }
             if desktops.quality_spc && !query_access.quality_spc {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_SPC);
             }
@@ -427,6 +434,7 @@ impl World {
             quality_yield_requested: desktops.quality_yield,
             inventory_operations_requested: desktops.inventory_operations,
             quality_measurements_requested: desktops.quality_measurements,
+            lot_genealogy_requested: desktops.lot_genealogy,
             quality_spc_requested: desktops.quality_spc,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
@@ -502,6 +510,8 @@ impl World {
                             && !self.query_access.inventory_operations)
                         || (operation == mom_mcp::mes_world::QUALITY_MEASUREMENTS
                             && !self.query_access.quality_measurements)
+                        || (operation == mom_mcp::mes_world::LOT_GENEALOGY
+                            && !self.query_access.lot_genealogy)
                         || (operation == mom_mcp::mes_world::QUALITY_SPC
                             && !self.query_access.quality_spc))
                 {
@@ -744,6 +754,22 @@ impl World {
                         .all(|operation| operation["id"] != mom_mcp::mes_world::QUALITY_SPC)
                     {
                         let mut unavailable = mom_mcp::mes_world::quality_spc_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
+                if self.lot_genealogy_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations
+                        .iter()
+                        .all(|operation| operation["id"] != mom_mcp::mes_world::LOT_GENEALOGY)
+                    {
+                        let mut unavailable = mom_mcp::mes_world::lot_genealogy_card(site);
                         unavailable["status"] = json!("not_connected");
                         unavailable["reason"] = json!("source_lacks_capability");
                         operations.push(unavailable);

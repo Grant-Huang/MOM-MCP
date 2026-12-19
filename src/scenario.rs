@@ -1616,6 +1616,7 @@ impl Scenarios {
             quality_yield: requested.quality_yield,
             inventory_operations: requested.inventory_operations,
             quality_measurements: requested.quality_measurements,
+            lot_genealogy: requested.lot_genealogy,
             quality_spc: requested.quality_spc,
         };
         let trend = domains.planning
@@ -2038,6 +2039,21 @@ impl Scenarios {
                     );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
+                    Some(result)
+                }
+            }
+            Read::LotGenealogy(selection) => {
+                if definition.warehouse_plan.is_none() {
+                    return Ok(None);
+                }
+                let reports = crate::mes::operation_reports(&tx, run)?;
+                let lots = crate::lot_genealogy::load_incoming(&tx, run)?;
+                let mut result =
+                    crate::lot_genealogy::compose(&tx, run, &reports, &lots, &selection, clock)?;
+                if result["error"] == "INVALID_ARGUMENT" {
+                    Some(result)
+                } else {
+                    result["site"] = json!(settings.site());
                     Some(result)
                 }
             }
