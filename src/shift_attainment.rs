@@ -276,7 +276,7 @@ pub(crate) fn compose(
         "evidence": {
             "plan": "registered_shift_capacity",
             "qualified": "finished_output_or_pass_inspection",
-            "pending_inspection": "complete_without_pass_or_scrap",
+            "pending_inspection": "finished_without_pass_or_scrap",
             "hourly_plan": if linear_hourly { "linear_assumption" } else { "not_registered" },
         },
         "gaps": [
@@ -478,8 +478,7 @@ impl Source<'_> {
             facts.push(OrderFact {
                 inserted: !self.initial_orders.iter().any(|id| id == &order.id),
                 cancelled: order.phase == "cancelled",
-                pending_inspection: order.phase == "complete"
-                    && !matches!(order.inspection.as_deref(), Some("pass" | "scrap")),
+                pending_inspection: pending_inspection(&order),
                 quantity: order.quantity as f64,
                 id: order.id,
                 qualified_at,
@@ -510,6 +509,13 @@ fn capacity_from_snapshot(
         .as_f64()
         .or(Some(scheduled_minutes as f64));
     (available, standard, None)
+}
+
+fn pending_inspection(order: &mes::PlanningOrder) -> bool {
+    if order.phase == "cancelled" || matches!(order.inspection.as_deref(), Some("pass" | "scrap")) {
+        return false;
+    }
+    order.phase == "complete" || order.on_final_inspection
 }
 
 fn clues(order: &OrderFact) -> Vec<&'static str> {
@@ -703,5 +709,45 @@ mod tests {
         assert!(left.iter().all(|id| !right.contains(id)));
         assert_eq!(first["next_offset"], 4);
         assert_eq!(first["qualified_quantity"], second["qualified_quantity"]);
+    }
+
+    #[test]
+    fn finished_orders_in_inspection_count_as_pending() {
+        let inspecting = mes::PlanningOrder {
+            id: "ARRIVAL-74".into(),
+            priority: 0,
+            quantity: 10,
+            phase: "dispatched",
+            inspection: None,
+            released_at: Some(18),
+            qualified_at: None,
+            unqualified_at: None,
+            on_final_inspection: true,
+        };
+        let machining = mes::PlanningOrder {
+            id: "ARRIVAL-84".into(),
+            priority: 0,
+            quantity: 10,
+            phase: "running",
+            inspection: None,
+            released_at: Some(20),
+            qualified_at: None,
+            unqualified_at: None,
+            on_final_inspection: false,
+        };
+        let passed = mes::PlanningOrder {
+            id: "ARRIVAL-64".into(),
+            priority: 0,
+            quantity: 10,
+            phase: "complete",
+            inspection: Some("pass".into()),
+            released_at: Some(16),
+            qualified_at: Some(20),
+            unqualified_at: None,
+            on_final_inspection: true,
+        };
+        assert!(pending_inspection(&inspecting));
+        assert!(!pending_inspection(&machining));
+        assert!(!pending_inspection(&passed));
     }
 }
