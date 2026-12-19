@@ -195,6 +195,11 @@ impl Monitor {
         }
     }
 
+    pub(crate) fn committed_activity(&self, asset: &str) -> Option<(&Activity, Calendar)> {
+        let device = self.devices.get(asset)?;
+        Some((device.activity.as_ref()?, device.calendar))
+    }
+
     pub fn unavailable(
         &self,
         minute: u64,

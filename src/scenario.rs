@@ -246,6 +246,14 @@ impl Definition {
                 return Ok(Err(code));
             }
         }
+        crate::mes::flow_evidence::project(
+            tx,
+            run,
+            setup,
+            &self.work_orders,
+            self.analysis_plan.as_ref(),
+            state,
+        )?;
         Ok(Ok(()))
     }
 
@@ -399,6 +407,20 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     }
     if let Some(config) = &definition.process_sampling {
         config.validate()?;
+    }
+    if let Some(setup) = &definition.manufacturing
+        && let Some(config) = &setup.flow_evidence
+    {
+        anyhow::ensure!(
+            setup.automatic_inspection.is_some() && definition.work_order_stages == Some(true),
+            "flow_evidence requires automatic inspection and work_order_stages"
+        );
+        config.validate(
+            definition
+                .equipment_facts
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("flow_evidence requires equipment facts"))?,
+        )?;
     }
     if let Some(config) = &definition.equipment_facts {
         let (Some(setup), Some(topology)) =
@@ -5078,6 +5100,19 @@ impl Scenarios {
             {
                 return Ok(Ok(rejection));
             }
+            if changed
+                && setup.flow_evidence.is_some()
+                && let Some(state) = stored.as_ref()
+            {
+                crate::mes::flow_evidence::project(
+                    &tx,
+                    run,
+                    setup,
+                    &definition.work_orders,
+                    definition.analysis_plan.as_ref(),
+                    state,
+                )?;
+            }
             if changed && planning_enabled {
                 let kind = match action {
                     Action::ReleaseWorkOrder => Some("released"),
@@ -5519,6 +5554,14 @@ fn apply_planning_intervention(
     ) {
         return Ok(Err(reject(code, "intervention")));
     }
+    crate::mes::flow_evidence::project(
+        &tx,
+        run,
+        setup,
+        &definition.work_orders,
+        definition.analysis_plan.as_ref(),
+        &state,
+    )?;
     store_simulation(&tx, run, &state)?;
     tx.execute(
         "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
