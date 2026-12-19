@@ -24290,6 +24290,129 @@ async fn p25_61_registered_model_version_keeps_prior_runs() {
 }
 
 #[tokio::test]
+async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
+    use mom_mcp::mes_world::{DESKTOP_OPERATIONS, SHIFT_CAPACITY};
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("analysis-contract.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    assert!(register_definition(&db, definition).status.success());
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-five-domain").await;
+    let flags = [
+        "--world-equipment-analysis",
+        "--world-quality-analysis",
+        "--world-warehouse-analysis",
+        "--world-planning-analysis",
+        "--world-lean-analysis",
+    ];
+    let world = connect_mes_world(&db, &run, &[site.as_slice(), &flags].concat()).await;
+    let card = call(&world, "world.describe", json!({})).await;
+    assert_eq!(card["capabilities"]["card_version"], "1.2");
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    let mut checked = 0;
+    for operation in operations {
+        let id = operation["id"].as_str().unwrap();
+        let desktop = DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id);
+        if !desktop && id != SHIFT_CAPACITY {
+            assert!(operation.get("analysis").is_none(), "{operation}");
+            continue;
+        }
+        let analysis = &operation["analysis"];
+        assert_eq!(analysis["contract"], "analysis_read@1", "{operation}");
+        assert_eq!(analysis["complete_analysis"], false, "{analysis}");
+        let required: Vec<_> = operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|parameter| parameter["required"] == true)
+            .map(|parameter| parameter["name"].clone())
+            .collect();
+        assert_eq!(
+            analysis["required_parameters"],
+            json!(required),
+            "{analysis}"
+        );
+        let mut legacy = operation.clone();
+        legacy.as_object_mut().unwrap().remove("analysis");
+        for key in ["id", "label", "parameters", "fields", "scope", "status"] {
+            assert!(legacy.get(key).is_some(), "{legacy}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 19);
+    let quality = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_overview")
+        .unwrap();
+    assert!(
+        quality["analysis"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["path"] == "rework.quantity"
+                && rule["unavailable"] == "REWORK_FACTS_UNAVAILABLE"
+                && rule["missing"].is_null())
+    );
+
+    let denied = connect_mes_world(
+        &db,
+        &run,
+        &[
+            site.as_slice(),
+            &[
+                "--world-equipment-analysis",
+                "--world-warehouse-analysis",
+                "--world-planning-analysis",
+                "--world-lean-analysis",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    let denied_card = call(&denied, "world.describe", json!({})).await;
+    let overview = denied_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_overview")
+        .unwrap();
+    assert_eq!(overview["status"], "not_connected");
+    assert_eq!(overview["reason"], "source_lacks_capability");
+    assert_eq!(overview["analysis"]["contract"], "analysis_read@1");
+    let rejected = call(
+        &denied,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(rejected["code"], "UNSUPPORTED_CAPABILITY", "{rejected}");
+}
+
+#[tokio::test]
 async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("minute-commit.sqlite");

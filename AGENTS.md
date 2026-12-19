@@ -49,6 +49,10 @@ Preview five-domain readiness in the simulation laboratory before freezing an ex
 
 Use the world diagnostics page to separate missing scenario configuration, runs that have not generated facts, deployment authorization, offline sources, scope filters, empty windows and measured zero. Run node scripts/check-world-diagnosis.mjs before delivery. Public discovery still reports only source_lacks_capability. Diagnosis does not authorize, publish, advance a run or switch the source.
 
+Desktop reads and the shift capacity snapshot publish an optional `analysis_read@1` descriptor on the v1.2 card. Run python3 -B scripts/check_analysis_read_contract.py before delivery. The descriptor does not authorize a read or turn one operation into a complete analysis.
+
+Read-only verification classifies discovery and query outcomes with the existing error codes. Run python3 -B scripts/check_read_reliability.py before delivery. The server does not retry a read, and a verification read does not advance a run or change the binding.
+
 Online minute advance and offline preheat share one projection order. Run cargo test --locked --test stdio p25_63_shared_minute_commit_keeps_replay_and_rolls_back -- --exact before delivery. A failed projection rolls the minute back with the clock and event cursor.
 
 ## Issue 验收交接

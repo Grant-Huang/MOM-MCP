@@ -1,5 +1,6 @@
 //! Capability metadata and source-bound work-order references for a MES world.
 
+mod analysis;
 mod fields;
 
 use serde_json::{Value, json};
@@ -198,14 +199,16 @@ impl DesktopOperation {
             DesktopDomain::Planning => "planning",
             DesktopDomain::Lean => "lean",
         };
-        operation(
+        let mut card = operation(
             site,
             self.id,
             self.label,
             capability,
             parameters,
             json!(fields::desktop(self.tool)),
-        )
+        );
+        analysis::attach(&mut card);
+        card
     }
 }
 
@@ -303,6 +306,7 @@ pub fn extend_run_card(
             ]),
         );
         capacity["produces"] = json!(SHIFT_CAPACITY_CONTRACT);
+        analysis::attach(&mut capacity);
         operations.push(capacity);
     }
     if access.analysis {
@@ -588,6 +592,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
         {
             fields::extend_run_query(operation);
         }
+        analysis::attach(operation);
     }
     operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     revise_card(capabilities);

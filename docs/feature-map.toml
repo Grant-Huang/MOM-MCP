@@ -50,6 +50,15 @@ workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check-workspaces.mjs", "scripts/check-default-start.mjs", "scripts/check-workbench-preheat.mjs"]
 
 [[workbench_case]]
+id = "WORLD-READ-01"
+spec = "acceptance/P25.md"
+features = ["F01", "F02", "F12"]
+workflow = ".github/workflows/acceptance.yml"
+# Read-only verification classifies success, empty, missing evidence, rejection,
+# unauthorized, offline, timeout and recovery without retrying or advancing a run.
+tests = ["scripts/check_read_reliability.py"]
+
+[[workbench_case]]
 id = "WORLD-DIAGNOSIS-01"
 spec = "acceptance/P25.md"
 features = ["F02", "F05", "F12", "F15"]
@@ -2338,6 +2347,14 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09", "F10", "F11", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_61_registered_model_version_keeps_prior_runs" }
+
+[[case]]
+id = "P25-62"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F02", "F08", "F09", "F10", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_62_analysis_read_contract_keeps_legacy_card_fields" }
 
 [[case]]
 id = "P25-63"
