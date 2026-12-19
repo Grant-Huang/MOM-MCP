@@ -348,6 +348,26 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 3. 卡片用 `from` 声明引用依赖。AgentPod 按会话、世界和授权上下文跟踪引用，切换或撤权后清除记录。MOM-MCP 以当前授权快照再次核验引用，并保持普通只读客户端的调用约定。
 4. MOM-MCP 本地已用同一隔离快照验证上述接口及权限。公网部署使用获授权的 HTTP 客户端复跑 C15–C19。 [现有远程验收](acceptance/REMOTE_MCP.md) · [工单迟交回读](acceptance/WORK_ORDER_DELAY.md)
 
+## 只读接入与错误分类
+
+只读客户端按 `tools/list`、`world.describe` 和已授权的最小查询验证连接。默认只读元数据；样例查询只在授权范围和参数齐全时执行。连接、发现、工具执行和结构校验分开记录。服务端对一次只读请求只调用下游一次，不自动重试。确定性拒绝、空集、缺证据、未授权和未知故障都不由服务端重试。重试预算由 AgentPod 控制。
+
+| 结果 | 公开表现 | 服务端重试 |
+| --- | --- | --- |
+| 成功 | `ok: true` | 否 |
+| 空集 | 成功回包中的空列表，或班次窗口 `NO_DATA_IN_WINDOW` | 否 |
+| 缺证据 | 成功回包中的 `null`，返工覆盖为 `REWORK_FACTS_UNAVAILABLE` | 否 |
+| 非法参数 | `INVALID_ARGUMENT` | 否 |
+| 未接入 | 发现为 `not_connected` / `source_lacks_capability`，直调为 `UNSUPPORTED_CAPABILITY` | 否 |
+| 不可见 | `NOT_VISIBLE` | 否 |
+| 错误令牌 | HTTP 401 | 否 |
+| 来源拒绝 | `ACCESS_DENIED` | 否 |
+| 来源离线或上游超时 | `WORLD_UNAVAILABLE` | 否 |
+| 限流 | 本机服务不产生 HTTP 429。联调夹具把它记为限流，默认不自动重试 | 否 |
+| 结构异常 | 缺少既有协议字段 | 否 |
+
+验证读取不推进游标、不改绑定、不发布。来源 A 离线后，另一个绑定仍只读取自己的来源。公开回包不含库路径、运行号、令牌或上游原文。命令：`python3 -B scripts/check_read_reliability.py`。样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
+
 ## 分析读取说明
 
 绑定运行的 v1.2 卡片在五域 18 项读取和 `mes.production.read_shift_capacity_snapshot` 上增加可选对象 `analysis`，契约名为 `analysis_read@1`。该对象复用同一操作的 `id`、`parameters` 和 `fields`。`outputs` 固定为 `fields`，表示输出路径、类型和单位以卡片字段为准。说明补充业务问题、统计粒度、必需参数、证据条件和分页终止。`evidence` 为 `fields` 时，缺证据语义以卡片字段的 `null_means` 为准。`pagination` 为分页字段名，该字段为 null 时已到末页；没有分页字段时 `pagination` 为 null。`complete_analysis` 固定为 false。`authorization` 固定为 `discovery_status`：只有发现状态为 `enabled` 时才能调用，说明本身不授予权限，也不能代替 AgentPod 的最终授权判断。
