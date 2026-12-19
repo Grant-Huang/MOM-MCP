@@ -297,6 +297,10 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-42 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
 
+### 桌面绑定交接复验
+
+运行 `cargo build --locked` 后执行 `python3 -B scripts/check_desktop_handoff.py`。脚本新建两组临时仿真绑定，核对班次、返工、分页与切源恢复，退出时清理。仅输出脱敏统计。真实桌面及 HTTP 授权验收另见 #470。
+
 ## Issue 交接检查
 
 总控 #491。自 2026-12-19 18:18:44 UTC 起以完成方式关闭的 Issue 均需交接，包括合并 PR 联动关闭的 Issue。历史结案、PR 本身和取消（not_planned）不计入完成。总控还要求计划内 #467–490 全部完成。新增计划任务时同步维护 scripts/issue-handoff.mjs 的 tasks。
