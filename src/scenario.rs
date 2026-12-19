@@ -1517,6 +1517,10 @@ impl Scenarios {
         Ok(connection)
     }
 
+    pub(crate) fn validate_definition(source: &str) -> anyhow::Result<()> {
+        parse_definition(source).map(|_| ())
+    }
+
     pub fn register(&self, source: &Path) -> anyhow::Result<()> {
         let mut definition = parse_definition(&std::fs::read_to_string(source)?)?;
         // Freeze the default in newly registered CNC capacity versions. Existing
