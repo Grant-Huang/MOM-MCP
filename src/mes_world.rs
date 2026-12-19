@@ -27,6 +27,9 @@ pub const LEAN_VALUE_STREAM_CONTRACT: &str = "lean_value_stream@1";
 pub const SHIFT_ATTAINMENT_LABEL: &str = "读取班次达成与交付偏差";
 pub const SHIFT_ATTAINMENT: &str = "mes.production.read_shift_attainment";
 pub const SHIFT_ATTAINMENT_CONTRACT: &str = "shift_attainment@1";
+pub const EQUIPMENT_LOSSES_LABEL: &str = "读取设备效率损失与故障恢复";
+pub const EQUIPMENT_LOSSES: &str = "mes.equipment.read_losses";
+pub const EQUIPMENT_LOSSES_CONTRACT: &str = "equipment_losses@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -49,6 +52,7 @@ pub struct DesktopDomains {
     pub lean: bool,
     pub lean_value_stream: bool,
     pub shift_attainment: bool,
+    pub equipment_losses: bool,
 }
 
 impl DesktopDomains {
@@ -228,6 +232,7 @@ pub struct Access {
     pub planning_events: bool,
     pub lean_value_stream: bool,
     pub shift_attainment: bool,
+    pub equipment_losses: bool,
 }
 
 impl Access {
@@ -429,6 +434,34 @@ pub fn extend_run_card(
         attainment["produces"] = json!(SHIFT_ATTAINMENT_CONTRACT);
         analysis::attach(&mut attainment);
         operations.push(attainment);
+    }
+    if access.equipment_losses {
+        let mut losses = operation(
+            site,
+            EQUIPMENT_LOSSES,
+            EQUIPMENT_LOSSES_LABEL,
+            "equipment_losses",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"equipment_id","type":"string","required":false,"max_length":128},
+                {"name":"micro_stop_threshold_minutes","type":"integer","required":false,"min_value":1},
+                {"name":"threshold_version","type":"string","required":false,"max_length":64}
+            ]),
+            json!([
+                field("items", "array", "各设备的效率因子、损失和故障恢复", false),
+                field("weighting", "string", "混合产品按标准时间加权", false),
+                field(
+                    "predictive_maintenance",
+                    "object",
+                    "无传感器或寿命模型结论时不可用",
+                    false
+                )
+            ]),
+        );
+        losses["produces"] = json!(EQUIPMENT_LOSSES_CONTRACT);
+        analysis::attach(&mut losses);
+        operations.push(losses);
     }
     if access.analysis {
         let mut find = operation(
@@ -665,6 +698,34 @@ pub fn revise_card(capabilities: &mut Value) {
     capabilities["card_revision"] = json!(revision);
 }
 
+pub fn equipment_losses_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: false,
+            shift_attainment: false,
+            equipment_losses: true,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == EQUIPMENT_LOSSES)
+        .cloned()
+        .expect("equipment losses card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
 pub fn lean_value_stream_card(site: &str) -> Value {
     let mut capabilities = json!({});
     extend_run_card(
@@ -677,6 +738,7 @@ pub fn lean_value_stream_card(site: &str) -> Value {
             planning_events: false,
             lean_value_stream: true,
             shift_attainment: false,
+            equipment_losses: false,
         },
         &[],
     );
@@ -704,6 +766,7 @@ pub fn shift_attainment_card(site: &str) -> Value {
             planning_events: false,
             shift_attainment: true,
             lean_value_stream: false,
+            equipment_losses: false,
         },
         &[],
     );
@@ -732,6 +795,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             planning_events: false,
             lean_value_stream: false,
             shift_attainment: false,
+            equipment_losses: false,
         },
         &[],
     );

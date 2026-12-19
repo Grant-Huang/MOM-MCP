@@ -4,6 +4,7 @@ mod bom;
 mod catalog;
 mod equipment_analysis;
 mod equipment_facts;
+mod equipment_losses;
 mod fabrication;
 mod finished_output;
 mod genealogy;
@@ -95,6 +96,9 @@ struct DesktopArgs {
     /// Publish shift attainment, capacity load and delivery deviation reads.
     #[arg(long = "world-shift-attainment", requires = "db")]
     shift_attainment: bool,
+    /// Publish equipment OEE loss and reliability reads.
+    #[arg(long = "world-equipment-losses", requires = "db")]
+    equipment_losses: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -107,6 +111,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             lean: value.lean,
             lean_value_stream: value.lean_value_stream,
             shift_attainment: value.shift_attainment,
+            equipment_losses: value.equipment_losses,
         }
     }
 }

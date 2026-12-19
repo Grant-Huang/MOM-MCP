@@ -67,6 +67,8 @@ python3 scripts/start_mom_mcp.py \
 
 绑定运行可另开 `--world-lean-value-stream`，只读查询窗口内加工、排队、返工、换型和未分类时间，以及需求节拍、增值比和瓶颈证据。缺阶段事实不报零，零需求不计算节拍。默认 28 项卡片保持不变。 [价值流验收 P25-69](docs/acceptance/P25.md#价值流时间与需求节拍)
 
+绑定运行可另开 `--world-equipment-losses`，只读查询设备可用率、性能、质量、OEE、停机损失和未恢复故障。缺因子不报零，无预测模型不给出维护结论。 [设备损失验收 P25-70](docs/acceptance/P25.md#设备效率损失与故障恢复)
+
 外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从 `world-adapter` 的运行绑定读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
 ## 外部系统接入

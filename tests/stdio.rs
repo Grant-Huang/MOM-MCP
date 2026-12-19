@@ -25367,3 +25367,148 @@ async fn p25_64_offline_resume_keeps_monitors_and_rejects_damage() {
         assert!(actual.0.iter().any(|e| e["kind"] == kind), "{kind}");
     }
 }
+
+#[tokio::test]
+async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("equipment-losses.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-equipment-losses");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
+    let short_delay = json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,"repair_delay":short_delay}},
+        "VMC-02":{"component":{"id":"SPINDLE-02","random_failure_delay":short_delay,"repair_delay":short_delay}},
+        "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] =
+        json!({"planned_stops":{"VMC-01":[{"from_minute":15,"to_minute":19}]}});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-equipment-losses").await;
+    for minute in 1..=7 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.equipment.read_losses","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-equipment-losses"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let losses = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.equipment.read_losses")
+        .unwrap();
+    assert_eq!(losses["status"], "enabled", "{losses}");
+    assert_eq!(losses["produces"], "equipment_losses@1");
+    assert_eq!(losses["analysis"]["contract"], "analysis_read@1");
+
+    let first = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":8,"equipment_id":"VMC-01"}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 7);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["data"]["weighting"], "standard_time");
+    assert_eq!(
+        first["data"]["predictive_maintenance"]["status"],
+        "unavailable"
+    );
+    let item = &first["data"]["items"][0];
+    assert_eq!(item["equipment_id"], "VMC-01");
+    assert!(
+        item["availability"]["planned_minutes"].as_u64().is_some()
+            || item["availability"]["value"].is_null()
+    );
+    assert!(item["losses"]["startup_quality_loss"].is_null());
+    assert!(item["losses"]["micro_stop"].is_null());
+    if let (Some(availability), Some(performance), Some(quality)) = (
+        item["availability"]["value"].as_f64(),
+        item["performance"]["value"].as_f64(),
+        item["quality"]["value"].as_f64(),
+    ) {
+        let expected = availability * performance * quality;
+        assert!((item["oee"].as_f64().unwrap() - expected).abs() < 1e-9);
+    } else {
+        assert!(item["oee"].is_null());
+    }
+    let again = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":8,"equipment_id":"VMC-01"}),
+    )
+    .await;
+    assert_eq!(again["data"], first["data"]);
+
+    let left = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":4,"equipment_id":"VMC-01"}),
+    )
+    .await;
+    let right = query(
+        &enabled,
+        json!({"from_minute":4,"to_minute":8,"equipment_id":"VMC-01"}),
+    )
+    .await;
+    assert_eq!(left["ok"], true, "{left}");
+    assert_eq!(right["ok"], true, "{right}");
+    let left_starts = left["data"]["items"][0]["fault_starts"].as_u64().unwrap();
+    let right_starts = right["data"]["items"][0]["fault_starts"].as_u64().unwrap();
+    assert_eq!(
+        left_starts + right_starts,
+        first["data"]["items"][0]["fault_starts"].as_u64().unwrap()
+    );
+    assert_eq!(left["data"]["committed_minute"], 7);
+}
