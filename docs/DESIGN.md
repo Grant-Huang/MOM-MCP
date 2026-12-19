@@ -15,7 +15,7 @@
 | 仿真时钟 | `crates/des/src/lib.rs` 维护 Timeline、规则、游标与事件归档。受信调度经 `src/run_control.rs` 和 `src/scenario.rs` 提交 | 已合入 #455 的定速和跟随路径。核对 #457 的实际部署证据。目标时间、已提交分钟和采集时间分开 |
 | 工厂与投影 | `src/simulation.rs`、`src/scenario.rs`、`src/mes.rs` 及各域事实模块实现制造操作、状态和过账 | #459–#462 对应 PR #463–#466，盘点时在审。覆盖模板、模型配置、创建前检查和缺口诊断，不能计入当前基线 |
 | 历史预热 | 工作台通过 `scripts/run_workbench_preheat.py` 和 `scripts/run_weekly_des.py` 推进并对账。离线分段路径为 `scripts/run_long_preheat.py` 与 `src/scenario/offline_preheat.rs` | 离线路径限定定时 CNC 配置，拒绝 equipment_facts。分段检查点与可继续运行的快照须分别验证，当前不能承诺任意模型无缝续跑 |
-| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果。`--world-shift-attainment` 另开班次达成读取，默认卡片保持 28 项 |
+| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果 |
 | 消费端 | AgentPod main 盘点基线 `ebb9495` 已有桌面数据确认流程 | 资产中心、可复用组件草稿和自动布局见对方总控。员工授权、历史推荐、Skill、工作流、访谈与桌面均由 AgentPod 管理 |
 
 ### 目标架构与职责
