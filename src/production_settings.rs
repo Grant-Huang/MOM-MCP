@@ -367,11 +367,7 @@ impl RunSettings {
 
     /// Shift that was active on this center in the previous committed minute, if any.
     #[allow(dead_code)] // readonly helper for previous-shift window resolution
-    pub(crate) fn previous_shift(
-        &self,
-        center: &str,
-        clock: u64,
-    ) -> anyhow::Result<Option<&str>> {
+    pub(crate) fn previous_shift(&self, center: &str, clock: u64) -> anyhow::Result<Option<&str>> {
         if clock == 0 {
             return Ok(None);
         }
@@ -402,9 +398,10 @@ impl RunSettings {
         {
             return Ok(None);
         }
-        let (start_minute, end_minute) = minute(&shift.start_local)
-            .zip(minute(&shift.end_local))
-            .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
+        let (start_minute, end_minute) =
+            minute(&shift.start_local)
+                .zip(minute(&shift.end_local))
+                .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
         // Cover the open date and the following civil morning for overnight shifts, plus
         // DST fold/gap margins, without inventing missing civil offsets.
         let midnight = open_date
@@ -811,10 +808,7 @@ mod time_tests {
         let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
         let (_, intervals) = run.shift_intervals("FOLD", date).unwrap().unwrap();
         assert_eq!(intervals.len(), 2);
-        assert_eq!(
-            run.shift_scheduled_minutes("FOLD", date).unwrap(),
-            Some(60)
-        );
+        assert_eq!(run.shift_scheduled_minutes("FOLD", date).unwrap(), Some(60));
         let (_, start, end) = run.capacity_shift("FOLD", date).unwrap().unwrap();
         assert_eq!((end - start).num_minutes(), 90);
         let mut active = 0u64;
@@ -890,7 +884,8 @@ mod time_tests {
             Some(8 * 60)
         );
         let after_midnight = intervals.iter().any(|(start, end)| {
-            (start.date_naive() == next && start.time() < chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap())
+            (start.date_naive() == next
+                && start.time() < chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap())
                 || (end.date_naive() == next
                     && end.time() <= chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap())
         });
@@ -913,7 +908,10 @@ mod time_tests {
             .unwrap()
             .next()
             .unwrap();
-        assert_eq!(run.previous_shift("MACH-01", morning + 1).unwrap(), Some("NIGHT"));
+        assert_eq!(
+            run.previous_shift("MACH-01", morning + 1).unwrap(),
+            Some("NIGHT")
+        );
         assert_eq!(run.previous_shift("MACH-01", 0).unwrap(), None);
     }
 }

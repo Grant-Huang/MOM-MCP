@@ -347,9 +347,9 @@ impl Source<'_> {
             let mut deductions = Vec::new();
             let mut base = 0i64;
             for (interval_start, interval_end) in &intervals {
-                let Some(blocks) = self
-                    .settings
-                    .capacity_availability(center, *interval_start, *interval_end)?
+                let Some(blocks) =
+                    self.settings
+                        .capacity_availability(center, *interval_start, *interval_end)?
                 else {
                     return unavailable();
                 };
