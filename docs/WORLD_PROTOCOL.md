@@ -194,6 +194,21 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
+### 运行控制模式（定速与跟随）
+
+默认仍是**独立 DES**：墙钟流逝不推进仿真；只有受信宿主经 `advance_to`（或评测 `advance_run`）提交虚拟分钟。同一运行的读者共享已提交时间，不同运行独立。
+
+受信执行通道（`--world-execute`）可按需启用调度层，状态随运行持久化：
+
+| 工具 | 作用 |
+| --- | --- |
+| `set_run_pace` | 启用/清除定速演示：记录单调计时分段 `(m₀, s₀, rate)`，暂停时目标停在基准 |
+| `set_run_follow` | 启用/清除真实跟随：显式 UTC 锚、安全余量、必需来源水位；迟到可记 `correction`/`branch` 审计，不倒改原运行 |
+| `tick_run_control` | 按单调计时（及跟随的主机 UTC）计算目标，并在 `max_minutes` 预算内逐分钟调用既有 `advance_to` |
+| `read_run_control_status` | 版本化只读状态：连接健康、业务新鲜度、控制状态、目标相对已提交分钟、跟随滞后；可选审计 |
+
+定速目标为 `m₀ + floor((s−s₀)×rate/60)`。暂停时停止提交已排队分钟。变速时按旧分段采样后连续换段。单调时钟回拨或控制进程重启后，调度进入 `restart_guard`，须通过受信通道重新启用；定速从已提交分钟重建分段。显示的 `target_minute` 保留历史高水位，每次推进受当次安全截止及预算限制。并发修改控制状态会使旧调度在下一分钟提交前失效。历史播放位置字段与实时控制目标分开。跟随安全截止为 `min(当前 UTC − 安全余量, 所有必需水位)`；未到起点、缺主机 UTC、缺水位或水位倒退时等待核对。回退的来源须恢复到已接受水位才能继续。公开 World Adapter / `mes-world` 只读连接不暴露上述写控制工具；只读端可读取状态，不能发控制命令。AgentPod 只展示目标与已提交进度，不得呈现未提交事实。 [P25-59](acceptance/P25.md#定速演示与真实跟随控制) · [#451](https://github.com/Grant-Huang/MOM-MCP/issues/451)
+
 ### World 时间契约
 
 发现卡的 `time_context_version: 1` 声明这一增量契约。旧 `as_of`（存在时）维持各操作的原口径，`time_context.legacy_as_of` 指明它在本次回包的含义。

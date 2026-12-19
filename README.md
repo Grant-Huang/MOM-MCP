@@ -216,6 +216,8 @@ cargo run --locked -- web --acceptance-only --db p2-test.sqlite3 --control-tools
 
 评测 stdio 进程可使用 `stdio --scenario-tools --control-tools`。控制方通过 `advance_run` 指定事件和时间预算，`intervene_run` 根据当前服务端时刻安排维修，并可通过 `inspect_run` 获取未来候选、诊断、重放记录及重新执行的校验结果。隔离评测中的 Agent 使用 `--scenario-tools`。
 
+正式宿主的 `--world-execute` 默认仍用独立 DES（直接 `advance_to`）。需要定速演示或真实数据跟随时，受信通道可调用 `set_run_pace` / `set_run_follow`，再由 `tick_run_control` 在预算及当次安全截止内提交。暂停停止提交，进程重启或单调时钟回拨后须重新启用调度。`read_run_control_status` 供只读端查看目标与已提交进度。公开 World 读连接不暴露写控制。详见 [运行控制模式](docs/WORLD_PROTOCOL.md#运行控制模式定速与跟随) 与 [P25-59](docs/acceptance/P25.md#定速演示与真实跟随控制)。
+
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P2 --gate
 ```
