@@ -23,7 +23,7 @@ python3 scripts/start_mom_mcp.py \
 
 - 世界接入通过联合启动核对 MES、ERP 的来源与诊断。部署方用 `--binding` 启动获批来源，可同时指定独立 ERP 绑定。 [核验并发布绑定](docs/WORLD_PROTOCOL.md#世界接入工作空间)
 - 在「对照与运营分析」和「MCP 接入」展开「来源与证据」，核对预热任务、历史只读快照和联合发布。仅启动 Web 时发布绑定未知。预热、切换快照和刷新均不改变发布授权。已用本机 Chromium 验证发布 A 查看 B 和重新部署切换来源，公网代理需另行核验。
-- 本机默认打开「系统概览」。沿左栏进入「世界接入」核对授权来源、能力及发布，进入「仿真建模」查看 W-A 工厂和场景模板，或到「模拟实验室」创建实验。概览列出最近实验、预热任务与待处理问题。「系统管理」收纳高级验收，「帮助」提供项目说明。窄屏使用「展开导航」查看文字菜单。以 `--settings-site SITE-A` 启动后，仿真建模会提供获准站点的设置入口。 [导航与页面映射](docs/ANALYSIS_WORKBENCH_DESIGN.md#工作空间导航)
+- 本机默认打开「系统概览」。沿左栏进入「世界接入」核对授权来源、能力及发布，进入「仿真建模」查看 W-A 工厂和带版本的场景模板，或到「模拟实验室」创建实验。场景模板页可选择五域 W-A 示例 `wa-five-domain` 版本 1。概览列出最近实验、预热任务与待处理问题。「系统管理」收纳高级验收，「帮助」提供项目说明。窄屏使用「展开导航」查看文字菜单。以 `--settings-site SITE-A` 启动后，仿真建模会提供获准站点的设置入口。 [导航与页面映射](docs/ANALYSIS_WORKBENCH_DESIGN.md#工作空间导航)
 - 在「模拟实验室」先选内置模拟 MES 或获准隔离目标，再核对写入位置与影响。
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。预热页按「选择写入目标 → 设置参数 → 核对并提交」组织，提交前经服务端核对目标与隔离身份，并核对时长、范围与写入影响；服务端对每次提交独立重校验目标、授权、时长与幂等键。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
@@ -197,6 +197,18 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 ```sh
 cargo run --locked -- register-scenario --db scenarios.sqlite3 --file /path/to/my-scenario.json
 ```
+
+五域制造模板位于 [fixtures/wa-five-domain.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/wa-five-domain.json)。生成、注册、推进、绑定和验证使用隔离目录，不改业务库，也不自动发布：
+
+```sh
+python3 -B scripts/run_five_domain_template.py generate --output /tmp/wa-five-domain.json
+python3 -B scripts/run_five_domain_template.py register --database /tmp/five-domain.sqlite --settings /tmp/five-domain-settings.sqlite --output /tmp/wa-five-domain-registered.json
+python3 -B scripts/run_five_domain_template.py advance --database /tmp/five-domain.sqlite --settings /tmp/five-domain-settings.sqlite
+python3 -B scripts/run_five_domain_template.py bind --output /tmp/five-domain-binding.json --database /tmp/five-domain.sqlite --settings /tmp/five-domain-settings.sqlite --run RUN_ID
+python3 -B scripts/run_five_domain_template.py verify
+```
+
+`register` 写入隔离场景库并配置站点班次。`advance` 创建产品、推进到第 36 分钟并保存快照。`bind` 写出五域桌面绑定。`verify` 在本机模拟运行上核对 18 项桌面读取、返工、盘点和班次产能。部署入口仍须单独验收。
 
 以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 

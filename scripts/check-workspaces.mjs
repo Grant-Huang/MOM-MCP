@@ -31,6 +31,10 @@ try {
   assert.equal(template.status, 200);
   assert.match(template.headers.get("content-disposition"), /^attachment/);
   assert.equal((await template.json()).scenario_id, capabilities.model.scenario_id);
+  const fiveDomain = await read("/modeling/templates/wa-five-domain.json");
+  assert.equal(fiveDomain.status, 200);
+  assert.equal((await fiveDomain.json()).scenario_id, "wa-five-domain");
+  assert.equal(capabilities.templates.some(item => item.scenario_id === "wa-five-domain" && item.version === 1), true);
   const remoteHost = await new Promise((resolveStatus, reject) => {
     get(origin + "/api/workspaces", {headers:{Host:"remote.invalid"}}, response => {
       response.resume();
@@ -84,6 +88,10 @@ try {
     await page.getByText(/本站点设置未启用/).waitFor();
     await page.getByRole("link", {name:"使用场景模板"}).click();
     await page.getByRole("heading", {name:"内置场景模板"}).waitFor();
+    await page.getByLabel("场景模板").selectOption("wa-five-domain");
+    await page.getByText("W-A · 五域制造模板 · wa-five-domain · 版本 1", {exact:true}).waitFor();
+    assert.equal(await page.getByRole("link", {name:"下载所选模板"}).getAttribute("href"),
+      "/modeling/templates/wa-five-domain.json");
     await page.reload();
     await page.getByRole("heading", {name:"场景模板", exact:true}).waitFor();
     assert.equal(await page.locator('[data-nav="templates"]').getAttribute("aria-current"), "page");
