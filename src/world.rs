@@ -117,10 +117,34 @@ fn execute_read_as_of(body: &Value, start_seconds: Option<i64>) -> String {
 /// Wrap a trusted-execute manager read so mcp-world can validate `ok` + `protocol_version`.
 /// `data` keeps the ordinary business body (including its inner `ok`) for unwrap compatibility.
 /// Envelope `as_of` is always an RFC3339 string (never a bare committed-minute integer).
-pub(crate) fn wrap_execute_read(operation: &str, body: Value, start_seconds: Option<i64>) -> Value {
+pub(crate) fn wrap_execute_read(
+    operation: &str,
+    mut body: Value,
+    start_seconds: Option<i64>,
+    requested: &Value,
+) -> Value {
     if body.get("ok") == Some(&Value::Bool(true)) {
         let as_of = execute_read_as_of(&body, start_seconds);
-        return json!({
+        let mut context = body
+            .as_object_mut()
+            .and_then(|body| body.remove("time_context"));
+        if let Some(context) = &mut context {
+            context["legacy_as_of"] = json!(if body["as_of"].is_string() {
+                "operation_defined"
+            } else if body["observed_at"].is_string() {
+                "source_observed"
+            } else if start_seconds
+                .zip(body["committed_minute"].as_u64())
+                .and_then(|(start, minute)| rfc3339_at_committed_minute(start, minute))
+                .is_some()
+            {
+                "business_cutoff"
+            } else {
+                "captured"
+            });
+            context["coverage"] = crate::world_time::coverage(requested, &body, context);
+        }
+        let mut result = json!({
             "ok": true,
             "protocol_version": PROTOCOL_VERSION,
             "operation": operation,
@@ -128,6 +152,10 @@ pub(crate) fn wrap_execute_read(operation: &str, body: Value, start_seconds: Opt
             "data": body,
             "truncated": false,
         });
+        if let Some(context) = context {
+            result["time_context"] = context;
+        }
+        return result;
     }
     let code = body["code"].as_str().unwrap_or("WORLD_UNAVAILABLE");
     let message = match (code, body.get("field").and_then(Value::as_str)) {
@@ -385,6 +413,7 @@ impl World {
                 if self.reference_scope.is_some() && result["ok"] == true {
                     result["time_base"] = json!(mom_mcp::mes_world::RUN_TIME_BASE);
                 }
+                self.identify_time_context(&mut result);
                 Ok(result)
             }
             world_analysis::QUERY if self.query_site.is_some() => {
@@ -419,9 +448,16 @@ impl World {
                     let cursor = format!("{}-{cursor}", self.cursor_scope);
                     result["data"]["shiftEventCursor"] = json!(cursor);
                 }
+                self.identify_time_context(&mut result);
                 Ok(result)
             }
             _ => Ok(fail("UNSUPPORTED_CAPABILITY", "unknown world tool")),
+        }
+    }
+
+    fn identify_time_context(&self, result: &mut Value) {
+        if let Some(context) = result.get_mut("time_context") {
+            context["timeline_version"] = json!(self.cursor_scope);
         }
     }
 
@@ -470,6 +506,7 @@ impl World {
             return Ok(failure("NOT_VISIBLE", "Production record is not visible"));
         }
         if response["ok"] == true {
+            self.identify_time_context(&mut response);
             response["operation"] = json!(operation.id);
             response["data"]["time_base"] = json!(RUN_TIME_BASE);
             response["time_base"] = json!(RUN_TIME_BASE);
@@ -495,6 +532,7 @@ impl World {
                 // 只读世界通道：可观测、可订阅，没有写。写入阶段另行设计
                 "access_mode": "evented",
                 "object_types": [OBJECT_WORK_ORDER],
+                "time_context_version": 1,
                 // 事件种类随场景变化，不在此限定
                 "event_kinds": [],
                 // 快照由多次读取拼成，与游标不在同一边界；客户端按事件 id 去重
@@ -530,6 +568,9 @@ impl World {
             result["capabilities"]["source"] = json!({"system":"mom-mcp"});
         }
         result["capabilities"]["source"]["instance"] = json!(self.cursor_scope);
+        if result["capabilities"]["card_revision"].is_string() {
+            mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+        }
         result
     }
 
@@ -549,6 +590,7 @@ impl World {
             return Ok(fail("WORLD_UNAVAILABLE", "world source returned no cursor"));
         };
         let observed_at = now_rfc3339();
+        let captured_at = mom_mcp::mes_world::captured_at();
 
         let orders = match id {
             Some(id) => match self.business("get_work_order", json!({"work_order": id}))? {
@@ -584,6 +626,21 @@ impl World {
         if let Some(clock) = run["clock"].as_u64() {
             out["clock"] = clock.into();
         }
+        let after = self.gateway("get_run", json!({"run_id": self.run}))?;
+        if after["ok"] != true || after["closed"] == true {
+            return Ok(fail("WORLD_UNAVAILABLE", "world source is not available"));
+        }
+        let stable = ["clock", "event_cursor", "cursor"]
+            .iter()
+            .all(|key| after[key] == run[key]);
+        out["time_context"] = json!({
+            "version":1,"kind":"run","legacy_as_of":"captured","captured_at":captured_at,
+            "committed_minute":run["clock"],"business_as_of":run["business_as_of"],
+            "anchor":run["time_anchor"],
+            "watermark":{"kind":if stable {"run_commit"} else {"run_lower_bound"},
+                "event_position":cursor,"business_position":run["cursor"]},
+            "coverage":{"kind":"selection"},
+        });
         Ok(out)
     }
 
@@ -646,9 +703,13 @@ impl World {
             out.push(item);
         }
         // 空页时 event_cursor 等于入参 after：游标不回退
+        let mut context = page["time_context"].clone();
+        context["coverage"] = json!({"kind":"event_page","after_position":after,
+            "through_position":next,"has_more":page["has_more"]});
         Ok(json!({
             "ok": true, "protocol_version": PROTOCOL_VERSION,
             "events": out, "next_cursor": format!("{}-{next}", self.cursor_scope),
+            "time_context":context,
         }))
     }
 
@@ -734,7 +795,7 @@ mod tests {
             execute_read_as_of(&body, Some(start)),
             "2030-01-01T17:40:00+00:00"
         );
-        let wrapped = wrap_execute_read("read_lean_overview", body, Some(start));
+        let wrapped = wrap_execute_read("read_lean_overview", body, Some(start), &Value::Null);
         assert_eq!(wrapped["as_of"], "2030-01-01T17:40:00+00:00");
         assert!(wrapped["as_of"].as_str().is_some());
         assert_eq!(wrapped["data"]["committed_minute"], 700);

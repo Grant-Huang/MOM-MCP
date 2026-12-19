@@ -18950,6 +18950,10 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(snapshot["time_base"], "run_virtual_minute");
     assert_eq!(snapshot["asOf"], output["as_of"]);
     assert_eq!(
+        output["time_context"]["business_as_of"],
+        "2026-03-08T00:10:00-08:00"
+    );
+    assert_eq!(
         snapshot["shift"],
         json!({"id":"SHIFT-0","start":"2026-03-08T00:00:00-08:00",
         "end":"2026-03-08T23:59:00-07:00","timezone":"America/Vancouver"})
@@ -19011,7 +19015,10 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
             .iter()
             .any(|event| event["kind"] == "cnc_equipment_stopped")
     );
-    assert_eq!(query(selection.clone()).await, output);
+    assert_eq!(
+        without_capture(query(selection.clone()).await),
+        without_capture(output.clone())
+    );
     let partial = query(json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"})).await;
     assert_eq!(partial["ok"], true, "{partial}");
     assert_world_query_fields(&card, &partial);
@@ -19240,7 +19247,10 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
             .collect::<Vec<_>>(),
         [61, 62]
     );
-    assert_eq!(read(&restored, args.clone()).await, first);
+    assert_eq!(
+        without_capture(read(&restored, args.clone()).await),
+        without_capture(first.clone())
+    );
     assert_eq!(
         call(&reader, "read_production_archive", args.clone()).await,
         first["data"]
@@ -19260,7 +19270,10 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
     assert_eq!(expected["data"]["has_more"], false);
 
     checkpoint(&original, 125, 145);
-    assert_eq!(read(&reader, page).await, expected);
+    assert_eq!(
+        without_capture(read(&reader, page).await),
+        without_capture(expected.clone())
+    );
     let latest = read(&reader, json!({"from_minute":139,"to_minute":143})).await;
     assert_eq!(latest["data"]["committed_minute"], 145);
     assert_eq!(
@@ -22595,18 +22608,90 @@ fn assert_world_query_fields(card: &Value, response: &Value) {
     visit(operation, "", response["data"].as_object().unwrap(), &paths);
 }
 
-async fn assert_mes_world_http(
+fn without_capture(mut response: Value) -> Value {
+    response["time_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("captured_at");
+    response
+}
+
+async fn assert_world_time_reads<F, Fut>(mut call_world: F, business_time: &str)
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Value>,
+{
+    let selection = json!({"selection":{"type":"work_order"},"limit":1});
+    let first = call_world("world.observe", selection.clone()).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(
+        first["time_context"]["business_as_of"], business_time,
+        "{first}"
+    );
+    assert_eq!(first["time_context"]["committed_minute"], 20);
+    let watermark = &first["time_context"]["watermark"];
+    assert_eq!(watermark["kind"], "run_commit");
+    let timeline = &first["time_context"]["timeline_version"];
+    let events = call_world("world.subscribe", json!({"cursor":first["cursor"]})).await;
+    assert_eq!(events["events"], json!([]));
+    assert_eq!(events["next_cursor"], first["cursor"]);
+    assert_eq!(events["time_context"]["watermark"], *watermark);
+    assert_eq!(events["time_context"]["coverage"]["kind"], "event_page");
+    for (domain, args) in [
+        ("equipment", json!({"from_minute":0,"limit":3})),
+        ("quality", json!({"from_minute":0,"limit":3})),
+        ("planning", json!({})),
+        ("warehouse", json!({})),
+        ("lean", json!({})),
+    ] {
+        let response = call_world(
+            "world.query",
+            json!({
+                "operation":format!("mes.{domain}.read_overview"),"arguments":args,
+            }),
+        )
+        .await;
+        assert_eq!(response["ok"], true, "{domain}: {response}");
+        assert_eq!(response["time_context"]["watermark"], *watermark);
+        assert_eq!(response["time_context"]["timeline_version"], *timeline);
+        assert_eq!(response["time_context"]["business_as_of"], business_time);
+    }
+    let historical = call_world(
+        "world.query",
+        json!({
+            "operation":"mes.lean.read_overview","arguments":{"from_minute":1,"to_minute":6},
+        }),
+    )
+    .await;
+    let coverage = &historical["time_context"]["coverage"];
+    assert_eq!(coverage["requested_to_minute"], 6, "{historical}");
+    assert_eq!(coverage["covered_to_minute"], 6, "{historical}");
+    assert_eq!(historical["time_context"]["watermark"], *watermark);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let later = call_world("world.observe", selection).await;
+    assert_eq!(later["time_context"]["watermark"], *watermark);
+    assert_eq!(later["time_context"]["business_as_of"], business_time);
+    assert_ne!(
+        later["time_context"]["captured_at"],
+        first["time_context"]["captured_at"]
+    );
+}
+
+async fn start_mes_world_http(
     db: &Path,
     run: &Value,
     flags: &[&str],
-    expected_card: &Value,
-    expected_capacity: &Value,
-    selection: &Value,
+    scratch: &Path,
+) -> (
+    tokio::process::Child,
+    tokio::io::BufReader<tokio::process::ChildStderr>,
+    String,
+    String,
 ) {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let scratch = tempfile::tempdir().unwrap();
-    let token_file = scratch.path().join("http-token");
+    let token_file = scratch.join("http-token");
     let token = "ac".repeat(32);
     std::fs::write(&token_file, &token).unwrap();
     #[cfg(unix)]
@@ -22622,6 +22707,7 @@ async fn assert_mes_world_http(
         .args(["--http-listen", "127.0.0.1:0", "--http-host", "mes.example"])
         .arg("--http-token-file")
         .arg(token_file)
+        .env("TZ", "Pacific/Honolulu")
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -22633,12 +22719,32 @@ async fn assert_mes_world_http(
         .await
         .unwrap()
         .unwrap();
+    assert!(
+        !line.contains(&token),
+        "HTTP server logged the integration token"
+    );
     let address = line
         .trim()
         .strip_prefix("MCP listening on ")
         .unwrap()
         .strip_suffix("/MCP")
         .unwrap();
+    (process, stderr, address.to_owned(), token)
+}
+
+async fn assert_mes_world_http(
+    db: &Path,
+    run: &Value,
+    flags: &[&str],
+    expected_card: &Value,
+    expected_capacity: &Value,
+    selection: &Value,
+) {
+    use tokio::io::AsyncReadExt;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut process, mut stderr, address, token) =
+        start_mes_world_http(db, run, flags, scratch.path()).await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(WAIT)
@@ -22745,9 +22851,14 @@ async fn assert_mes_world_http(
     let shift_args =
         json!({"operation":"mes.production.read_shift_capacity_snapshot","arguments":selection});
     assert_eq!(
-        call_http(&client, "world.query", shift_args.clone()).await,
-        *expected_capacity
+        without_capture(call_http(&client, "world.query", shift_args.clone()).await),
+        without_capture(expected_capacity.clone())
     );
+    assert_world_time_reads(
+        |tool, args| call_http(&client, tool, args),
+        "2026-03-08T00:20:00-08:00",
+    )
+    .await;
     let lean = call_http(
         &client,
         "world.query",
@@ -22851,7 +22962,7 @@ async fn assert_mes_world_http(
     let mut remaining_logs = String::new();
     stderr.read_to_string(&mut remaining_logs).await.unwrap();
     assert!(
-        !line.contains(&token) && !remaining_logs.contains(&token),
+        !remaining_logs.contains(&token),
         "HTTP server logged the integration token"
     );
 }
@@ -22993,6 +23104,11 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         }
         assert_eq!(available, enabled, "{card}");
     }
+    assert_world_time_reads(
+        |tool, args| call(&full, tool, args),
+        "2026-03-08T00:20:00-08:00",
+    )
+    .await;
     let capacity = mom_mcp::mes_world::SHIFT_CAPACITY;
     let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
     let snapshot = query(&full, capacity, selection.clone()).await;
@@ -23000,8 +23116,8 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     assert_eq!(snapshot["data"]["time_base"], "run_virtual_minute");
     assert_eq!(snapshot["data"]["product"]["unit"], "each");
     assert_eq!(
-        query(&lean_only, capacity, selection.clone()).await,
-        snapshot
+        without_capture(query(&lean_only, capacity, selection.clone()).await),
+        without_capture(snapshot.clone())
     );
     let full_card = call(&full, "world.describe", json!({})).await;
     let card_len = full_card["capabilities"].to_string().len();
@@ -23198,4 +23314,140 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         .await["code"],
         "NOT_VISIBLE"
     );
+}
+
+#[tokio::test]
+async fn p25_57_frozen_vancouver_rules_survive_restart_and_transport_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("runs.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/timezones/2026e");
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let launch = [
+        "--world-execute",
+        "--production-start",
+        "2026-11-01T10:00:00Z",
+    ];
+    let mut parent: Option<String> = None;
+    for (release, mut extra, expected) in [
+        ("2025b", vec![], "2026-11-01T02:00:00-08:00"),
+        (
+            "2026e",
+            vec![
+                "--production-tzdb-dir",
+                fixture.to_str().unwrap(),
+                "--production-tzdb-version",
+                "2026e",
+            ],
+            "2026-11-01T03:00:00-07:00",
+        ),
+    ] {
+        if let Some(parent) = &parent {
+            extra.extend(["--production-derived-from", parent.as_str()]);
+        }
+        let (host, mut host_process) = connect_with_flags(
+            &db,
+            "0",
+            &[site.as_slice(), launch.as_slice(), extra.as_slice()].concat(),
+        )
+        .await;
+        let receipt = call(
+            &host,
+            "open_scenario",
+            json!({"scenario_id":"wa-cnc","version":1}),
+        )
+        .await;
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(
+            receipt.get("derived_from"),
+            parent.as_ref().map(|id| json!(id)).as_ref()
+        );
+        let run = receipt["run_id"].clone();
+        if parent.is_none() {
+            parent = run.as_str().map(str::to_owned);
+        }
+        host_process.kill().await.unwrap();
+        drop(host);
+
+        let arguments = json!({"selection":{"type":"work_order"},"limit":1});
+        let stdio = connect_mes_world(&db, &run, &site).await;
+        let first = call(&stdio, "world.observe", arguments.clone()).await;
+        let context = &first["time_context"];
+        assert_eq!(context["business_as_of"], expected, "{first}");
+        assert_eq!(context["anchor"]["timezone_rules_version"], release);
+        assert_eq!(context["anchor"]["anchor_source"], "configured");
+
+        let http_dir = tempfile::tempdir().unwrap();
+        let (_process, _stderr, address, token) =
+            start_mes_world_http(&db, &run, &site, http_dir.path()).await;
+        let result: Value = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(WAIT)
+            .build()
+            .unwrap()
+            .post(format!("http://{address}/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .header("host", "mes.example")
+            .bearer_auth(token)
+            .json(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"world.observe","arguments":arguments,
+                }}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let response = result["result"]["structuredContent"].clone();
+        // Only the legacy request time and the current capture may differ on a restarted listener.
+        for key in [
+            "anchor",
+            "business_as_of",
+            "committed_minute",
+            "timeline_version",
+            "watermark",
+        ] {
+            assert_eq!(response["time_context"][key], context[key], "{response}");
+        }
+    }
+
+    let result = std::process::Command::new(acceptance_binary())
+        .args(["audit-run-time", "--db"])
+        .arg(&db)
+        .args(["--production-tzdb-dir"])
+        .arg(fixture)
+        .args(["--production-tzdb-version", "2026e"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let runs = report["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        match run["anchor"]["timezone_rules_version"].as_str().unwrap() {
+            "2025b" => assert_eq!(
+                run["changed_intervals"],
+                json!([{
+                    "from_minute":0,"until_minute":1,"old_offset_seconds":-28800,"candidate_offset_seconds":-25200,
+                }])
+            ),
+            "2026e" => {
+                assert_eq!(run["changed_intervals"], json!([]));
+                assert_eq!(run["derived_from"], json!(parent));
+            }
+            _ => unreachable!(),
+        }
+    }
 }

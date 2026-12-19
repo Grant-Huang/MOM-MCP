@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate};
-use chrono_tz::Tz;
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use mom_des::Event;
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
@@ -370,7 +369,7 @@ impl Source<'_> {
         let as_of = as_of.to_rfc3339();
         let mut result = json!({
             "site":self.settings.site(), "line":entry.line,"asOf":as_of,
-            "shift":{"id":entry.shift,"start":start.to_rfc3339(),"end":end.to_rfc3339(),"timezone":start.timezone().name()},
+            "shift":{"id":entry.shift,"start":start.to_rfc3339(),"end":end.to_rfc3339(),"timezone":self.settings.timezone_name()},
             "product":{"id":entry.product,"routingVersion":entry.routing_version,"unit":unit},
             "demand":{"quantity":entry.demand_quantity,"unit":unit},
             "calendarVersion":self.settings.version().to_string(),
@@ -433,8 +432,8 @@ impl Source<'_> {
     fn add_deduction(
         &self,
         out: &mut Vec<Value>,
-        shift_start: DateTime<Tz>,
-        shift_end: DateTime<Tz>,
+        shift_start: DateTime<FixedOffset>,
+        shift_end: DateTime<FixedOffset>,
         from: u64,
         to: u64,
         kind: &str,

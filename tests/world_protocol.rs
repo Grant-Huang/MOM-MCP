@@ -179,7 +179,8 @@ async fn world_02_describe() {
             "event_kinds",
             "object_types",
             "snapshot_consistency",
-            "source"
+            "source",
+            "time_context_version"
         ]
         .into_iter()
         .collect()
@@ -215,6 +216,9 @@ async fn world_03_observe() {
     assert_eq!(all["ok"], true, "{all}");
     assert_eq!(all["protocol_version"], 1);
     assert_eq!(all["consistency"], "per_source");
+    assert_eq!(all["time_context"]["committed_minute"], all["clock"]);
+    assert!(all["time_context"]["business_as_of"].is_null());
+    assert!(all["time_context"]["anchor"].is_null());
     let objects = all["objects"].as_array().unwrap();
     assert!(objects.len() >= 2, "{all}");
     for o in objects {
@@ -1100,6 +1104,11 @@ async fn odoo_world_discovery_and_bound_work_order_reads() {
     assert_eq!(list["protocol_version"], 1);
     assert!(list.get("cursor").unwrap().is_null());
     assert_eq!(list["consistency"], "per_source");
+    assert_eq!(card["capabilities"]["time_context_version"], 1);
+    assert_eq!(list["time_context"]["kind"], "live_source");
+    assert_eq!(list["time_context"]["captured_at"], list["as_of"]);
+    assert!(list["time_context"].get("committed_minute").is_none());
+    assert!(list["time_context"].get("watermark").is_none());
     assert_eq!(list["objects"].as_array().unwrap().len(), 1);
     let order = &list["objects"][0];
     assert_eq!(

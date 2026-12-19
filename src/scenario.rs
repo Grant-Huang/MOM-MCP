@@ -1663,28 +1663,22 @@ impl Scenarios {
     ) -> anyhow::Result<Option<Value>> {
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
-        let record: Option<(String, String)> = tx
+        let record: Option<(String, String, i64)> = tx
             .query_row(
-                "SELECT d.definition, s.snapshot FROM scenario_runs r
+                "SELECT d.definition, s.snapshot, r.cursor FROM scenario_runs r
              JOIN scenario_definitions d ON d.id = r.scenario AND d.version = r.version
              JOIN scenario_run_settings s ON r.id = s.run WHERE r.id = ?1 AND NOT r.closed",
                 [run],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((definition, snapshot)) = record else {
+        let Some((definition, snapshot, cursor)) = record else {
             return Ok(None);
         };
         let definition: Definition = serde_json::from_str(&definition)?;
         let settings: RunSettings = serde_json::from_str(&snapshot)?;
         if self.production.as_ref().map(|source| source.site.id()) != Some(settings.site()) {
             return Ok(None);
-        }
-        if matches!(read, crate::world_analysis::Read::Equipment) {
-            return Ok(definition
-                .production_flow
-                .as_ref()
-                .map(|topology| json!({"run_id":run,"equipment":topology.equipment_list()})));
         }
         let serialized: Option<String> = tx
             .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
@@ -1734,8 +1728,11 @@ impl Scenarios {
         };
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
-        Ok(match read {
-            Read::Equipment => unreachable!("equipment is read from frozen topology"),
+        let mut result = match read {
+            Read::Equipment => definition
+                .production_flow
+                .as_ref()
+                .map(|topology| json!({"run_id":run,"equipment":topology.equipment_list()})),
             Read::ShiftCapacity(selection) => {
                 let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {
                     return Ok(None);
@@ -1880,7 +1877,16 @@ impl Scenarios {
                 }
                 Some(calendar)
             }
-        })
+        };
+        if let Some(data) = &mut result {
+            data["time_context"] = crate::world_time::run(
+                Some(&settings),
+                clock,
+                timeline.map_or(0, |timeline| timeline.events.len()),
+                cursor,
+            );
+        }
+        Ok(result)
     }
 
     /// Only the host startup arguments can enable a run-bound read channel.
@@ -1943,7 +1949,7 @@ impl Scenarios {
                 &args,
                 ScenarioAccess::ReadOnly,
                 None,
-                planning_events,
+                Some(planning_events),
             )? {
                 Ok(value) => value,
                 Err(rejection) => rejection.json(),
@@ -1957,13 +1963,23 @@ impl Scenarios {
         args: Map<String, Value>,
         access: ScenarioAccess,
     ) -> anyhow::Result<Value> {
+        let requested = json!({
+            "from_minute": args.get("from_minute"),
+            "to_minute": args.get("to_minute"),
+            "at_minute": args.get("at_minute"),
+        });
         let result = self.invoke_raw(name, args, access)?;
         if access == ScenarioAccess::Execute && crate::world::is_execute_protocol_read(name) {
             let start_seconds = result
                 .get("run_id")
                 .and_then(Value::as_str)
                 .and_then(|run| self.frozen_start_seconds(run));
-            Ok(crate::world::wrap_execute_read(name, result, start_seconds))
+            Ok(crate::world::wrap_execute_read(
+                name,
+                result,
+                start_seconds,
+                &requested,
+            ))
         } else {
             Ok(result)
         }
@@ -2076,7 +2092,7 @@ impl Scenarios {
         } else {
             None
         };
-        match self.dispatch(name, &args, access, authorization, false)? {
+        match self.dispatch(name, &args, access, authorization, None)? {
             Ok(mut value) => {
                 if let Some(reference) = authorization
                     && value["ok"] == true
@@ -2095,7 +2111,7 @@ impl Scenarios {
         args: &Map<String, Value>,
         access: ScenarioAccess,
         authorization: Option<&str>,
-        planning_events: bool,
+        world_events: Option<bool>,
     ) -> anyhow::Result<Result<Value, Rejection>> {
         let control = access.control();
         let mut conn = self.connect()?;
@@ -2167,6 +2183,17 @@ impl Scenarios {
             {
                 return Ok(Err(reject("SCENARIO_CONFIGURATION_INVALID", "scenario_id")));
             }
+            if let Some(settings) = &snapshot
+                && let Some(parent) = &settings.derived_from
+                && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM scenario_run_settings
+                     WHERE run=?1 AND json_extract(snapshot,'$.calendar.site_id')=?2)",
+                    params![parent, settings.site()],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Ok(Err(reject("RUN_NOT_FOUND", "production_derived_from")));
+            }
             let fingerprint = definition.factory_fingerprint(parameters, snapshot.as_ref())?;
             let id = insert_empty_run(
                 &tx,
@@ -2180,6 +2207,12 @@ impl Scenarios {
             let mut view = run_view(&id, scenario, version, false, 0, None, snapshot.as_ref());
             if access == ScenarioAccess::Execute {
                 view["scenario_fingerprint"] = fingerprint.into();
+                if let Some(parent) = snapshot
+                    .as_ref()
+                    .and_then(|settings| settings.derived_from.as_ref())
+                {
+                    view["derived_from"] = json!(parent);
+                }
             }
             return Ok(Ok(view));
         }
@@ -2405,6 +2438,45 @@ impl Scenarios {
             .map(serde_json::from_str)
             .transpose()?;
         let clock = stored.as_ref().map_or(0, |state| state.timeline.clock);
+        let time_context = || {
+            crate::world_time::run(
+                snapshot.as_ref(),
+                clock,
+                stored
+                    .as_ref()
+                    .map_or(0, |state| state.timeline.events.len()),
+                cursor,
+            )
+        };
+        let stamp_read = |result: anyhow::Result<Result<Value, Rejection>>| {
+            result.map(|result| {
+                result.map(|mut data| {
+                    let mut context = time_context();
+                    if let (Some(read_clock), Some(read_events)) = (
+                        data["committed_minute"].as_u64(),
+                        data["event_cursor"].as_u64(),
+                    ) && (read_clock != clock
+                        || context["watermark"]["event_position"] != read_events)
+                    {
+                        // Equipment pagination keeps its original clock and event position.
+                        context["latest_commit"] = json!({"committed_minute": clock,
+                            "watermark":context["watermark"]});
+                        context["committed_minute"] = json!(read_clock);
+                        context["business_as_of"] = json!(
+                            snapshot
+                                .as_ref()
+                                .and_then(|settings| settings.local_time(read_clock).ok())
+                                .map(|time| time.to_rfc3339())
+                        );
+                        context["watermark"] = json!({"kind":"event_checkpoint",
+                            "event_position":read_events});
+                    }
+                    data["time_context"] = context;
+                    data
+                })
+            })
+        };
+
         if name == "save_snapshot" {
             let key = args["idempotency_key"].as_str().unwrap();
             if key.trim() != key || key.len() > 128 || key.chars().any(char::is_control) {
@@ -2512,7 +2584,7 @@ impl Scenarios {
             if after > total {
                 return Ok(Err(reject("INVALID_CURSOR", "after")));
             }
-            return Ok(Ok(stored.as_ref().map_or_else(
+            let page = stored.as_ref().map_or_else(
                 || json!({"ok":true,"clock":0,"events":[],"event_cursor":0,"has_more":false}),
                 |state| {
                     state.page(
@@ -2522,10 +2594,15 @@ impl Scenarios {
                         access == ScenarioAccess::ReadOnly
                             && self.read_only_run.as_deref() == Some(run)
                             && snapshot.is_some(),
-                        planning_events && !closed && snapshot.is_some(),
+                        world_events == Some(true) && !closed && snapshot.is_some(),
                     )
                 },
-            )));
+            );
+            return if world_events.is_some() || access == ScenarioAccess::Execute {
+                stamp_read(Ok(Ok(page)))
+            } else {
+                Ok(Ok(page))
+            };
         }
         let include_trend = access == ScenarioAccess::ReadOnly && self.has_read_only_binding();
         if include_trend && name == "describe_tool" && args["name"] == PRODUCTION_TREND {
@@ -2568,21 +2645,23 @@ impl Scenarios {
             let (Some(settings), Some(setup)) = (&snapshot, &definition.manufacturing) else {
                 return Ok(Err(reject("QUALITY_ANALYSIS_UNAVAILABLE", "run_id")));
             };
-            return crate::quality_analysis::Run {
-                id: run,
-                settings,
-                events: stored
-                    .as_ref()
-                    .map_or(&[], |state| state.timeline.events.as_slice()),
-                clock,
-                cursor,
-                machining_inspections: setup.machining_inspections,
-                automatic_rework: setup
-                    .automatic_inspection
-                    .as_ref()
-                    .is_some_and(|inspection| inspection.quality_facts.is_some()),
-            }
-            .read(&tx, name, args);
+            return stamp_read(
+                crate::quality_analysis::Run {
+                    id: run,
+                    settings,
+                    events: stored
+                        .as_ref()
+                        .map_or(&[], |state| state.timeline.events.as_slice()),
+                    clock,
+                    cursor,
+                    machining_inspections: setup.machining_inspections,
+                    automatic_rework: setup
+                        .automatic_inspection
+                        .as_ref()
+                        .is_some_and(|inspection| inspection.quality_facts.is_some()),
+                }
+                .read(&tx, name, args),
+            );
         }
         let warehouse_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2630,7 +2709,7 @@ impl Scenarios {
                     .as_ref()
                     .map_or(&[], |s| s.timeline.events.as_slice()),
             };
-            return warehouse.read(&tx, name, args);
+            return stamp_read(warehouse.read(&tx, name, args));
         }
         let planning_enabled =
             definition.analysis_plan.is_some() || definition.planning_interventions;
@@ -2657,21 +2736,23 @@ impl Scenarios {
             else {
                 return Ok(Err(reject("PLANNING_UNAVAILABLE", "run_id")));
             };
-            return crate::planning::Run {
-                id: run,
-                site: settings.site(),
-                cursor,
-                clock,
-                plan: definition.analysis_plan.as_ref(),
-                interventions: definition.planning_interventions,
-                setup,
-                initial_orders: &definition.work_orders,
-                arrival_template: definition.order_arrival_template.as_deref(),
-                events: stored
-                    .as_ref()
-                    .map_or(&[], |state| state.timeline.events.as_slice()),
-            }
-            .read(&tx, name, args);
+            return stamp_read(
+                crate::planning::Run {
+                    id: run,
+                    site: settings.site(),
+                    cursor,
+                    clock,
+                    plan: definition.analysis_plan.as_ref(),
+                    interventions: definition.planning_interventions,
+                    setup,
+                    initial_orders: &definition.work_orders,
+                    arrival_template: definition.order_arrival_template.as_deref(),
+                    events: stored
+                        .as_ref()
+                        .map_or(&[], |state| state.timeline.events.as_slice()),
+                }
+                .read(&tx, name, args),
+            );
         }
         let equipment_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2724,7 +2805,7 @@ impl Scenarios {
                 evidence: crate::mes::equipment_evidence(&tx, run)?,
                 fault_sources,
             };
-            return dashboard.read(name, args);
+            return stamp_read(dashboard.read(name, args));
         }
         let lean_reads = access == ScenarioAccess::Execute
             && snapshot.is_some()
@@ -2901,14 +2982,16 @@ impl Scenarios {
                     });
                 }
             }
-            return crate::lean_analysis::Run {
-                id: run,
-                clock,
-                events,
-                delivery,
-                assembly,
-            }
-            .read(name, args);
+            return stamp_read(
+                crate::lean_analysis::Run {
+                    id: run,
+                    clock,
+                    events,
+                    delivery,
+                    assembly,
+                }
+                .read(name, args),
+            );
         }
         if name == PRODUCTION_TREND {
             if !definition
@@ -2957,8 +3040,13 @@ impl Scenarios {
                     .production_trend_series(&tx, after, end)?,
                 );
             }
-            return Ok(Ok(json!({"ok":true,"run_id":run,"committed_minute":clock,
-            "next_after_minute":end,"has_more":end < clock,"trend":{"series":series}})));
+            let data = json!({"ok":true,"run_id":run,"committed_minute":clock,
+                "next_after_minute":end,"has_more":end < clock,"trend":{"series":series}});
+            return if access == ScenarioAccess::Execute {
+                stamp_read(Ok(Ok(data)))
+            } else {
+                Ok(Ok(data))
+            };
         }
         let equipment_calendar = definition.equipment_calendar(
             snapshot.as_ref(),
@@ -4890,6 +4978,13 @@ fn run_view(
     if let Some(snapshot) = snapshot {
         view["site_id"] = json!(snapshot.site());
         view["settings_version"] = json!(snapshot.version());
+        view["time_anchor"] = snapshot.time_anchor();
+        view["business_as_of"] = json!(
+            snapshot
+                .local_time(view["clock"].as_u64().unwrap_or(0))
+                .ok()
+                .map(|time| time.to_rfc3339())
+        );
     }
     view
 }

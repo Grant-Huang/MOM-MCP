@@ -38,19 +38,33 @@ struct Watermark {
     committed: u64,
     /// First minute in the fine section. The seam's recorded point is hourly.
     fine_from: u64,
-    start_seconds: i64,
+    settings: crate::production_settings::RunSettings,
 }
 
 impl Watermark {
     fn as_of(&self, committed: u64) -> anyhow::Result<String> {
         let seconds = self
-            .start_seconds
+            .settings
+            .start_seconds()
             .checked_add(i64::try_from(committed)? * 60)
             .ok_or_else(|| anyhow::anyhow!("archive time out of range"))?;
         Ok(DateTime::<Utc>::from_timestamp(seconds, 0)
             .ok_or_else(|| anyhow::anyhow!("archive time out of range"))?
             .to_rfc3339())
     }
+}
+
+fn archive_context(run: &str, mark: &Watermark, minute: u64, coverage: Value) -> Value {
+    let version: String = Sha256::digest(run.as_bytes())
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    json!({"version":1,"kind":"run_archive","legacy_as_of":"business_cutoff",
+        "timeline_version":version,"committed_minute":minute,
+        "business_as_of":mark.settings.local_time(minute).ok().map(|time| time.to_rfc3339()),
+        "anchor":mark.settings.time_anchor(),"captured_at":mom_mcp::mes_world::captured_at(),
+        "watermark":{"kind":"archive_commit","minute":minute},"coverage":coverage})
 }
 
 #[derive(Deserialize)]
@@ -86,7 +100,7 @@ impl ArchiveWorld {
         db.query_row(
             "SELECT json_extract(c.state, '$.timeline.clock'),
                     json_extract(c.state, '$.profile.fine_after'),
-                    json_extract(s.snapshot, '$.start_seconds')
+                    s.snapshot
              FROM offline_preheat_checkpoint c
              JOIN scenario_runs r ON r.id=json_extract(c.state, '$.run')
              JOIN scenario_run_settings s ON s.run=r.id
@@ -100,7 +114,13 @@ impl ArchiveWorld {
                 Ok(Watermark {
                     committed: u64::from(row.get::<_, u32>(0)?),
                     fine_from: if seam == 0 { 0 } else { seam.saturating_add(1) },
-                    start_seconds: row.get(2)?,
+                    settings: serde_json::from_str(&row.get::<_, String>(2)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            2,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?,
                 })
             },
         )
@@ -111,7 +131,7 @@ impl ArchiveWorld {
         let scope = json!({"limits":[{"dimension":"site","value":self.site,"enforcement":"binding"},
                                       {"dimension":"run","enforcement":"binding"}]});
         let mut card = json!({
-            "access_mode":"read_only","object_types":[OBJECT],"event_kinds":[],"actions":[],
+            "access_mode":"read_only","time_context_version":1,"object_types":[OBJECT],"event_kinds":[],"actions":[],
             "snapshot_consistency":"per_source","card_version":"1.2",
             "domain":{"id":"mes","label":"制造执行"},
             "source":{"system":"mom-mcp","label":"MOM-MCP","version":env!("CARGO_PKG_VERSION"),
@@ -170,7 +190,8 @@ impl ArchiveWorld {
             .collect();
         Ok(
             json!({"ok":true,"protocol_version":1,"objects":objects,"as_of":as_of,
-                  "cursor":null,"consistency":"per_source"}),
+            "cursor":null,"consistency":"per_source",
+            "time_context":archive_context(&self.run, &mark, mark.committed, json!({"kind":"selection"}))}),
         )
     }
 
@@ -284,9 +305,13 @@ impl ArchiveWorld {
             "series":{"key":"good_output_cum","label":"累计合格产出","unit":"件","segments":segments}
         });
         if named {
+            let as_of = mark.as_of(committed)?;
             Ok(
-                json!({"ok":true,"protocol_version":1,"operation":QUERY,"as_of":mark.as_of(committed)?,
-                      "truncated":false,"data":data}),
+                json!({"ok":true,"protocol_version":1,"operation":QUERY,"as_of":as_of,
+                "time_context":archive_context(&self.run, &mark, committed, json!({"kind":"requested_window",
+                    "requested_from_minute":request_from,"requested_to_minute":request_to,
+                    "from_minute":from,"covered_to_minute":page_end})),
+                "truncated":false,"data":data}),
             )
         } else {
             Ok(data)
