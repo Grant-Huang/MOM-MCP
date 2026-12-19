@@ -2339,6 +2339,7 @@ spec = "acceptance/P25.md"
 features = ["F05", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_59_pace_and_follow_control" }
+# 补充对照 scripts/check_control_replay.py 在第 360 分钟比较三个时钟的事件、水位和快照业务表。
 
 [[case]]
 id = "P25-68"
