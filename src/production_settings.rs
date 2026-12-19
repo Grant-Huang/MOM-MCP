@@ -376,7 +376,7 @@ impl RunSettings {
             .map(|shift| shift.shift_id.as_str()))
     }
 
-    /// Expand a shift into UTC intervals by walking committed minutes and matching civil
+    /// Expand a shift into UTC intervals by walking civil minute boundaries in UTC and matching civil
     /// time the same way as [`Self::active_shift`]. Fold days keep both civil occurrences;
     /// gap days skip missing civil minutes. Night shifts belong to the open (start) date.
     pub(crate) fn shift_intervals(
@@ -409,13 +409,16 @@ impl RunSettings {
             .expect("valid midnight")
             .and_utc()
             .timestamp();
-        let approximate = (midnight - self.start_seconds).div_euclid(60);
+        let scan_end = midnight + 3 * 86_400;
+        let project = |seconds| {
+            let instant = DateTime::<Utc>::from_timestamp(seconds, 0)
+                .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?;
+            self.project_time(instant)
+        };
         let mut intervals = Vec::new();
-        let mut run_start: Option<u64> = None;
-        let mut previous: Option<u64> = None;
-        for clock in (approximate - 1440).max(0)..(approximate + 2880).max(0) {
-            let clock = clock as u64;
-            let local = self.local_time(clock)?;
+        let mut interval_start = None;
+        for seconds in (midnight - 86_400..scan_end).step_by(60) {
+            let local = project(seconds)?;
             let time = (local.hour() * 60 + local.minute()) as u16;
             let belongs = if start_minute <= end_minute {
                 (start_minute..end_minute).contains(&time) && local.date_naive() == open_date
@@ -427,26 +430,18 @@ impl RunSettings {
                 false
             };
             if belongs {
-                match (run_start, previous) {
-                    (None, _) => run_start = Some(clock),
-                    (Some(_), Some(last)) if clock == last + 1 => {}
-                    (Some(start), Some(last)) => {
-                        intervals.push((self.local_time(start)?, self.local_time(last + 1)?));
-                        run_start = Some(clock);
-                    }
-                    (Some(_), None) => run_start = Some(clock),
-                }
-                previous = Some(clock);
-            } else if let (Some(start), Some(last)) = (run_start.take(), previous.take()) {
-                intervals.push((self.local_time(start)?, self.local_time(last + 1)?));
+                interval_start.get_or_insert(local);
+            } else if let Some(start) = interval_start.take() {
+                intervals.push((start, local));
             }
         }
-        if let (Some(start), Some(last)) = (run_start, previous) {
-            intervals.push((self.local_time(start)?, self.local_time(last + 1)?));
+        if let Some(start) = interval_start {
+            intervals.push((start, project(scan_end)?));
         }
         Ok(Some((shift.work_center.as_str(), intervals)))
     }
 
+    #[cfg(test)]
     pub(crate) fn shift_scheduled_minutes(
         &self,
         id: &str,
@@ -824,6 +819,36 @@ mod time_tests {
             }
         }
         assert_eq!(active, 60);
+    }
+
+    #[test]
+    fn shift_boundaries_do_not_depend_on_run_anchor() {
+        let run = with_shift(
+            "America/New_York",
+            "2026-11-01T06:30:17Z",
+            "FOLD",
+            "01:15",
+            "01:45",
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let (_, intervals) = run.shift_intervals("FOLD", date).unwrap().unwrap();
+        let actual: Vec<_> = intervals
+            .iter()
+            .map(|(from, to)| (from.to_rfc3339(), to.to_rfc3339()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (
+                    "2026-11-01T01:15:00-04:00".into(),
+                    "2026-11-01T01:45:00-04:00".into()
+                ),
+                (
+                    "2026-11-01T01:15:00-05:00".into(),
+                    "2026-11-01T01:45:00-05:00".into()
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -259,10 +259,11 @@ impl Source<'_> {
         else {
             return unavailable();
         };
-        let scheduled_minutes = self
-            .settings
-            .shift_scheduled_minutes(&entry.shift, entry.local_date)?
-            .unwrap_or(0);
+        let offsets: Vec<_> = intervals
+            .iter()
+            .map(|(from, to)| ((*from - start).num_minutes(), (*to - start).num_minutes()))
+            .collect();
+        let scheduled_minutes: i64 = offsets.iter().map(|(from, to)| to - from).sum();
         if self.topology.center_line(center) != Some(entry.line.as_str()) {
             return Ok(None);
         }
@@ -345,8 +346,8 @@ impl Source<'_> {
                 .expect("registered equipment");
             let mut available = Vec::new();
             let mut deductions = Vec::new();
-            let mut base = 0i64;
-            for (interval_start, interval_end) in &intervals {
+            let faults = crate::equipment_analysis::fault_windows(self.events, id, self.clock);
+            for ((interval_start, interval_end), (base, _)) in intervals.iter().zip(&offsets) {
                 let Some(blocks) =
                     self.settings
                         .capacity_availability(center, *interval_start, *interval_end)?
@@ -369,9 +370,7 @@ impl Source<'_> {
                         "planned_downtime",
                     );
                 }
-                for (from, to) in
-                    crate::equipment_analysis::fault_windows(self.events, id, self.clock)
-                {
+                for &(from, to) in &faults {
                     self.add_deduction(
                         &mut deductions,
                         *interval_start,
@@ -381,7 +380,6 @@ impl Source<'_> {
                         "breakdown",
                     );
                 }
-                base += (*interval_end - *interval_start).num_minutes();
             }
             equipment
                 .push(json!({"id":id,"calendar":{"available":available,"deductions":deductions}}));
@@ -436,7 +434,7 @@ impl Source<'_> {
             result["demand"]["dueAt"] = json!(self.settings.local_time(due)?.to_rfc3339());
         }
         if let Some(pools) = &entry.personnel_pools {
-            let duration = u32::try_from(scheduled_minutes).unwrap_or(u32::MAX);
+            let duration = u32::try_from((end - start).num_minutes()).unwrap_or(u32::MAX);
             if pools
                 .iter()
                 .any(|pool| pool.available.iter().any(|window| window.end > duration))
@@ -444,7 +442,14 @@ impl Source<'_> {
                 return unavailable();
             }
             let pools = pools.iter().map(|pool| {
-                let mut value = json!({"id":pool.id,"headcount":pool.headcount,"calendar":{"available":pool.available}});
+                let available = pool.available.iter().flat_map(|window| {
+                    offsets.iter().filter_map(move |(from, to)| {
+                        let start = (*from).max(i64::from(window.start));
+                        let end = (*to).min(i64::from(window.end));
+                        (start < end).then_some(json!({"start":start,"end":end}))
+                    })
+                }).collect::<Vec<_>>();
+                let mut value = json!({"id":pool.id,"headcount":pool.headcount,"calendar":{"available":available}});
                 if let Some(skills) = &pool.skills {
                     value["skills"] = json!(skills);
                 }
@@ -455,15 +460,31 @@ impl Source<'_> {
                 result["personnel"]["qualificationSource"] = json!(source);
             }
         }
+        if offsets.len() > 1 {
+            let available: Vec<_> = offsets
+                .iter()
+                .map(|(start, end)| json!({"start":start,"end":end}))
+                .collect();
+            result["personnel"]["defaultCalendar"] = json!({"available":available});
+        }
         if allocations.len() == entry.processes.len() {
             result["currentAllocation"] = json!({"processes":allocations});
         }
-        if request.report_empty_window
-            && window_committed
-            && let Some(window) = self.settings.minute_window(start, end)
-            && no_activity(window)?
-        {
-            return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
+        if request.report_empty_window && window_committed {
+            let mut empty = true;
+            for (from, to) in &intervals {
+                let Some(window) = self.settings.minute_window(*from, *to) else {
+                    empty = false;
+                    break;
+                };
+                if !no_activity(window)? {
+                    empty = false;
+                    break;
+                }
+            }
+            if empty {
+                return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
+            }
         }
         let fingerprint = Sha256::digest(serde_json::to_vec(&(self.run, &result))?);
         let id: String = fingerprint

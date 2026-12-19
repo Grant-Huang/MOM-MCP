@@ -22647,6 +22647,8 @@ where
     assert_eq!(events["next_cursor"], first["cursor"]);
     assert_eq!(events["time_context"]["watermark"], *watermark);
     assert_eq!(events["time_context"]["coverage"]["kind"], "event_page");
+    let same_commit = &events["time_context"]["coverage"]["consistency_token"];
+    assert!(same_commit.is_string(), "{events}");
     for (domain, args) in [
         ("equipment", json!({"from_minute":0,"limit":3})),
         ("quality", json!({"from_minute":0,"limit":3})),
@@ -22666,8 +22668,8 @@ where
         assert_eq!(response["time_context"]["timeline_version"], *timeline);
         assert_eq!(response["time_context"]["business_as_of"], business_time);
         let coverage = &response["time_context"]["coverage"];
-        assert!(
-            coverage["consistency_token"].as_str().is_some(),
+        assert_eq!(
+            &coverage["consistency_token"], same_commit,
             "{domain}: {coverage}"
         );
         match domain {
