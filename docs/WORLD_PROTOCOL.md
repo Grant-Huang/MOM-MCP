@@ -16,7 +16,7 @@ AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读
 
 ### 世界接入工作空间
 
-从本机概览选择「接入外部系统」，或用一级导航「世界接入」。选择 MES 或 ERP，依次查看数据源、业务能力、字段映射、MCP 发布、连接诊断和核验记录。单独启动 Web 时，未配对的域显示未配置。独立部署和外部代理是否接通需另行核对。
+从本机概览选择「接入外部系统」，或用一级导航「世界接入」。选择 MES 或 ERP，依次查看数据源、业务能力、字段映射、MCP 发布、连接诊断和核验记录。诊断页按桌面读取和返工子指标列出原因、最近核验时间、责任方和建议动作。没有 AgentPod 策略证据时，页面提示到 AgentPod 对照有效操作，不把客户端关闭写成事实。单独启动 Web 时，未配对的域显示未配置。独立部署和外部代理是否接通需另行核对。
 
 1. 部署方准备核准配置。MES 使用上面任一配置。ERP 另备一份 Odoo 配置和独立只读账号，示例如下。
 2. 运行候选预览，核查候选来源和新增、移除、仍保留的调用。保留操作也会使用新来源，管理员需复核影响范围。预览使用 stdio，没有公共监听器。
@@ -140,7 +140,7 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 以下为运行来源独立命令 `mom-mcp mes-world`。部署方启动时提供 `--db <运行库> --world-run <运行ID> --production-site <站点> --production-settings-db <设置库>`。查询只读该运行，按冻结设置校验站点。多条可见同号工单按原约定拒绝歧义。
 
-能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。
+能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。公开发现不区分缺配置、未授权或尚未生成事实。本机世界接入诊断页读取受信接口 `GET /api/worlds/diagnosis`，按操作给出原因、核验时间、责任方和建议动作。质量卡片可用而返工证据缺失时，诊断定位到返工件数、次数和占用分钟。该接口不授权、不发布、不推进运行，也不切换来源。普通客户端看不到库路径、运行号、模型参数或凭据。
 
 成功响应的 `time_base` 为 `run_virtual_minute`。命名查询也在 `data.time_base` 声明时间基，站点日历和班次快照可附带按冻结时区投影的日期和时刻。工单查找给出的 `reference` 只适用于该运行库中的绑定运行。跨运行引用返回 `INVALID_ARGUMENT`。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
 

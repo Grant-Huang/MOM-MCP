@@ -123,6 +123,10 @@ def main():
             if erp:
                 start_listener("erp", erp, args.erp_token_file, args.environment)
             workbench_env = {**os.environ, "MOM_PUBLICATION": receipt, "MOM_WORLD_REPORT": str(report)}
+            if args.binding:
+                workbench_env["MOM_WORLD_BINDING"] = str(args.binding.resolve())
+            else:
+                workbench_env.pop("MOM_WORLD_BINDING", None)
             if erp:
                 workbench_env["MOM_WORLD_HAS_ERP"] = "1"
             else:
