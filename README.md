@@ -2,6 +2,8 @@
 
 参与开发、评审、测试或部署前，请先读适用于人和 Agent 的五项规则及验收方法。 [设计宪章](docs/DESIGN_CHARTER.md)
 
+本轮制造分析与 DES 升级从[总控 #491](https://github.com/Grant-Huang/MOM-MCP/issues/491)开始。参见[设计现状与目标](docs/DESIGN.md)和[实施顺序与交接](docs/IMPLEMENTATION_PLAN.md)。每项完成后在原 Issue 新增成果评论，将链接回填总控。
+
 MOM-MCP 对外定位为制造运营适配器。它把 MES（制造执行系统）、ERP（企业资源计划）和经审核的第三方 MCP 来源映射为一致的业务能力，并保留来源、权限、时间窗和证据。客户可通过普通 MCP 工具接入。支持 v1.2 的客户端可读取默认提供的世界能力卡片，发现连接上已启用的工单业务能力。 [架构设计](docs/DESIGN.md#适配器与组件边界) · [三源分析覆盖](docs/acceptance/NATIVE_ANALYSIS_READS.md)
 
 World 回包使用 `time_context` 区分运行的业务截止、真实采集及订阅进度。站点绑定运行冻结时区规则与班历，返回带偏移的站点时间和规则版本。班次产能分别返回实际排班区间和外沿，跨域查询可用同一时间线的提交令牌核对读取截面。 [时间契约与升级审计](docs/WORLD_PROTOCOL.md#world-时间契约)
