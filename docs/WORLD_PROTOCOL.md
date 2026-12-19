@@ -171,7 +171,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@1`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
 
-部署方另开 `--world-quality-spc` 时，卡片增加 `mes.quality.read_spc`，契约为 `quality_spc@1`。默认 28 项卡片保持不变。该读取复用连续测量和缺陷口径。子组大小为 1 或未登记子组时使用 I-MR；等大小子组 2 至 8 使用 X̄-R，9 至 10 使用 X̄-S。属性图给出 p、np、c 和 u。规格限与控制限分列。提供 `baseline_from_minute` 与 `baseline_to_minute` 后，监控窗口变化不重估基线。Cp 与 Cpk 使用组内标准差，Pp 与 Ppk 使用总体标准差。单侧规格只返回适用指数。样本不足、零方差、混合规格、失稳、子组不足或测量系统不可信时能力指数为 null 或状态为 limited，且 `certified` 为 false。改善前后窗口若规格、单位或特性不一致，对比标记口径变更，不宣称改善。查询不推进运行。
+部署方另开 `--world-quality-spc` 时，卡片增加 `mes.quality.read_spc`，契约为 `quality_spc@1`。默认 28 项卡片保持不变。该读取复用连续测量和缺陷口径。子组大小为 1 或未登记子组时使用 I-MR；等大小子组 2 至 8 使用 X̄-R，9 至 10 使用 X̄-S。属性图给出 p、np、c 和 u。规格限与控制限分列。提供 `baseline_from_minute` 与 `baseline_to_minute` 后，监控窗口变化不重估基线。Cp 与 Cpk 使用组内标准差，Pp 与 Ppk 使用总体标准差。单侧规格只返回适用指数。样本不足、零方差、监控或基线混合规格、跨窗规格变更、失稳、子组不足或测量系统不可信时能力指数为 null 或状态为 limited，且 `certified` 为 false。跨窗规格变更不重估已冻结的控制限。改善前后窗口若规格、单位或特性不一致，对比标记口径变更，不宣称改善。查询不推进运行。
 
 部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 

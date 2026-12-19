@@ -440,6 +440,20 @@ fn attribute_chart(events: &[Event], from: u64, to: u64, selection: &Selection) 
     })
 }
 
+fn specs_differ(baseline: &[Point], points: &[Point]) -> bool {
+    if baseline.is_empty() || points.is_empty() {
+        return false;
+    }
+    let baseline_revisions: BTreeSet<_> =
+        baseline.iter().map(|point| point.spec_revision).collect();
+    let monitor_revisions: BTreeSet<_> = points.iter().map(|point| point.spec_revision).collect();
+    let (baseline_lower, baseline_upper, _) = spec_of(baseline);
+    let (monitor_lower, monitor_upper, _) = spec_of(points);
+    baseline_revisions != monitor_revisions
+        || baseline_lower != monitor_lower
+        || baseline_upper != monitor_upper
+}
+
 fn spec_of(points: &[Point]) -> (Option<f64>, Option<f64>, bool) {
     let revisions: BTreeSet<_> = points
         .iter()
@@ -461,14 +475,18 @@ fn capability_from(points: &[Point], baseline: &[Point], msa_trusted: bool) -> V
     }
     let characteristics: BTreeSet<_> = baseline
         .iter()
+        .chain(points)
         .map(|point| point.characteristic.as_str())
         .collect();
     if characteristics.len() > 1 {
         limitations.push("mixed_characteristics");
     }
-    let (_, _, mixed) = spec_of(baseline);
-    if mixed {
+    let (_, _, baseline_mixed) = spec_of(baseline);
+    let (_, _, monitor_mixed) = spec_of(points);
+    if baseline_mixed || monitor_mixed {
         limitations.push("mixed_specifications");
+    } else if specs_differ(baseline, points) {
+        limitations.push("specification_changed");
     }
     let (lower, upper, _) = spec_of(baseline);
     if lower.is_none() && upper.is_none() {
@@ -523,6 +541,7 @@ fn capability_from(points: &[Point], baseline: &[Point], msa_trusted: bool) -> V
             *item,
             "sample_insufficient"
                 | "mixed_specifications"
+                | "specification_changed"
                 | "mixed_characteristics"
                 | "specification_missing"
                 | "zero_variance"
@@ -718,6 +737,8 @@ pub(crate) fn compose(
             "lower": spec_of(&baseline_points).0,
             "upper": spec_of(&baseline_points).1,
             "mixed": spec_of(&baseline_points).2
+                || spec_of(&points).2
+                || specs_differ(&baseline_points, &points)
         },
         "control_limits": {
             "center": chart["center"],
@@ -825,6 +846,33 @@ mod tests {
         assert_eq!(limited["limitations"][0], "variable_subgroup");
         points[2].unit = Some("um".into());
         assert_ne!(points[0].unit, points[2].unit);
+    }
+
+    #[test]
+    fn monitor_window_mix_or_spec_change_refuses_capability() {
+        let mut baseline = vec![point(1, 10.0, None), point(2, 12.0, None)];
+        let frozen = chart(&[point(3, 11.0, None)], &baseline);
+        let mut mixed_monitor = vec![point(4, 11.0, None), point(5, 11.5, None)];
+        mixed_monitor[1].spec_revision = Some(2);
+        mixed_monitor[1].upper = Some(20.0);
+        let mixed = capability_from(&mixed_monitor, &baseline, true);
+        assert!(mixed["cp"].is_null());
+        assert_eq!(mixed["status"], "mixed_specifications");
+        let mut changed = vec![point(6, 11.0, None), point(7, 12.0, None)];
+        for item in &mut changed {
+            item.spec_revision = Some(2);
+            item.upper = Some(20.0);
+        }
+        let refused = capability_from(&changed, &baseline, true);
+        assert!(refused["cpk"].is_null());
+        assert_eq!(refused["status"], "specification_changed");
+        let later = chart(&changed, &baseline);
+        assert_eq!(frozen["center"], later["center"]);
+        assert_eq!(frozen["ucl"], later["ucl"]);
+        assert_eq!(frozen["lcl"], later["lcl"]);
+        baseline[1].characteristic = "length".into();
+        let chars = capability_from(&changed, &baseline, true);
+        assert_eq!(chars["status"], "mixed_characteristics");
     }
 
     fn point(minute: u64, value: f64, subgroup: Option<u64>) -> Point {
