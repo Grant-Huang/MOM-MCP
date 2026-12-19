@@ -21,6 +21,9 @@ pub const EQUIPMENT_LABEL: &str = "列出设备";
 pub const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
 pub const SHIFT_CAPACITY: &str = "mes.production.read_shift_capacity_snapshot";
 pub const SHIFT_CAPACITY_CONTRACT: &str = "shift_capacity_snapshot@1";
+pub const SHIFT_ATTAINMENT_LABEL: &str = "读取班次达成与交付偏差";
+pub const SHIFT_ATTAINMENT: &str = "mes.production.read_shift_attainment";
+pub const SHIFT_ATTAINMENT_CONTRACT: &str = "shift_attainment@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -41,6 +44,7 @@ pub struct DesktopDomains {
     pub warehouse: bool,
     pub planning: bool,
     pub lean: bool,
+    pub shift_attainment: bool,
 }
 
 impl DesktopDomains {
@@ -218,6 +222,7 @@ pub struct Access {
     pub equipment: bool,
     pub shift_capacity: bool,
     pub planning_events: bool,
+    pub shift_attainment: bool,
 }
 
 impl Access {
@@ -308,6 +313,63 @@ pub fn extend_run_card(
         capacity["produces"] = json!(SHIFT_CAPACITY_CONTRACT);
         analysis::attach(&mut capacity);
         operations.push(capacity);
+    }
+    if access.shift_attainment {
+        let mut attainment = operation(
+            site,
+            SHIFT_ATTAINMENT,
+            SHIFT_ATTAINMENT_LABEL,
+            "shift_attainment",
+            json!([
+                text_param("line"),
+                text_param("shift"),
+                text_param("local_date"),
+                {"name":"plan_as_of_minute","type":"integer","required":false},
+                {"name":"limit","type":"integer","required":false,"min_value":1,"max_value":50},
+                {"name":"offset","type":"integer","required":false,"min_value":0},
+                {"name":"hourly_plan_assumption","type":"string","required":false,
+                    "description":"仅接受 linear；线性分摊整班计划时必须标明该假设"}
+            ]),
+            json!([
+                field("plan_quantity", "number", "冻结班次计划量", false),
+                field("qualified_quantity", "number", "班次窗内已合格数量", false),
+                field(
+                    "pending_inspection_quantity",
+                    "number",
+                    "已完工待检数量",
+                    false
+                ),
+                field(
+                    "attainment_rate",
+                    "number",
+                    "合格量除以计划量；计划为零时为 null",
+                    true
+                ),
+                field("gap_quantity", "number", "计划量减合格量", false),
+                field(
+                    "hourly_plan_basis",
+                    "string",
+                    "小时计划依据：仅整班计划或线性假设",
+                    false
+                ),
+                field("buckets", "array", "按班次已排分钟切分的小时桶", false),
+                field("orders", "array", "范围内工单明细分页", false),
+                field("next_offset", "integer", "下一页偏移；末页为 null", true),
+                field("delivery", "object", "未完成逾期与已完工迟交", false),
+                field("capacity", "object", "可用分钟、需求标准分钟与负荷", false),
+                field(
+                    "otif",
+                    "number",
+                    "客户准时足量交付；缺签收证据时为 null",
+                    true
+                ),
+                field("otif_status", "string", "OTIF 证据状态", false),
+                field("gaps", "array", "当前回包缺少且未估算的证据", false)
+            ]),
+        );
+        attainment["produces"] = json!(SHIFT_ATTAINMENT_CONTRACT);
+        analysis::attach(&mut attainment);
+        operations.push(attainment);
     }
     if access.analysis {
         let mut find = operation(
@@ -544,6 +606,32 @@ pub fn revise_card(capabilities: &mut Value) {
     capabilities["card_revision"] = json!(revision);
 }
 
+pub fn shift_attainment_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            shift_attainment: true,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == SHIFT_ATTAINMENT)
+        .cloned()
+        .expect("shift attainment card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
 /// Append unavailable operations from the same manifest the run uses for discovery.
 pub fn complete_run_card(capabilities: &mut Value, site: &str) {
     let mut manifest = json!({});
@@ -555,6 +643,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             equipment: true,
             shift_capacity: true,
             planning_events: false,
+            shift_attainment: false,
         },
         &[],
     );

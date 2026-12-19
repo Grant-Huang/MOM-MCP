@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{DESKTOP_OPERATIONS, SHIFT_CAPACITY};
+use super::{DESKTOP_OPERATIONS, SHIFT_ATTAINMENT, SHIFT_CAPACITY};
 
 pub const CONTRACT: &str = "analysis_read@1";
 
@@ -11,7 +11,10 @@ pub fn attach(operation: &mut Value) {
     let Some(id) = operation.get("id").and_then(Value::as_str) else {
         return;
     };
-    if id != SHIFT_CAPACITY && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id) {
+    if id != SHIFT_CAPACITY
+        && id != SHIFT_ATTAINMENT
+        && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
+    {
         return;
     }
     let parameters = operation
@@ -71,13 +74,14 @@ fn question(id: &str) -> &'static str {
         "mes.lean.read_overview" => "等待和流动时间主要耗在哪里",
         "mes.lean.read_work_order_flow" => "指定工单各阶段用了多少流动时间",
         SHIFT_CAPACITY => "该产线班次的需求、节拍、设备和人员能否支撑计划",
+        SHIFT_ATTAINMENT => "该产线班次的计划达成、小时进度和交付偏差是什么",
         _ => "读取已授权的制造事实",
     }
 }
 
 fn grain(id: &str) -> &'static str {
     match id {
-        SHIFT_CAPACITY => "产线、班次和本站开始日期",
+        SHIFT_CAPACITY | SHIFT_ATTAINMENT => "产线、班次和本站开始日期",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"
@@ -114,6 +118,19 @@ fn evidence(id: &str) -> Value {
             "path": "personnel",
             "missing": "omitted_or_null",
             "null_means": "未登记班组人数或资格时不把产能当成已核实"
+        }));
+    }
+    if id == SHIFT_ATTAINMENT {
+        rules.push(json!({
+            "path": "otif",
+            "missing": null,
+            "null_means": "缺少订单行、承诺日期、足量交付或签收依据时不计算客户 OTIF"
+        }));
+        rules.push(json!({
+            "path": "attainment_rate",
+            "missing": null,
+            "null_means": "计划量为零时不计算达成率",
+            "zero_is_measured": true
         }));
     }
     json!(rules)

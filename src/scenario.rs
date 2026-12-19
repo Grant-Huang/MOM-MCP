@@ -1610,6 +1610,7 @@ impl Scenarios {
                     .as_ref()
                     .is_some_and(|plan| plan.has_registered_due()),
             lean: requested.lean && manufacturing && definition.work_order_stages == Some(true),
+            shift_attainment: requested.shift_attainment,
         };
         let trend = domains.planning
             && definition
@@ -1746,6 +1747,30 @@ impl Scenarios {
                 .production_flow
                 .as_ref()
                 .map(|topology| json!({"run_id":run,"equipment":topology.equipment_list()})),
+            Read::ShiftAttainment(selection) => {
+                let (Some(topology), Some(plan), Some(setup)) = (
+                    &definition.production_flow,
+                    plan,
+                    definition.manufacturing.as_ref(),
+                ) else {
+                    return Ok(None);
+                };
+                crate::shift_attainment::Source {
+                    run,
+                    clock,
+                    settings: &settings,
+                    topology,
+                    plan,
+                    events: simulation
+                        .as_ref()
+                        .map_or(&[], |state| state.timeline.events.as_slice()),
+                    setup,
+                    initial_orders: &definition.work_orders,
+                    arrival_template: definition.order_arrival_template.as_deref(),
+                    interventions: definition.planning_interventions,
+                }
+                .read(&tx, &selection)?
+            }
             Read::ShiftCapacity(selection) => {
                 let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {
                     return Ok(None);
