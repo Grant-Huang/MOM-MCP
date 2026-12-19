@@ -112,6 +112,8 @@ target/debug/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
 
 AgentPod 使用 `world.describe` 查看已开放的读取操作，再用 `world.query` 查询工单迟交、计划、标准节拍、设备日历和已登记的班次产能。五个受信启动开关可在同一连接开放设备、质量、仓库、计划和精益的 18 项桌面读取。未开启或缺少场景登记的能力标为 `not_connected`。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照) · [五桌面接入表](docs/WORLD_PROTOCOL.md#统一入口的制造运营桌面)
 
+绑定运行的 v1.2 能力卡片用点号路径声明查询返回的嵌套字段。桌面可从卡片确认数组元素的业务字段、比率、单位和空值含义，例如 `groups.efficiency.oee`、`backlog.overdue_open`、`trend.series.points`。 [查询结果字段约定](docs/WORLD_PROTOCOL.md#查询结果字段)
+
 班次产能和设备日历查询可显式要求报告已授权且完整提交的无活动窗口，便于部署时区分空窗和不可见范围。空窗报告仅依据可归属到该窗口的已提交活动。 [空窗查询约定](docs/WORLD_PROTOCOL.md#已授权窗口无生产活动)
 
 管理员若要在设置页展示“可启用但未启用”的能力与缺哪些开关，可运行独立命令（不改 `describe`）：
