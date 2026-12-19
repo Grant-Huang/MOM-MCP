@@ -13,6 +13,7 @@ mod inventory_operations;
 mod items;
 mod lean_analysis;
 mod lean_value_stream;
+mod lot_genealogy;
 mod lot_quality;
 mod mes;
 mod odoo_world;
@@ -111,6 +112,9 @@ struct DesktopArgs {
     /// Publish continuous measurement series, specification segments and Gage R&R.
     #[arg(long = "world-quality-measurements", requires = "db")]
     quality_measurements: bool,
+    /// Publish lot genealogy, affected scope and incoming quality reads.
+    #[arg(long = "world-lot-genealogy", requires = "db")]
+    lot_genealogy: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -127,6 +131,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             quality_yield: value.quality_yield,
             inventory_operations: value.inventory_operations,
             quality_measurements: value.quality_measurements,
+            lot_genealogy: value.lot_genealogy,
         }
     }
 }

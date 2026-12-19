@@ -26513,3 +26513,147 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lot-genealogy.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    definition["event_rules"] = json!([
+        {"event":"work_order_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}},
+        {"event":"receipt_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}}
+    ]);
+    definition["scenario_id"] = json!("wa-lot-genealogy");
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-lot-genealogy").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.quality.read_lot_genealogy","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let genealogy = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_lot_genealogy")
+        .unwrap();
+    assert_eq!(genealogy["status"], "enabled", "{genealogy}");
+    assert_eq!(genealogy["produces"], "lot_genealogy@1");
+    assert_eq!(genealogy["analysis"]["contract"], "analysis_read@1");
+
+    let first = query(&enabled, json!({})).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 8);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert!(
+        first["data"]["lots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|lot| lot["shipment_status"] == "unknown")
+    );
+    assert!(
+        first["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "shipment_records_unavailable")
+    );
+    if first["data"]["incoming"]["status"] != "computed"
+        && first["data"]["incoming"]["status"] != "measured_zero"
+    {
+        assert!(first["data"]["incoming"]["ppm"].is_null(), "{first}");
+    }
+    let empty = query(&enabled, json!({"lot_id":"NO-SUCH"})).await;
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert_eq!(empty["data"]["lots"], json!([]));
+    assert_eq!(empty["data"]["edges"], json!([]));
+    let again = query(&enabled, json!({})).await;
+    assert_eq!(again["data"], first["data"]);
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["committed_minute"], before["committed_minute"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+
+    let mut bare: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    bare["scenario_id"] = json!("wa-genealogy-no-plan");
+    assert!(register_definition(&db, bare).status.success());
+    let bare_run = open(&host, "wa-genealogy-no-plan").await;
+    let missing = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let missing_card = call(&missing, "world.describe", json!({})).await;
+    let missing_op = missing_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_lot_genealogy")
+        .unwrap();
+    assert_eq!(missing_op["status"], "not_connected", "{missing_op}");
+    assert_eq!(
+        query(&missing, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}

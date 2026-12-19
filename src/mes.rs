@@ -912,6 +912,19 @@ fn legacy_reserved_stock(state: &State, setup: &Setup, order: &str) -> usize {
         .sum()
 }
 
+pub(crate) fn operation_reports(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Report>> {
+    let stored: Option<String> = tx
+        .query_row("SELECT state FROM mes_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(value) = stored else {
+        return Ok(Vec::new());
+    };
+    let state: State = serde_json::from_str(&value)?;
+    Ok(state.reports)
+}
+
 fn load(
     tx: &Transaction<'_>,
     run: &str,
