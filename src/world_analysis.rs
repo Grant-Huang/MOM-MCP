@@ -7,7 +7,7 @@ use rmcp::model::{Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::{lean_value_stream, scenario::Scenarios, shift_capacity};
+use crate::{lean_value_stream, scenario::Scenarios, shift_attainment, shift_capacity};
 
 pub(crate) const QUERY: &str = "world.query";
 pub(crate) use mom_mcp::mes_world::{
@@ -206,6 +206,7 @@ pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route:
 
 pub(crate) enum Read {
     LeanValueStream(lean_value_stream::Selection),
+    ShiftAttainment(shift_attainment::Selection),
     ShiftCapacity(shift_capacity::Selection),
     Equipment,
     Order {
@@ -299,6 +300,11 @@ fn read_for(
         shift_capacity::OPERATION if access.shift_capacity => {
             let args: shift_capacity::Selection = parse(args)?;
             (identifier(&args.line) && identifier(&args.shift)).then_some(Read::ShiftCapacity(args))
+        }
+        shift_attainment::OPERATION if access.shift_attainment => {
+            let args: shift_attainment::Selection = parse(args)?;
+            (identifier(&args.line) && identifier(&args.shift))
+                .then_some(Read::ShiftAttainment(args))
         }
         EQUIPMENT if access.equipment && args.as_object().is_some_and(Map::is_empty) => {
             Some(Read::Equipment)
@@ -396,11 +402,12 @@ pub(crate) fn call(
             "The registered shift facts are incomplete",
         ));
     }
-    let as_of = if operation == shift_capacity::OPERATION {
-        data["asOf"].as_str().map(str::to_owned).unwrap_or_else(now)
-    } else {
-        now()
-    };
+    let as_of =
+        if operation == shift_capacity::OPERATION || operation == shift_attainment::OPERATION {
+            data["asOf"].as_str().map(str::to_owned).unwrap_or_else(now)
+        } else {
+            now()
+        };
     if let Some(scope) = scope {
         if matches!(operation, FIND | DELAY)
             && let Some(reference) = data["reference"].as_str()
@@ -413,7 +420,9 @@ pub(crate) fn call(
         .as_object_mut()
         .and_then(|data| data.remove("time_context"))
         .unwrap_or_default();
-    context["legacy_as_of"] = json!(if operation == shift_capacity::OPERATION {
+    context["legacy_as_of"] = json!(if operation == shift_capacity::OPERATION
+        || operation == shift_attainment::OPERATION
+    {
         "business_cutoff"
     } else {
         "captured"

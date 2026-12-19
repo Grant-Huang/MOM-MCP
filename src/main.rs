@@ -35,6 +35,7 @@ mod settings;
 mod settings_drafts;
 mod settings_structure;
 mod settings_versions;
+mod shift_attainment;
 mod shift_capacity;
 mod simulation;
 mod smt;
@@ -91,6 +92,9 @@ struct DesktopArgs {
     /// Publish lean value-stream, takt and bottleneck reads.
     #[arg(long = "world-lean-value-stream", requires = "db")]
     lean_value_stream: bool,
+    /// Publish shift attainment, capacity load and delivery deviation reads.
+    #[arg(long = "world-shift-attainment", requires = "db")]
+    shift_attainment: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -102,6 +106,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             planning: value.planning,
             lean: value.lean,
             lean_value_stream: value.lean_value_stream,
+            shift_attainment: value.shift_attainment,
         }
     }
 }

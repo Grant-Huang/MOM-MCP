@@ -64,6 +64,7 @@ pub struct World {
     reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
     disconnected_queries: Vec<&'static str>,
     lean_value_stream_requested: bool,
+    shift_attainment_requested: bool,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -332,6 +333,9 @@ impl World {
             lean_value_stream: analysis
                 && desktops.lean_value_stream
                 && scenarios.has_work_order_stages(&run)?,
+            shift_attainment: analysis
+                && desktops.shift_attainment
+                && scenarios.has_shift_capacity(&run)?,
         };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
@@ -351,6 +355,9 @@ impl World {
             }
             if desktops.lean_value_stream && !query_access.lean_value_stream {
                 disconnected_queries.push(mom_mcp::mes_world::LEAN_VALUE_STREAM);
+            }
+            if desktops.shift_attainment && !query_access.shift_attainment {
+                disconnected_queries.push(mom_mcp::mes_world::SHIFT_ATTAINMENT);
             }
         }
         // 事件游标绑定运行身份：别名取自单向哈希（稳定、跨运行可区分、不暴露内部路径或原始编号），
@@ -376,6 +383,7 @@ impl World {
             reference_scope,
             disconnected_queries,
             lean_value_stream_requested: desktops.lean_value_stream,
+            shift_attainment_requested: desktops.shift_attainment,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -439,7 +447,9 @@ impl World {
                     && let Some(operation) = args.get("operation").and_then(Value::as_str)
                     && (self.disconnected_queries.contains(&operation)
                         || (operation == mom_mcp::mes_world::LEAN_VALUE_STREAM
-                            && !self.query_access.lean_value_stream))
+                            && !self.query_access.lean_value_stream)
+                        || (operation == mom_mcp::mes_world::SHIFT_ATTAINMENT
+                            && !self.query_access.shift_attainment))
                 {
                     return Ok(fail(
                         "UNSUPPORTED_CAPABILITY",
@@ -586,6 +596,22 @@ impl World {
                         .all(|operation| operation["id"] != mom_mcp::mes_world::LEAN_VALUE_STREAM)
                     {
                         let mut unavailable = mom_mcp::mes_world::lean_value_stream_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
+                if self.shift_attainment_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations
+                        .iter()
+                        .all(|operation| operation["id"] != mom_mcp::mes_world::SHIFT_ATTAINMENT)
+                    {
+                        let mut unavailable = mom_mcp::mes_world::shift_attainment_card(site);
                         unavailable["status"] = json!("not_connected");
                         unavailable["reason"] = json!("source_lacks_capability");
                         operations.push(unavailable);

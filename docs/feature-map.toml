@@ -2333,6 +2333,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_59_pace_and_follow_control" }
 
 [[case]]
+id = "P25-68"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F02", "F08", "F09", "F10"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope" }
+
+[[case]]
 id = "P25-60"
 phase = "P25"
 spec = "acceptance/P25.md"
