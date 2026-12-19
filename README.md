@@ -212,7 +212,7 @@ python3 -B scripts/run_five_domain_template.py verify
 
 `register` 写入隔离场景库并配置站点班次。`advance` 创建产品、推进到第 36 分钟并保存快照。`bind` 写出五域桌面绑定。`verify` 在本机模拟运行上核对 18 项桌面读取、返工、盘点和班次产能。部署入口仍须单独验收。
 
-以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
+以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。在线 `advance_to` 与离线预热按同一分钟顺序投影仓库、到货、设备和工序事实；投影失败时该分钟整笔回滚。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate

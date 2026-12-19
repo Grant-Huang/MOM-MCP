@@ -1,3 +1,4 @@
+pub(crate) mod minute_commit;
 pub(crate) mod offline_preheat;
 
 use std::{
@@ -3422,60 +3423,26 @@ impl Scenarios {
                     json!({"ok":false,"code":"ADVANCE_LIMIT_REACHED","field":"target_minute","stop":stop}),
                 ));
             }
-            if definition.warehouse_plan.is_some() {
-                crate::warehouse::begin_postings(&tx, run, state.timeline.clock)?;
-                crate::warehouse::project_events(
-                    &tx,
+            let project_equipment = definition.manufacturing.is_some();
+            if let Err(code) = minute_commit::project(
+                &tx,
+                minute_commit::Projection {
+                    definition: &mut definition,
+                    settings: snapshot.as_ref(),
                     run,
-                    &state.timeline.events[committed_events..],
-                    state.timeline.clock,
-                    snapshot
+                    committed_events,
+                    clock: state.timeline.clock,
+                    receipt_inspection: snapshot
                         .as_ref()
                         .and_then(RunSettings::default_receipt_inspection),
-                )?;
-            }
-            if let Some(template) = &definition.order_arrival_template {
-                project_order_arrivals(
-                    &tx,
-                    run,
-                    template,
-                    &mut definition.work_orders,
-                    &state.timeline.events[committed_events..],
-                )?;
-            }
-            if let Some(setup) = definition.manufacturing.as_ref() {
-                crate::mes::project_receipts(
-                    &tx,
-                    run,
-                    setup,
-                    &definition.work_orders,
-                    &state.timeline.events,
-                )?;
-                crate::mes::project_equipment(
-                    &tx,
-                    run,
-                    setup,
-                    &definition.work_orders,
-                    &state.timeline.events,
-                )?;
-                if setup.auto_start_arrivals
-                    && let Some(minute) = target_minute
-                    && let Err(code) = definition.project_timed_operations(
-                        &tx,
-                        run,
-                        snapshot.as_ref(),
-                        minute,
-                        &mut state,
-                    )?
-                {
-                    return Ok(Err(reject(code, "target_minute")));
-                }
-            }
-            if let Some(setup) = &definition.assembly {
-                crate::assembly::project_receipt(&tx, run, setup, &state.timeline.events)?;
-            }
-            if definition.warehouse_plan.is_some() {
-                crate::warehouse::finish_postings(&tx, run)?;
+                    timed_minute: target_minute,
+                    scan_retained_timeline: true,
+                    project_equipment,
+                    run_timed_operations: target_minute.is_some(),
+                },
+                &mut state,
+            )? {
+                return Ok(Err(reject(code, "target_minute")));
             }
             if target_minute.is_some() {
                 state.compact_host_minute();

@@ -316,10 +316,6 @@ fn run_segment(
     good_parts: &mut u64,
 ) -> anyhow::Result<Vec<Point>> {
     let setup = definition.manufacturing.clone().expect("validated setup");
-    let template = definition
-        .order_arrival_template
-        .clone()
-        .expect("validated arrivals");
     let mut mes_state = mes::preheat_state(tx, run, &setup, &definition.work_orders)?;
     let mut cursor = business_cursor(tx, run)?;
     let mut points = Vec::new();
@@ -366,50 +362,45 @@ fn run_segment(
             "offline advance stopped at {}: {stop}",
             state.timeline.clock
         );
-        let events = &state.timeline.events[after..];
-        if definition.warehouse_plan.is_some() {
-            crate::warehouse::begin_postings(tx, run, minute)?;
-            crate::warehouse::project_events(
-                tx,
-                run,
-                events,
-                minute,
-                settings.default_receipt_inspection(),
-            )?;
-        }
-
-        project_order_arrivals(tx, run, &template, &mut definition.work_orders, events)?;
-        crate::mes::project_receipts(tx, run, &setup, &definition.work_orders, events)?;
-        let repair = events
+        let repair = state.timeline.events[after..]
             .iter()
             .any(|event| event.kind == "cnc_equipment_stopped");
-        if repair
-            || events
+        let equipment_changed = repair
+            || state.timeline.events[after..]
                 .iter()
-                .any(|event| event.kind == "cnc_repair_completed")
-        {
-            crate::mes::project_equipment(tx, run, &setup, &definition.work_orders, events)?;
+                .any(|event| event.kind == "cnc_repair_completed");
+        // Deposits take effect before manufacturing for this minute.
+        let run_timed_operations = !mes_state.idle_without_material
+            || state.timeline.events[after..]
+                .iter()
+                .any(|event| event.kind == "receipt_arrival");
+        if let Err(code) = super::minute_commit::project(
+            tx,
+            super::minute_commit::Projection {
+                definition,
+                settings: Some(settings),
+                run,
+                committed_events: after,
+                clock: minute,
+                receipt_inspection: settings.default_receipt_inspection(),
+                timed_minute: Some(minute as i64),
+                scan_retained_timeline: false,
+                project_equipment: equipment_changed,
+                run_timed_operations,
+            },
+            state,
+        )? {
+            anyhow::bail!(code);
         }
-        if let Some(event) = events
+        if let Some(event) = state.timeline.events[after..]
             .iter()
             .rev()
             .find(|event| event.kind == "cnc_repair_completed")
         {
             *last_repair = event.minute;
         }
-        // Deposits take effect before manufacturing for this minute.
-        if !mes_state.idle_without_material
-            || events.iter().any(|event| event.kind == "receipt_arrival")
-        {
-            definition
-                .project_timed_operations(tx, run, Some(settings), minute as i64, state)?
-                .map_err(anyhow::Error::msg)?;
-        }
         for event in state.timeline.events[after..].iter() {
             *good_parts += committed_good_quantity(event)?;
-        }
-        if definition.warehouse_plan.is_some() {
-            crate::warehouse::finish_postings(tx, run)?;
         }
         state.compact_host_minute();
         if repair && minute < profile.end {

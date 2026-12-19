@@ -48,3 +48,5 @@ Configure five-domain generation rules on the modeling versions page. Run node s
 Preview five-domain readiness in the simulation laboratory before freezing an experiment. Run node scripts/check-lab-preflight.mjs before delivery. Preflight does not authorize desktops or advance a run.
 
 Use the world diagnostics page to separate missing scenario configuration, runs that have not generated facts, deployment authorization, offline sources, scope filters, empty windows and measured zero. Run node scripts/check-world-diagnosis.mjs before delivery. Public discovery still reports only source_lacks_capability. Diagnosis does not authorize, publish, advance a run or switch the source.
+
+Online minute advance and offline preheat share one projection order. Run cargo test --locked --test stdio p25_63_shared_minute_commit_keeps_replay_and_rolls_back -- --exact before delivery. A failed projection rolls the minute back with the clock and event cursor.
