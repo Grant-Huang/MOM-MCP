@@ -343,3 +343,5 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 例如数量 1000、计划分钟 6 时，第 2 分钟记录采购承诺，第 6 分钟到 1 件，第 10 分钟另到 997 件及 2 件待检。模板参见 tests/stdio.rs 的 P25-67。未设置 purchase 时维持原日历行为。
 
 受信命令 offline-preheat-history 按累计游标分页。仅完整封存且符合驻留预算的检查点可用 offline-preheat-continue 续跑，不自动发布。参见 docs/acceptance/WEEKLY_DES_ANALYSIS.md。
+
+运行控制三种时钟的隔离对照见 `python3 -B scripts/check_control_replay.py`（先运行 `cargo build --locked`）。通过临时数据库比较第 360 分钟的快照业务表、水位和事件，详见 P25-59。
