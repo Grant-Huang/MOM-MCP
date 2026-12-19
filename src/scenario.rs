@@ -1613,6 +1613,7 @@ impl Scenarios {
             lean_value_stream: requested.lean_value_stream,
             shift_attainment: requested.shift_attainment,
             equipment_losses: requested.equipment_losses,
+            quality_yield: requested.quality_yield,
         };
         let trend = domains.planning
             && definition
@@ -1838,6 +1839,32 @@ impl Scenarios {
                     interventions: definition.planning_interventions,
                 }
                 .read(&tx, &selection)?
+            }
+            Read::QualityYield(selection) => {
+                if definition.manufacturing.is_none() {
+                    return Ok(None);
+                }
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                let invalid_filter = [
+                    selection.operation.as_deref(),
+                    selection.equipment_id.as_deref(),
+                    selection.work_order.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|value| value.is_empty() || value.len() > 128);
+                if from >= to || to > clock + 1 || invalid_filter {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let mut result = crate::quality_yield::compose(events, from, to, &selection);
+                    result["site"] = json!(settings.site());
+                    result["committed_minute"] = json!(clock);
+                    Some(result)
+                }
             }
             Read::EquipmentLosses(selection) => {
                 let (Some(topology), Some(setup)) =

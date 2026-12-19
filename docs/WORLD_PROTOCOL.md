@@ -167,6 +167,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@1`。该读取复用设备总览的可用率、性能和质量因子及分子分母，混合产品按标准时间加权。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
 
+部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品和班次若无对应事实，写入 `gaps`。查询不推进运行。
+
 部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
@@ -381,7 +383,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
-开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。
+开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。
 
 ## 班次达成与交付偏差
 

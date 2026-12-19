@@ -26020,3 +26020,151 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     );
     assert_eq!(left["data"]["committed_minute"], 7);
 }
+
+#[tokio::test]
+async fn p25_71_quality_yield_keeps_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-yield.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled = wa_automatic_rework_definition("wa-quality-yield");
+    let inspection = &mut sampled["manufacturing"]["automatic_inspection"];
+    inspection["reject_every"] = Value::Null;
+    inspection["quality_facts"]["sampling_v1"] =
+        json!({"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false});
+    let registered = register_definition(&db, sampled);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let bare = wa_automatic_rework_definition("wa-quality-yield-bare");
+    let registered = register_definition(&db, bare);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let sampled_run = open(&host, "wa-quality-yield").await;
+    let bare_run = open(&host, "wa-quality-yield-bare").await;
+    for minute in 1..=40 {
+        for run in [&sampled_run, &bare_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.quality.read_yield","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &sampled_run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &sampled_run,
+        &[site.as_slice(), &["--world-quality-yield"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let declared = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_yield")
+        .unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "quality_yield@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+
+    let empty = query(&enabled, json!({"from_minute":0,"to_minute":1})).await;
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert_eq!(empty["data"]["inspected_quantity"], 0);
+    assert!(empty["data"]["dpu"].is_null());
+    assert!(empty["data"]["dpmo"].is_null());
+
+    let first = query(&enabled, json!({"from_minute":0,"to_minute":41})).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 40);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert!(first["data"]["sigma_level"].is_null());
+    let inspected = first["data"]["inspected_quantity"].as_u64().unwrap();
+    assert!(inspected > 0, "{first}");
+    let defects = first["data"]["defect_count"].as_u64().unwrap();
+    let opportunities = first["data"]["opportunities"].as_u64().unwrap();
+    assert!(opportunities > 0, "{first}");
+    assert!(
+        (first["data"]["dpu"].as_f64().unwrap() - defects as f64 / inspected as f64).abs() < 1e-12
+    );
+    assert!(
+        (first["data"]["dpmo"].as_f64().unwrap()
+            - defects as f64 * 1_000_000.0 / opportunities as f64)
+            .abs()
+            < 1e-6
+    );
+    let pareto_total: u64 = first["data"]["pareto"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["defect_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(pareto_total, defects);
+    let again = query(&enabled, json!({"from_minute":0,"to_minute":41})).await;
+    assert_eq!(again["data"], first["data"]);
+    assert_eq!(
+        query(&enabled, json!({"from_minute":10,"to_minute":10})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    let bare_enabled = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-quality-yield"]].concat(),
+    )
+    .await;
+    let missing = query(&bare_enabled, json!({"from_minute":0,"to_minute":41})).await;
+    assert_eq!(missing["ok"], true, "{missing}");
+    assert!(missing["data"]["inspected_quantity"].as_u64().unwrap() > 0);
+    assert!(missing["data"]["opportunities"].is_null());
+    assert!(missing["data"]["dpmo"].is_null());
+    assert!(missing["data"]["sigma_level"].is_null());
+    assert!(
+        missing["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "opportunities")
+    );
+}

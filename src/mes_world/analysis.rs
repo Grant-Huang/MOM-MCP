@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, QUALITY_YIELD, SHIFT_ATTAINMENT,
+    SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -17,6 +18,7 @@ pub fn attach(operation: &mut Value) {
         && id != LEAN_VALUE_STREAM
         && id != SHIFT_ATTAINMENT
         && id != EQUIPMENT_LOSSES
+        && id != QUALITY_YIELD
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -81,6 +83,7 @@ fn question(id: &str) -> &'static str {
         LEAN_VALUE_STREAM => "窗口内价值流时间、需求节拍和瓶颈证据是什么",
         SHIFT_ATTAINMENT => "该产线班次的计划达成、小时进度和交付偏差是什么",
         EQUIPMENT_LOSSES => "窗口内设备效率损失、故障恢复和未恢复事件是什么",
+        QUALITY_YIELD => "窗口内缺陷分布、DPU、DPMO 和可比工序滚动良率是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -90,6 +93,7 @@ fn grain(id: &str) -> &'static str {
         SHIFT_CAPACITY | SHIFT_ATTAINMENT => "产线、班次和本站开始日期",
         LEAN_VALUE_STREAM => "站点与查询窗口",
         EQUIPMENT_LOSSES => "站点、设备和查询窗口",
+        QUALITY_YIELD => "站点、工序、设备和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"
@@ -126,6 +130,24 @@ fn evidence(id: &str) -> Value {
             "path": "personnel",
             "missing": "omitted_or_null",
             "null_means": "未登记班组人数或资格时不把产能当成已核实"
+        }));
+    }
+    if id == QUALITY_YIELD {
+        rules.push(json!({
+            "path": "dpmo",
+            "missing": null,
+            "null_means": "缺少适用机会数时不计算 DPMO，也不转换西格玛等级"
+        }));
+        rules.push(json!({
+            "path": "rty",
+            "missing": null,
+            "null_means": "工序路线不可比或首过证据不足时不连乘"
+        }));
+        rules.push(json!({
+            "path": "dpu",
+            "missing": null,
+            "null_means": "窗口内无受检件时不计算 DPU",
+            "zero_is_measured": true
         }));
     }
     if id == SHIFT_ATTAINMENT {

@@ -25,6 +25,7 @@ mod production_settings;
 mod quality;
 mod quality_analysis;
 mod quality_facts;
+mod quality_yield;
 mod receipt_reversals;
 mod reconciliation;
 mod reservations;
@@ -99,6 +100,9 @@ struct DesktopArgs {
     /// Publish equipment OEE loss and reliability reads.
     #[arg(long = "world-equipment-losses", requires = "db")]
     equipment_losses: bool,
+    /// Publish defect Pareto, DPU, DPMO and rolled throughput yield reads.
+    #[arg(long = "world-quality-yield", requires = "db")]
+    quality_yield: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -112,6 +116,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             lean_value_stream: value.lean_value_stream,
             shift_attainment: value.shift_attainment,
             equipment_losses: value.equipment_losses,
+            quality_yield: value.quality_yield,
         }
     }
 }
