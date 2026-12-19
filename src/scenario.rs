@@ -1625,6 +1625,7 @@ impl Scenarios {
             process_series: requested.process_series,
             lot_genealogy: requested.lot_genealogy,
             quality_spc: requested.quality_spc,
+            energy_efficiency: requested.energy_efficiency,
         };
         let trend = domains.planning
             && definition
@@ -1876,6 +1877,63 @@ impl Scenarios {
                     interventions: definition.planning_interventions,
                 }
                 .read(&tx, &selection)?
+            }
+            Read::EnergyEfficiency(selection) => {
+                let Some(config) = &definition.process_sampling else {
+                    return Ok(None);
+                };
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                let invalid_filter = selection
+                    .equipment_id
+                    .as_deref()
+                    .is_some_and(|value| value.is_empty() || value.len() > 128);
+                if !crate::energy_efficiency::window_ok(from, to, clock) || invalid_filter {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    crate::process_sampling::ensure(&tx)?;
+                    let mut meters = Vec::new();
+                    let mut query = tx.prepare(
+                        "SELECT meter_id, minute, consumed_watt_minutes, register_watt_minutes
+                         FROM process_meter_minutes WHERE run=?1",
+                    )?;
+                    for row in query.query_map([run], |row| {
+                        Ok(crate::energy_efficiency::MeterMinute {
+                            meter_id: row.get(0)?,
+                            minute: row.get::<_, i64>(1)? as u64,
+                            consumed_watt_minutes: row.get(2)?,
+                            register_watt_minutes: row.get(3)?,
+                        })
+                    })? {
+                        meters.push(row?);
+                    }
+                    let mut samples = Vec::new();
+                    let mut query = tx.prepare(
+                        "SELECT point_id, minute, value, quality
+                         FROM process_sample_buckets WHERE run=?1",
+                    )?;
+                    for row in query.query_map([run], |row| {
+                        Ok(crate::energy_efficiency::Sample {
+                            point_id: row.get(0)?,
+                            minute: row.get::<_, i64>(1)? as u64,
+                            value: row.get(2)?,
+                            quality: row.get(3)?,
+                        })
+                    })? {
+                        samples.push(row?);
+                    }
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let mut result = crate::energy_efficiency::compose(
+                        config, &meters, &samples, events, from, to, &selection,
+                    );
+                    if result.get("error").is_none() {
+                        result["site"] = json!(settings.site());
+                        result["committed_minute"] = json!(clock);
+                    }
+                    Some(result)
+                }
             }
             Read::ProcessSeries(selection) => {
                 let Some(config) = &definition.process_sampling else {

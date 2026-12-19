@@ -48,6 +48,9 @@ pub const LOT_GENEALOGY_CONTRACT: &str = "lot_genealogy@1";
 pub const QUALITY_SPC_LABEL: &str = "读取控制图、过程能力和同口径对比";
 pub const QUALITY_SPC: &str = "mes.quality.read_spc";
 pub const QUALITY_SPC_CONTRACT: &str = "quality_spc@1";
+pub const ENERGY_EFFICIENCY_LABEL: &str = "读取窗口能耗、峰值负荷和单位良品消耗";
+pub const ENERGY_EFFICIENCY: &str = "mes.equipment.read_energy_efficiency";
+pub const ENERGY_EFFICIENCY_CONTRACT: &str = "energy_efficiency@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -77,6 +80,7 @@ pub struct DesktopDomains {
     pub process_series: bool,
     pub lot_genealogy: bool,
     pub quality_spc: bool,
+    pub energy_efficiency: bool,
 }
 
 impl DesktopDomains {
@@ -263,6 +267,7 @@ pub struct Access {
     pub process_series: bool,
     pub lot_genealogy: bool,
     pub quality_spc: bool,
+    pub energy_efficiency: bool,
 }
 
 impl Access {
@@ -742,6 +747,50 @@ pub fn extend_run_card(
         analysis::attach(&mut spc);
         operations.push(spc);
     }
+    if access.energy_efficiency {
+        let mut energy = operation(
+            site,
+            ENERGY_EFFICIENCY,
+            ENERGY_EFFICIENCY_LABEL,
+            "energy_efficiency",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"output_from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"output_to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"equipment_id","type":"string","required":false,"max_length":128}
+            ]),
+            json!([
+                field("energy_kwh", "number", "窗口内父表合计电量，单位 kWh", true),
+                field(
+                    "estimated_kwh",
+                    "number",
+                    "缺表计时由功率采样估算的电量",
+                    true
+                ),
+                field("peak_kw", "number", "窗口内有效样本的峰值负荷", true),
+                field(
+                    "unallocated_child_kwh",
+                    "number",
+                    "子表电量，不计入站点合计",
+                    false
+                ),
+                field("good_pieces", "integer", "同一产出窗口的合格件数", true),
+                field(
+                    "kwh_per_good_piece",
+                    "number",
+                    "单位良品消耗；零产出或范围不一致时为 null",
+                    true
+                ),
+                field("cost", "number", "分时成本；缺价表时为 null", true),
+                field("meters", "array", "各表计窗口电量与复位标记", false),
+                field("gaps", "array", "当前回包缺少且未估算的证据", false)
+            ]),
+        );
+        energy["produces"] = json!(ENERGY_EFFICIENCY_CONTRACT);
+        analysis::attach(&mut energy);
+        operations.push(energy);
+    }
     if access.analysis {
         let mut find = operation(
             site,
@@ -996,6 +1045,7 @@ pub fn inventory_operations_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1030,6 +1080,7 @@ pub fn lot_genealogy_card(site: &str) -> Value {
             lot_genealogy: true,
             process_series: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1064,6 +1115,7 @@ pub fn equipment_losses_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1098,6 +1150,7 @@ pub fn lean_value_stream_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1132,6 +1185,7 @@ pub fn shift_attainment_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1166,6 +1220,7 @@ pub fn quality_yield_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1200,6 +1255,7 @@ pub fn quality_measurements_card(site: &str) -> Value {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1232,6 +1288,7 @@ pub fn quality_spc_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             quality_spc: true,
+            energy_efficiency: false,
             process_series: false,
             lot_genealogy: false,
         },
@@ -1268,6 +1325,7 @@ pub fn process_series_card(site: &str) -> Value {
             process_series: true,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );
@@ -1278,6 +1336,41 @@ pub fn process_series_card(site: &str) -> Value {
         .find(|operation| operation["id"] == PROCESS_SERIES)
         .cloned()
         .expect("process series card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
+pub fn energy_efficiency_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: false,
+            shift_attainment: false,
+            equipment_losses: false,
+            quality_yield: false,
+            inventory_operations: false,
+            quality_measurements: false,
+            process_series: false,
+            lot_genealogy: false,
+            quality_spc: false,
+            energy_efficiency: true,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == ENERGY_EFFICIENCY)
+        .cloned()
+        .expect("energy efficiency card");
     fields::extend_run_query(&mut operation);
     analysis::attach(&mut operation);
     operation
@@ -1303,6 +1396,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             process_series: false,
             lot_genealogy: false,
             quality_spc: false,
+            energy_efficiency: false,
         },
         &[],
     );

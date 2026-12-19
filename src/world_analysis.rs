@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    equipment_losses, inventory_operations, lean_value_stream, lot_genealogy, process_series,
-    quality_measurements, quality_spc, quality_yield, scenario::Scenarios, shift_attainment,
-    shift_capacity,
+    energy_efficiency, equipment_losses, inventory_operations, lean_value_stream, lot_genealogy,
+    process_series, quality_measurements, quality_spc, quality_yield, scenario::Scenarios,
+    shift_attainment, shift_capacity,
 };
 
 pub(crate) const QUERY: &str = "world.query";
@@ -216,6 +216,7 @@ pub(crate) enum Read {
     ProcessSeries(process_series::Selection),
     LotGenealogy(lot_genealogy::Selection),
     QualitySpc(quality_spc::Selection),
+    EnergyEfficiency(energy_efficiency::Selection),
     LeanValueStream(lean_value_stream::Selection),
     ShiftAttainment(shift_attainment::Selection),
     ShiftCapacity(shift_capacity::Selection),
@@ -331,6 +332,10 @@ fn read_for(
         quality_spc::OPERATION if access.quality_spc => {
             let args: quality_spc::Selection = parse(args)?;
             Some(Read::QualitySpc(args))
+        }
+        energy_efficiency::OPERATION if access.energy_efficiency => {
+            let args: energy_efficiency::Selection = parse(args)?;
+            Some(Read::EnergyEfficiency(args))
         }
         lean_value_stream::OPERATION if access.lean_value_stream => {
             let args: lean_value_stream::Selection = parse(args)?;

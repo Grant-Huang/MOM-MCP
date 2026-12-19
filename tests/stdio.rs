@@ -27074,3 +27074,148 @@ async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_78_energy_efficiency_keeps_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("energy-efficiency.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    sampled["scenario_id"] = json!("wa-energy-efficiency");
+    sampled["process_sampling"] = json!({
+        "interval_minutes": 1,
+        "points": [{
+            "id": "LOAD",
+            "equipment_id": "VMC-01",
+            "unit": "kW",
+            "running_kw": 60.0,
+            "idle_kw": 5.0,
+            "fault_kw": 0.0,
+            "high_limit": 80.0,
+            "hysteresis": 2.0
+        }],
+        "meters": [
+            {"id": "M-MAIN", "point_id": "LOAD", "parent": null},
+            {"id": "M-SUB", "point_id": "LOAD", "parent": "M-MAIN"}
+        ],
+        "interventions": [{"minute": 2, "kind": "reset", "value": null}]
+    });
+    assert!(register_definition(&db, sampled).status.success());
+    let mut bare: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    bare["scenario_id"] = json!("wa-energy-efficiency-bare");
+    assert!(register_definition(&db, bare).status.success());
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let sampled_run = open(&host, "wa-energy-efficiency").await;
+    let bare_run = open(&host, "wa-energy-efficiency-bare").await;
+    for minute in 1..=4 {
+        for run in [&sampled_run, &bare_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id": run, "target_minute": minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.equipment.read_energy_efficiency","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &sampled_run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &sampled_run,
+        &[site.as_slice(), &["--world-energy-efficiency"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let declared = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.equipment.read_energy_efficiency")
+        .unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "energy_efficiency@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+
+    let before = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    let first = query(&enabled, json!({"from_minute":1,"to_minute":5})).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["energy_kwh"], 4.0);
+    assert_eq!(first["data"]["unallocated_child_kwh"], 4.0);
+    assert_eq!(first["data"]["peak_kw"], 60.0);
+    assert!(first["data"]["cost"].is_null());
+    assert!(first["data"]["kwh_per_good_piece"].is_null());
+    assert!(
+        first["data"]["meters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["register_reset"] == true)
+    );
+    let mismatched = query(
+        &enabled,
+        json!({"from_minute":1,"to_minute":5,"output_from_minute":1,"output_to_minute":3}),
+    )
+    .await;
+    assert!(mismatched["data"]["kwh_per_good_piece"].is_null());
+    assert_eq!(
+        query(&enabled, json!({"equipment_id":"OTHER"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let again = query(&enabled, json!({"from_minute":1,"to_minute":5})).await;
+    assert_eq!(again["data"], first["data"]);
+    let after = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+
+    let missing_source = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-energy-efficiency"]].concat(),
+    )
+    .await;
+    let missing_card = call(&missing_source, "world.describe", json!({})).await;
+    let missing_op = missing_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["id"] == "mes.equipment.read_energy_efficiency")
+        .unwrap();
+    assert_eq!(missing_op["status"], "not_connected", "{missing_op}");
+    assert_eq!(
+        query(&missing_source, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
