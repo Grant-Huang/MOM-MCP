@@ -26,6 +26,7 @@ mod production_settings;
 mod quality;
 mod quality_analysis;
 mod quality_facts;
+mod quality_measurements;
 mod quality_yield;
 mod receipt_reversals;
 mod reconciliation;
@@ -107,6 +108,9 @@ struct DesktopArgs {
     /// Publish inventory turnover, ABC/XYZ, idle stock and shortage reads.
     #[arg(long = "world-inventory-operations", requires = "db")]
     inventory_operations: bool,
+    /// Publish continuous measurement series, specification segments and Gage R&R.
+    #[arg(long = "world-quality-measurements", requires = "db")]
+    quality_measurements: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -122,6 +126,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             equipment_losses: value.equipment_losses,
             quality_yield: value.quality_yield,
             inventory_operations: value.inventory_operations,
+            quality_measurements: value.quality_measurements,
         }
     }
 }

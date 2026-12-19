@@ -98,6 +98,9 @@ fn xyz(daily: &[f64], missing_day: bool) -> Value {
     if mean == 0.0 {
         return json!({"class":null,"status":"zero_mean","version":XYZ_VERSION,"coefficient_of_variation":null});
     }
+    if mean < 0.0 {
+        return json!({"class":null,"status":"net_returns","version":XYZ_VERSION,"coefficient_of_variation":null});
+    }
     let zeros = daily.iter().filter(|value| **value == 0.0).count();
     if zeros * 2 >= daily.len() {
         return json!({"class":null,"status":"intermittent","version":XYZ_VERSION});
@@ -438,6 +441,7 @@ mod tests {
 
     #[test]
     fn xyz_does_not_treat_gaps_as_low_variation() {
+        assert_eq!(xyz(&[-10.0, 1.0, 2.0], false)["status"], "net_returns");
         assert_eq!(xyz(&[0.0, 0.0, 0.0], false)["status"], "zero_mean");
         assert_eq!(xyz(&[1.0, 0.0, 1.0, 0.0], false)["status"], "intermittent");
         assert_eq!(xyz(&[1.0, 1.0], false)["status"], "insufficient_history");

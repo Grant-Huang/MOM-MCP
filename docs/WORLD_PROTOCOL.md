@@ -170,6 +170,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品和班次若无对应事实，写入 `gaps`。查询不推进运行。
 
 部署方另开 `--world-inventory-operations` 时，卡片增加 `mes.warehouse.read_inventory_operations`，契约为 `inventory_operations@1`。该读取需要冻结的 `warehouse_plan`，窗口与仓库收发存相同，终点分钟计入。实物周转使用同单位消耗和时间内加权平均库存。缺同币种成本时金额周转与金额 ABC 为 null。预留和质检占用只在可发量中扣除一次。零均值、间歇需求、缺日或历史不足时 XYZ 不分类。确认在途和未来需求桶缺少证据时预计可用量为 null。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和仓库五项读取保持不变。查询不推进运行。
+部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@1`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
 
 部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
@@ -385,7 +386,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
-开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。
+开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。
 
 ## 班次达成与交付偏差
 

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    equipment_losses, inventory_operations, lean_value_stream, quality_yield, scenario::Scenarios,
-    shift_attainment, shift_capacity,
+    equipment_losses, inventory_operations, lean_value_stream, quality_measurements, quality_yield,
+    scenario::Scenarios, shift_attainment, shift_capacity,
 };
 
 pub(crate) const QUERY: &str = "world.query";
@@ -211,6 +211,7 @@ pub(crate) enum Read {
     EquipmentLosses(equipment_losses::Selection),
     QualityYield(quality_yield::Selection),
     InventoryOperations(inventory_operations::Selection),
+    QualityMeasurements(quality_measurements::Selection),
     LeanValueStream(lean_value_stream::Selection),
     ShiftAttainment(shift_attainment::Selection),
     ShiftCapacity(shift_capacity::Selection),
@@ -310,6 +311,10 @@ fn read_for(
         inventory_operations::OPERATION if access.inventory_operations => {
             let args: inventory_operations::Selection = parse(args)?;
             Some(Read::InventoryOperations(args))
+        }
+        quality_measurements::OPERATION if access.quality_measurements => {
+            let args: quality_measurements::Selection = parse(args)?;
+            Some(Read::QualityMeasurements(args))
         }
         lean_value_stream::OPERATION if access.lean_value_stream => {
             let args: lean_value_stream::Selection = parse(args)?;
