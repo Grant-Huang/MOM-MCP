@@ -1,0 +1,47 @@
+name: Issue handoff
+on:
+  issues:
+    types: [closed, reopened]
+  issue_comment:
+    types: [created, edited, deleted]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/issue-handoff.yml'
+      - 'scripts/issue-handoff*.mjs'
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node scripts/check-design-charter.mjs
+      - run: node --test scripts/issue-handoff.test.mjs
+  audit:
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      !github.event.issue.pull_request &&
+      (github.event_name != 'issue_comment' || github.event.issue.state == 'closed' ||
+        (github.event.issue.number == 491 && github.event.action != 'created'))
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: handoff-${{ github.event.issue.number || 'scan' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node scripts/issue-handoff.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}

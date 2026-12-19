@@ -296,3 +296,24 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 质量桌面的 CNC 场景可启用首件失败和自动检验返工证据。P25-32 与 P25-33 验证首次检验、设备占用、复检入库或报废，以及快照重放；配置型首件门禁与绑定失败字段由 P10-02/03、P25-33、P25-35 覆盖。 [质量桌面设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md)
 
 质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-42 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
+
+## Issue 交接检查
+
+总控 #491。自 2026-12-19 18:18:44 UTC 起以完成方式关闭的 Issue 均需交接，包括合并 PR 联动关闭的 Issue。历史结案、PR 本身和取消（not_planned）不计入完成。总控还要求计划内 #467–490 全部完成。新增计划任务时同步维护 scripts/issue-handoff.mjs 的 tasks。
+
+由仓库所有者、组织成员或协作者在原 Issue 发表独立评论。复制以下内容并填完，去掉代码围栏，使用实际编号、负责人及日期。以最后一条对应编号的交接为准。提交栏写提交短 SHA、PR 编号或证据链接，验收栏逐项列命令、预期、实际和“通过”证据。未测项不能报已验收。
+
+~~~md
+## 交接｜#编号｜已验收｜负责 Agent｜日期
+- 交付成果与使用入口：
+- 基线 → 提交 SHA / PR / 合并状态：
+- 改动文件、接口版本、配置与兼容影响：
+- 验收逐条：
+- 环境与数据：
+- 风险、未完成项、阻塞责任方与回退步骤：
+- 下一位 Agent：
+~~~
+
+工作流合入默认分支后运行。关闭后自动写入或修复总控索引评论，缺交接或回填写入失败会重开并报告。撤回交接、修改回填和重开任务会触发复核。每 6 小时及手动运行可补查被跳过的事件。若 Actions 或 API 不可用，先按待验收处理，恢复后从默认分支手动运行 Issue handoff。检查只验证结构与关联，业务证据须人工复核。撤回工作流可停止自动处理，不删除历史评论。
+
+本地验证用 node --test scripts/issue-handoff.test.mjs。模拟 API 覆盖两个仓库，测试不写真实 Issue。
