@@ -97,9 +97,8 @@ impl Run<'_> {
         let to = args
             .get("to_minute")
             .and_then(Value::as_u64)
-            .unwrap_or(self.clock)
-            .min(self.clock);
-        if to < from {
+            .unwrap_or(self.clock + 1);
+        if from >= to || to > self.clock + 1 {
             return Ok(Err(reject("INVALID_ARGUMENT", "to_minute")));
         }
         Ok(match name {

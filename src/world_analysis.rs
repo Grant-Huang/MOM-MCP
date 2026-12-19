@@ -413,7 +413,7 @@ pub(crate) fn call(
     } else {
         "captured"
     });
-    context["coverage"] = crate::world_time::coverage(&args["arguments"], &data, &context);
+    context["coverage"] = crate::world_time::coverage(operation, &args["arguments"], &data, &context);
     let mut result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,
         "data":data,"truncated":false,"time_context":context});
     if scope.is_some() {

@@ -245,12 +245,24 @@ impl Source<'_> {
             return Ok(None);
         };
         let unavailable = || Ok(Some(json!({"error":"WORLD_UNAVAILABLE"})));
-        let Some((center, start, end)) = self
+        let Some((center, intervals)) = self
             .settings
-            .capacity_shift(&entry.shift, entry.local_date)?
+            .shift_intervals(&entry.shift, entry.local_date)?
         else {
             return unavailable();
         };
+        let Some((start, end)) = intervals
+            .first()
+            .copied()
+            .zip(intervals.last().copied())
+            .map(|((start, _), (_, end))| (start, end))
+        else {
+            return unavailable();
+        };
+        let scheduled_minutes = self
+            .settings
+            .shift_scheduled_minutes(&entry.shift, entry.local_date)?
+            .unwrap_or(0);
         if self.topology.center_line(center) != Some(entry.line.as_str()) {
             return Ok(None);
         }
@@ -331,23 +343,45 @@ impl Source<'_> {
                 .topology
                 .device_center(id)
                 .expect("registered equipment");
-            let Some(available) = self.settings.capacity_availability(center, start, end)? else {
-                return unavailable();
-            };
+            let mut available = Vec::new();
             let mut deductions = Vec::new();
-            for stop in self.plan.stops(id).into_iter().flatten() {
-                self.add_deduction(
-                    &mut deductions,
-                    start,
-                    end,
-                    stop.start_minute,
-                    stop.end_minute,
-                    "planned_downtime",
-                );
-            }
-            for (from, to) in crate::equipment_analysis::fault_windows(self.events, id, self.clock)
-            {
-                self.add_deduction(&mut deductions, start, end, from, to, "breakdown");
+            let mut base = 0i64;
+            for (interval_start, interval_end) in &intervals {
+                let Some(blocks) = self
+                    .settings
+                    .capacity_availability(center, *interval_start, *interval_end)?
+                else {
+                    return unavailable();
+                };
+                for block in blocks {
+                    available.push(json!({
+                        "start": base + block["start"].as_i64().unwrap_or(0),
+                        "end": base + block["end"].as_i64().unwrap_or(0),
+                    }));
+                }
+                for stop in self.plan.stops(id).into_iter().flatten() {
+                    self.add_deduction(
+                        &mut deductions,
+                        *interval_start,
+                        *interval_end,
+                        stop.start_minute,
+                        stop.end_minute,
+                        "planned_downtime",
+                    );
+                }
+                for (from, to) in
+                    crate::equipment_analysis::fault_windows(self.events, id, self.clock)
+                {
+                    self.add_deduction(
+                        &mut deductions,
+                        *interval_start,
+                        *interval_end,
+                        from,
+                        to,
+                        "breakdown",
+                    );
+                }
+                base += (*interval_end - *interval_start).num_minutes();
             }
             equipment
                 .push(json!({"id":id,"calendar":{"available":available,"deductions":deductions}}));
@@ -367,9 +401,20 @@ impl Source<'_> {
         };
         let window_committed = end <= as_of;
         let as_of = as_of.to_rfc3339();
+        let shift_intervals = intervals
+            .iter()
+            .map(|(from, to)| json!({"start":from.to_rfc3339(),"end":to.to_rfc3339()}))
+            .collect::<Vec<_>>();
         let mut result = json!({
             "site":self.settings.site(), "line":entry.line,"asOf":as_of,
-            "shift":{"id":entry.shift,"start":start.to_rfc3339(),"end":end.to_rfc3339(),"timezone":self.settings.timezone_name()},
+            "shift":{
+                "id":entry.shift,
+                "start":start.to_rfc3339(),
+                "end":end.to_rfc3339(),
+                "scheduledMinutes":scheduled_minutes,
+                "intervals":shift_intervals,
+                "timezone":self.settings.timezone_name()
+            },
             "product":{"id":entry.product,"routingVersion":entry.routing_version,"unit":unit},
             "demand":{"quantity":entry.demand_quantity,"unit":unit},
             "calendarVersion":self.settings.version().to_string(),
@@ -391,7 +436,7 @@ impl Source<'_> {
             result["demand"]["dueAt"] = json!(self.settings.local_time(due)?.to_rfc3339());
         }
         if let Some(pools) = &entry.personnel_pools {
-            let duration = (end - start).num_minutes() as u32;
+            let duration = u32::try_from(scheduled_minutes).unwrap_or(u32::MAX);
             if pools
                 .iter()
                 .any(|pool| pool.available.iter().any(|window| window.end > duration))

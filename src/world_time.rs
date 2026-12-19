@@ -20,17 +20,41 @@ pub(crate) fn run(
     })
 }
 
-pub(crate) fn coverage(arguments: &Value, data: &Value, context: &Value) -> Value {
+pub(crate) fn coverage(operation: &str, arguments: &Value, data: &Value, context: &Value) -> Value {
     let from = data["from_minute"].as_u64();
     let to = data["to_minute"].as_u64();
     let requested = arguments["to_minute"]
         .as_u64()
         .or(arguments["at_minute"].as_u64());
     let historical = arguments["at_minute"].as_u64();
+    let endpoint_policy = endpoint_policy(operation);
+    let consistency_token = consistency_token(context);
     json!({
         "kind": if from.is_some() || requested.is_some() { "requested_window" } else { "operation_scope" },
         "from_minute": from,
         "requested_to_minute": requested,
         "covered_to_minute": to.or_else(|| historical.and_then(|minute| context["committed_minute"].as_u64().map(|clock| clock.min(minute)))),
+        "endpoint_policy": endpoint_policy,
+        "consistency_token": consistency_token,
     })
+}
+
+fn endpoint_policy(operation: &str) -> &'static str {
+    // Warehouse overview/window reads still use an inclusive end minute. Equipment,
+    // quality, and lean duration/event windows are half-open `[from, to)`.
+    if operation.contains("warehouse") {
+        "inclusive_end"
+    } else {
+        "half_open_exclusive_end"
+    }
+}
+
+fn consistency_token(context: &Value) -> Option<String> {
+    let watermark = context.get("watermark")?;
+    let events = watermark.get("event_position").and_then(Value::as_u64)?;
+    let business = watermark
+        .get("business_position")
+        .and_then(|value| value.as_i64().or_else(|| value.as_u64().map(|n| n as i64)))?;
+    let committed = context.get("committed_minute").and_then(Value::as_u64)?;
+    Some(format!("{events}:{business}:{committed}"))
 }

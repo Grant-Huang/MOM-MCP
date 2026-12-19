@@ -573,8 +573,8 @@ impl Run<'_> {
             }
         };
         let clock = cursor.clock;
-        let to = requested_to.unwrap_or(clock).min(clock);
-        if from > clock || requested_to.is_some_and(|to| from >= to) || to - from > MAX_WINDOW {
+        let to = requested_to.unwrap_or(clock + 1);
+        if from >= to || to > clock + 1 || to - from > MAX_WINDOW {
             return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
         }
 

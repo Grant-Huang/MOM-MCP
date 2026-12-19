@@ -142,7 +142,8 @@ pub(crate) fn wrap_execute_read(
             } else {
                 "captured"
             });
-            context["coverage"] = crate::world_time::coverage(requested, &body, context);
+            context["coverage"] =
+                crate::world_time::coverage(operation, requested, &body, context);
         }
         let mut result = json!({
             "ok": true,
