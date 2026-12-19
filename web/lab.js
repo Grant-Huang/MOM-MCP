@@ -15,6 +15,8 @@ const errors = {
   SCENARIO_SETTINGS_INCOMPATIBLE: "所选版本缺少场景要求的启用工作中心。",
   INVALID_STOCK_INTERVENTION: "干预库存必须在允许范围内，并与场景默认库存不同。",
   SCENARIO_NOT_AVAILABLE: "当前实验室未启用所选场景。",
+  PREFLIGHT_BLOCKED: "完整方案仍有缺失前提。请回到建模补配置，或改为接受部分覆盖。",
+  STALE_PREVIEW: "预览已过期。请按当前版本、时长和覆盖方式重新预览。",
   INVALID_TIME_WINDOW: "仿真时长超出允许范围。",
   INVALID_EXPERIMENT_NAME: "请输入有效的实验名称。",
   EXPERIMENT_ARCHIVED: "该实验已归档。",
@@ -109,6 +111,11 @@ async function perform(action) {
   }
 }
 
+form.elements.scenario.addEventListener("change", () => {
+  const five = form.elements.scenario.value === "wa-five-domain" || form.elements.scenario.value.includes("@");
+  for (const box of form.querySelectorAll("input[name=target]")) box.checked = five;
+});
+
 form.addEventListener("input", () => {
   inputRevision++;
   pending = undefined;
@@ -127,13 +134,27 @@ form.addEventListener("submit", event => {
       factory: factory === "sample" ? {kind:"sample"} : {kind:"site", site, version:Number(version)},
       scenario:fields.get("scenario"), minutes:Number(fields.get("minutes")), seed:Number(fields.get("seed")),
       initial_stock:Number(fields.get("initial_stock")),
+      targets: fields.getAll("target"),
+      coverage: fields.get("coverage") || "complete",
     };
     const revision = inputRevision;
     const result = await request("/preview", input);
     if (revision !== inputRevision) return;
-    pending = input;
+    pending = {...input, preview_fingerprint: result.preview_fingerprint};
+    const report = element("div");
+    report.id = "lab-preflight";
+    for (const item of result.preflight.items) {
+      const line = element("p", `${item.domain} · ${item.id} · ${item.status} · ${item.reason} ${item.repair}`);
+      if (item.status === "missing_config") {
+        const repair = element("a", "返回建模修改");
+        repair.href = "/modeling?view=versions";
+        line.append(" ", repair);
+      }
+      report.append(line);
+    }
+    report.append(element("p", result.preflight.note));
     preview.replaceChildren(frozenConfig(result.baseline, result.baseline.scenario.manufacturing.initial_stock,
-      result.intervention.scenario.manufacturing.initial_stock));
+      result.intervention.scenario.manufacturing.initial_stock), report);
     createButton.disabled = false;
   });
 });
@@ -237,6 +258,19 @@ async function loadDetail() {
   const items = [element("h3", definition.name), element("p", archived ? "已归档" : "进行中"),
     frozenConfig({...input, ...definition, scenario:input.scenario, settings:input.settings},
       input.scenario.manufacturing.initial_stock, definition.initial_stock, false)];
+  if (input.preflight?.items) {
+    const frozen = element("div");
+    frozen.id = "lab-frozen-preflight";
+    frozen.append(element("p", `冻结预检版本 ${input.preview_fingerprint?.slice(0, 12) ?? "未知"}`));
+    for (const item of input.preflight.items) {
+      frozen.append(element("p", `${item.id} · ${item.status} · ${item.reason}`));
+    }
+    const accepted = jobs.find(({job}) => job.phase === "accepted");
+    frozen.append(element("p", accepted
+      ? "已用冻结预检对照运行证据。窗口内没有对应事件时，该项保持需运行后确认或未知。"
+      : "尚无运行证据，预检结果保留到运行结束后对账。"));
+    items.push(frozen);
+  }
   const actions = element("div");
   actions.className = "actions";
   for (const [group, label] of Object.entries(groups)) {
@@ -304,6 +338,13 @@ perform(async () => {
   const allowed = await request("/versions");
   if (allowed) for (const version of allowed.versions) {
     form.elements.factory.add(new Option(`${allowed.site} · 已发布版本 ${version}`, `${allowed.site}/${version}`));
+  }
+  const catalog = await request("/scenarios");
+  const scenario = form.elements.scenario;
+  for (const item of catalog.scenarios) {
+    if (![...scenario.options].some(option => option.value === item.id)) {
+      scenario.add(new Option(`${item.title} · 版本 ${item.version}`, item.id));
+    }
   }
   await loadList(new URLSearchParams(location.search).get("id") ?? "");
 });
