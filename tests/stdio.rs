@@ -17969,6 +17969,15 @@ fn wa_automatic_rework_definition(scenario: &str) -> Value {
 
 #[tokio::test]
 async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
+    check_rework(false).await;
+}
+
+#[tokio::test]
+async fn p25_66_sampled_rework_and_gauge_study_replay() {
+    check_rework(true).await;
+}
+
+async fn check_rework(sampled: bool) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-facts.sqlite");
     let settings_db = directory.path().join("quality-settings.sqlite");
@@ -17976,6 +17985,12 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
     configure_wa_site_a(settings).await;
     let scenario = "wa-quality-facts";
     let mut definition = wa_automatic_rework_definition(scenario);
+    if sampled {
+        let inspection = &mut definition["manufacturing"]["automatic_inspection"];
+        inspection["reject_every"] = Value::Null;
+        inspection["quality_facts"]["sampling_v1"] =
+            json!({"seed":42,"disturbed_start":true,"calibrated":true,"missing_trial":false});
+    }
     let registered = register_definition(&db, definition.clone());
     assert!(
         registered.status.success(),
@@ -18083,6 +18098,22 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
             .count(),
         5
     );
+    if sampled {
+        assert_eq!(
+            inspections
+                .iter()
+                .filter(|e| e["payload"]["gauge_study"].is_object())
+                .count(),
+            1
+        );
+        assert_eq!(
+            inspections[0]["payload"]["gauge_study"]["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            60
+        );
+    }
     let mut rechecked = 0;
     for inspection in inspections
         .iter()
@@ -18109,10 +18140,26 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
             })
             .unwrap();
         assert_eq!(first["payload"]["result"], "fail");
-        assert_eq!(
-            first["payload"]["failed_characteristics"],
-            json!(["DIAMETER"])
-        );
+        if sampled {
+            assert_eq!(
+                first["payload"]["measurement"]["sample_id"],
+                payload["measurement"]["sample_id"]
+            );
+            assert_eq!(payload["measurement"]["opportunities"], 0);
+            assert_eq!(
+                first["payload"]["failed_characteristics"],
+                if rechecked == 1 {
+                    json!(["diameter", "width"])
+                } else {
+                    json!(["height"])
+                }
+            );
+        } else {
+            assert_eq!(
+                first["payload"]["failed_characteristics"],
+                json!(["DIAMETER"])
+            );
+        }
         assert_eq!(first["payload"]["equipment_id"], payload["equipment_id"]);
         assert!(payload["equipment_id"].is_string());
         assert_eq!(
