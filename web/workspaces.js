@@ -45,9 +45,33 @@ function modelPage(deployment) {
     return [section("W-A 样例事件规则", ...rules, link("查看仿真调试", "/#des"))];
   }
   if (current === "templates") {
-    return [section("内置场景模板", description(model.title, `版本 ${model.scenario_version}`),
-      text("p", "下载模板后编辑工厂结构、规则或场景编号，再按受信注册步骤将新版本加入场景库。"),
-      link("下载 W-A 模板", "/modeling/template.json"), link("查看场景注册步骤", "/README.md#p1-场景工具"))];
+    const templates = deployment.templates ?? [{
+      scenario_id: model.scenario_id, version: model.scenario_version,
+      title: model.title, download: "/modeling/template.json",
+    }];
+    const select = document.createElement("select");
+    select.id = "scenario-template";
+    select.setAttribute("aria-label", "场景模板");
+    for (const item of templates) {
+      const option = document.createElement("option");
+      option.value = item.scenario_id;
+      option.textContent = `${item.title} · 版本 ${item.version}`;
+      select.append(option);
+    }
+    const summary = text("p", "");
+    const download = link("下载所选模板", templates[0].download);
+    const show = () => {
+      const item = templates.find(entry => entry.scenario_id === select.value) ?? templates[0];
+      summary.textContent = `${item.title} · ${item.scenario_id} · 版本 ${item.version}`;
+      download.href = item.download;
+    };
+    select.addEventListener("change", show);
+    show();
+    const label = text("label", "选择带版本的场景模板");
+    label.htmlFor = "scenario-template";
+    return [section("内置场景模板", label, select, summary,
+      text("p", "五域模板已包含工艺设备、工单到达与交期、班次产能、自动终检和返工、工单阶段以及库存收发与盘点。下载后按受信命令生成、注册、推进和绑定，不必改业务库。"),
+      download, link("查看场景注册步骤", "/README.md#p1-场景工具"))];
   }
   if (current === "versions") {
     return [section("W-A 模型版本", description(model.title, `${model.name} · 模型版本 ${model.version}`),
