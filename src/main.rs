@@ -2,6 +2,7 @@ mod archive_world;
 mod assembly;
 mod bom;
 mod catalog;
+mod energy_efficiency;
 mod equipment_analysis;
 mod equipment_facts;
 mod equipment_losses;
@@ -124,6 +125,9 @@ struct DesktopArgs {
     /// Publish SPC charts, process capability and same-basis comparison reads.
     #[arg(long = "world-quality-spc", requires = "db")]
     quality_spc: bool,
+    /// Publish window energy, peak load and good-piece intensity reads.
+    #[arg(long = "world-energy-efficiency", requires = "db")]
+    energy_efficiency: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -143,6 +147,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             process_series: value.process_series,
             lot_genealogy: value.lot_genealogy,
             quality_spc: value.quality_spc,
+            energy_efficiency: value.energy_efficiency,
         }
     }
 }

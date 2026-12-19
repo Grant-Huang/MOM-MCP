@@ -4,9 +4,9 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, LOT_GENEALOGY,
-    PROCESS_SERIES, QUALITY_MEASUREMENTS, QUALITY_SPC, QUALITY_YIELD, SHIFT_ATTAINMENT,
-    SHIFT_CAPACITY,
+    DESKTOP_OPERATIONS, ENERGY_EFFICIENCY, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS,
+    LEAN_VALUE_STREAM, LOT_GENEALOGY, PROCESS_SERIES, QUALITY_MEASUREMENTS, QUALITY_SPC,
+    QUALITY_YIELD, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -25,6 +25,7 @@ pub fn attach(operation: &mut Value) {
         && id != PROCESS_SERIES
         && id != LOT_GENEALOGY
         && id != QUALITY_SPC
+        && id != ENERGY_EFFICIENCY
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -94,6 +95,7 @@ fn question(id: &str) -> &'static str {
         QUALITY_MEASUREMENTS => "窗口内连续测量、规格分段和量具研究是什么",
         LOT_GENEALOGY => "批次上下游、受影响工单和来料不合格件是什么",
         QUALITY_SPC => "窗口内控制图、过程能力和同口径对比是什么",
+        ENERGY_EFFICIENCY => "窗口内能耗、峰值负荷、单位良品消耗和成本边界是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -108,6 +110,7 @@ fn grain(id: &str) -> &'static str {
         QUALITY_MEASUREMENTS => "站点、特性、工单和查询窗口",
         LOT_GENEALOGY => "站点、批次与当前已提交水位",
         QUALITY_SPC => "站点、特性、工单和查询窗口",
+        ENERGY_EFFICIENCY => "站点、设备和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"

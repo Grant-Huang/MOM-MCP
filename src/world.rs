@@ -72,6 +72,7 @@ pub struct World {
     process_series_requested: bool,
     lot_genealogy_requested: bool,
     quality_spc_requested: bool,
+    energy_efficiency_requested: bool,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -368,6 +369,9 @@ impl World {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
             },
+            energy_efficiency: analysis
+                && desktops.energy_efficiency
+                && scenarios.has_process_sampling(&run)?,
         };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
@@ -412,6 +416,9 @@ impl World {
             if desktops.quality_spc && !query_access.quality_spc {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_SPC);
             }
+            if desktops.energy_efficiency && !query_access.energy_efficiency {
+                disconnected_queries.push(mom_mcp::mes_world::ENERGY_EFFICIENCY);
+            }
         }
         // 事件游标绑定运行身份：别名取自单向哈希（稳定、跨运行可区分、不暴露内部路径或原始编号），
         // 跨运行的旧游标一律 CURSOR_EXPIRED（#412）。
@@ -444,6 +451,7 @@ impl World {
             process_series_requested: desktops.process_series,
             lot_genealogy_requested: desktops.lot_genealogy,
             quality_spc_requested: desktops.quality_spc,
+            energy_efficiency_requested: desktops.energy_efficiency,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -523,7 +531,9 @@ impl World {
                         || (operation == mom_mcp::mes_world::LOT_GENEALOGY
                             && !self.query_access.lot_genealogy)
                         || (operation == mom_mcp::mes_world::QUALITY_SPC
-                            && !self.query_access.quality_spc))
+                            && !self.query_access.quality_spc)
+                        || (operation == mom_mcp::mes_world::ENERGY_EFFICIENCY
+                            && !self.query_access.energy_efficiency))
                 {
                     return Ok(fail(
                         "UNSUPPORTED_CAPABILITY",
@@ -764,6 +774,22 @@ impl World {
                         operation["id"] != mom_mcp::mes_world::INVENTORY_OPERATIONS
                     }) {
                         let mut unavailable = mom_mcp::mes_world::inventory_operations_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
+                if self.energy_efficiency_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations
+                        .iter()
+                        .all(|operation| operation["id"] != mom_mcp::mes_world::ENERGY_EFFICIENCY)
+                    {
+                        let mut unavailable = mom_mcp::mes_world::energy_efficiency_card(site);
                         unavailable["status"] = json!("not_connected");
                         unavailable["reason"] = json!("source_lacks_capability");
                         operations.push(unavailable);

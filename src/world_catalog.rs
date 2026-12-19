@@ -7,9 +7,9 @@
 use serde_json::{Value, json};
 
 use crate::{
-    archive_world, equipment_losses, inventory_operations, lean_value_stream, lot_genealogy,
-    planning_facts, process_series, quality_measurements, quality_spc, quality_yield,
-    shift_attainment, shift_capacity, world_analysis,
+    archive_world, energy_efficiency, equipment_losses, inventory_operations, lean_value_stream,
+    lot_genealogy, planning_facts, process_series, quality_measurements, quality_spc,
+    quality_yield, shift_attainment, shift_capacity, world_analysis,
 };
 
 pub(crate) const CATALOG_VERSION: &str = "1";
@@ -31,6 +31,7 @@ pub(crate) mod switches {
     pub const PROCESS_SERIES: &str = "world-process-series";
     pub const LOT_GENEALOGY: &str = "world-lot-genealogy";
     pub const QUALITY_SPC: &str = "world-quality-spc";
+    pub const ENERGY_EFFICIENCY: &str = "world-energy-efficiency";
 
     pub const STDIO_ENABLE: &[&str] = &[EQUIPMENT_LIST, ARCHIVE_READS];
 }
@@ -133,6 +134,12 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         long: switches::QUALITY_SPC,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
+    },
+    Switch {
+        long: switches::ENERGY_EFFICIENCY,
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::MES_WORLD,
@@ -265,6 +272,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING],
     },
     Entry {
+        id: energy_efficiency::OPERATION,
+        label: energy_efficiency::LABEL,
+        kind: "query",
+        enable: Some(switches::ENERGY_EFFICIENCY),
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
         id: "mes.events.subscribe_planning",
         label: PLANNING_EVENTS_LABEL,
         kind: "subscribe",
@@ -354,6 +368,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == quality_spc::OPERATION {
         row["produces"] = json!(quality_spc::CONTRACT);
+    }
+    if entry.id == energy_efficiency::OPERATION {
+        row["produces"] = json!(energy_efficiency::CONTRACT);
     }
     row
 }
@@ -482,6 +499,7 @@ mod tests {
                 process_series: true,
                 lot_genealogy: true,
                 quality_spc: true,
+                energy_efficiency: true,
             },
         );
         let published: BTreeSet<_> = capabilities["operations"]
