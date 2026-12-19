@@ -102,6 +102,7 @@ impl OdooWorld {
             "object_types": [world::OBJECT_WORK_ORDER],
             "event_kinds": [],
             "snapshot_consistency": "per_source",
+            "time_context_version": 1,
             "actions": []
         });
         if let Some(domain) = self.domain {
@@ -282,7 +283,8 @@ impl OdooWorld {
             .collect();
         json!({
             "ok": true, "protocol_version": world::PROTOCOL_VERSION,
-            "objects": objects, "as_of": observed_at, "cursor": null, "consistency": "per_source"
+            "objects": objects, "as_of": observed_at, "cursor": null, "consistency": "per_source",
+            "time_context": mom_mcp::mes_world::source_time_context("live_source", &json!(observed_at), &Value::Null, "captured")
         })
     }
 
@@ -371,11 +373,13 @@ impl OdooWorld {
             }
             _ => return invalid(),
         };
+        let captured_at = json!(world::now_rfc3339());
         let result = json!({
             "ok": true,
             "protocol_version": world::PROTOCOL_VERSION,
             "operation": operation,
-            "as_of": world::now_rfc3339(),
+            "as_of": captured_at,
+            "time_context": mom_mcp::mes_world::source_time_context("live_source", &captured_at, &Value::Null, "captured"),
             "data": data,
             "truncated": false
         });

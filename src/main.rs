@@ -47,6 +47,7 @@ mod world;
 mod world_adapter;
 mod world_analysis;
 mod world_catalog;
+mod world_time;
 
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
@@ -211,6 +212,8 @@ enum Mode {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Compare frozen run time against a candidate rule release without editing the database.
+    AuditRunTime(production_settings::AuditArgs),
     /// Print the admin catalog of enableable World Protocol capabilities.
     WorldCatalog {
         /// Emit the static catalog as JSON on stdout.
@@ -394,6 +397,7 @@ async fn main() -> anyhow::Result<()> {
         Mode::RegisterScenario { db, file } => {
             scenario::Scenarios::new(db, None)?.register(&file)?
         }
+        Mode::AuditRunTime(args) => println!("{}", production_settings::audit(args)?),
         Mode::WorldCatalog { json } => {
             anyhow::ensure!(json, "world-catalog requires --json");
             world_catalog::print_json();

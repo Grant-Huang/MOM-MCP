@@ -404,7 +404,18 @@ pub(crate) fn call(
         }
         data["time_base"] = json!(RUN_TIME_BASE);
     }
-    let mut result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,"data":data,"truncated":false});
+    let mut context = data
+        .as_object_mut()
+        .and_then(|data| data.remove("time_context"))
+        .unwrap_or_default();
+    context["legacy_as_of"] = json!(if operation == shift_capacity::OPERATION {
+        "business_cutoff"
+    } else {
+        "captured"
+    });
+    context["coverage"] = crate::world_time::coverage(&args["arguments"], &data, &context);
+    let mut result = json!({"ok":true,"protocol_version":1,"operation":operation,"as_of":as_of,
+        "data":data,"truncated":false,"time_context":context});
     if scope.is_some() {
         result["time_base"] = json!(RUN_TIME_BASE);
     }

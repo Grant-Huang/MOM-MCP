@@ -1,8 +1,10 @@
+mod site_time;
+
 use std::{ops::Range, path::PathBuf, time::Duration};
 
-use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -34,6 +36,15 @@ pub(crate) struct ProductionArgs {
     /// Set the trusted UTC starting instant for simulated shifts (RFC 3339).
     #[arg(long, requires = "production_site")]
     production_start: Option<DateTime<Utc>>,
+    /// Directory of site-approved compiled IANA rules (must contain tzdata.zi).
+    #[arg(long, requires_all = ["production_site", "production_tzdb_version"])]
+    production_tzdb_dir: Option<PathBuf>,
+    /// Exact IANA release approved for the site.
+    #[arg(long, requires = "production_tzdb_dir")]
+    production_tzdb_version: Option<String>,
+    /// Link a newly computed run to an existing run at the same site.
+    #[arg(long, requires_all = ["production_start", "production_tzdb_version"])]
+    production_derived_from: Option<String>,
 }
 
 impl ProductionArgs {
@@ -42,6 +53,10 @@ impl ProductionArgs {
         Some(Source {
             site,
             db,
+            explicit_anchor: self.production_start.is_some(),
+            tzdb_dir: self.production_tzdb_dir,
+            tzdb_version: self.production_tzdb_version,
+            derived_from: self.production_derived_from,
             start: self.production_start.unwrap_or_else(|| {
                 "2026-01-15T16:00:00Z"
                     .parse()
@@ -56,6 +71,10 @@ pub(crate) struct Source {
     pub(crate) site: Site,
     pub(crate) db: PathBuf,
     pub(crate) start: DateTime<Utc>,
+    pub(crate) explicit_anchor: bool,
+    pub(crate) tzdb_dir: Option<PathBuf>,
+    pub(crate) tzdb_version: Option<String>,
+    pub(crate) derived_from: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -79,6 +98,10 @@ struct Calendar {
 pub(crate) struct RunSettings {
     calendar: Calendar,
     start_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time_rules: Option<site_time::FrozenRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) derived_from: Option<String>,
 }
 
 impl Source {
@@ -91,9 +114,17 @@ impl Source {
         let active = settings_versions::active(&db, self.site.id(), &self.site.initial())?;
         let calendar: Calendar = serde_json::from_value(active)?;
         anyhow::ensure!(calendar.site_id == self.site.id(), "invalid settings site");
+        let time_rules = site_time::FrozenRules::load(
+            calendar.timezone.name(),
+            self.tzdb_dir.as_deref(),
+            self.tzdb_version.as_deref(),
+            self.explicit_anchor,
+        )?;
         Ok(RunSettings {
             calendar,
             start_seconds: self.start.timestamp(),
+            time_rules: Some(time_rules),
+            derived_from: self.derived_from.clone(),
         })
     }
 }
@@ -115,8 +146,30 @@ impl RunSettings {
         self.start_seconds
     }
 
+    pub(crate) fn time_anchor(&self) -> Value {
+        let local = self.local_time(0).ok();
+        let rules_status = match (local.is_some(), self.time_rules.is_some()) {
+            (true, true) => "frozen",
+            (true, false) => "legacy_baseline",
+            (false, _) => "unavailable",
+        };
+        json!({
+            "start_utc": DateTime::<Utc>::from_timestamp(self.start_seconds, 0),
+            "anchor_source": self.time_rules.as_ref().map_or("legacy_unknown", |rules| &rules.anchor_source),
+            "site_timezone": self.calendar.timezone.name(),
+            "timezone_rules_version": self.time_rules.as_ref().map_or(site_time::BASELINE, |rules| &rules.version),
+            "rules_status": rules_status,
+            "calendar_version": self.version(),
+            "anchor_local": local.map(|time| time.to_rfc3339()),
+        })
+    }
+
     pub(crate) fn site(&self) -> &str {
         &self.calendar.site_id
+    }
+
+    pub(crate) fn timezone_name(&self) -> &str {
+        self.calendar.timezone.name()
     }
 
     pub(crate) fn version(&self) -> u64 {
@@ -311,7 +364,7 @@ impl RunSettings {
         &self,
         id: &str,
         date: NaiveDate,
-    ) -> anyhow::Result<Option<(&str, DateTime<Tz>, DateTime<Tz>)>> {
+    ) -> anyhow::Result<Option<(&str, DateTime<FixedOffset>, DateTime<FixedOffset>)>> {
         let Some(shift) = self
             .calendar
             .shifts
@@ -337,12 +390,23 @@ impl RunSettings {
         let local = |date: NaiveDate, minute: u16| {
             date.and_hms_opt(u32::from(minute / 60), u32::from(minute % 60), 0)
         };
-        let timezone = self.calendar.timezone;
-        let start =
-            local(date, from).and_then(|value| timezone.from_local_datetime(&value).earliest());
+        let resolve = |value, latest| {
+            if let Some(rules) = &self.time_rules {
+                site_time::resolve(rules.zone().ok()?, value, latest)
+            } else {
+                let date = self.legacy_zone().ok()?.from_local_datetime(&value);
+                (if latest {
+                    date.latest()
+                } else {
+                    date.earliest()
+                })
+                .map(|time| time.fixed_offset())
+            }
+        };
+        let start = local(date, from).and_then(|time| resolve(time, false));
         let end = end_date
             .and_then(|date| local(date, to))
-            .and_then(|value| timezone.from_local_datetime(&value).latest());
+            .and_then(|time| resolve(time, true));
         Ok(start
             .zip(end)
             .filter(|(start, end)| start < end)
@@ -351,10 +415,10 @@ impl RunSettings {
 
     pub(crate) fn minute_window(
         &self,
-        start: DateTime<Tz>,
-        end: DateTime<Tz>,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
     ) -> Option<Range<u64>> {
-        let minute = |time: DateTime<Tz>| {
+        let minute = |time: DateTime<FixedOffset>| {
             u64::try_from(time.timestamp().checked_sub(self.start_seconds)?)
                 .ok()
                 .map(|seconds| seconds.div_ceil(60))
@@ -364,11 +428,11 @@ impl RunSettings {
 
     pub(crate) fn capacity_deduction(
         &self,
-        start: DateTime<Tz>,
-        end: DateTime<Tz>,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
         from: u64,
         to: u64,
-    ) -> Option<(DateTime<Tz>, DateTime<Tz>)> {
+    ) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
         let seconds = |clock| i128::from(self.start_seconds) + i128::from(clock) * 60;
         let from = seconds(from).max(i128::from(start.timestamp()));
         let to = seconds(to).min(i128::from(end.timestamp()));
@@ -377,7 +441,7 @@ impl RunSettings {
         }
         let local = |second: i128| {
             DateTime::<Utc>::from_timestamp(i64::try_from(second).ok()?, 0)
-                .map(|instant| instant.with_timezone(&self.calendar.timezone))
+                .and_then(|instant| self.project_time(instant).ok())
         };
         local(from).zip(local(to))
     }
@@ -385,8 +449,8 @@ impl RunSettings {
     pub(crate) fn capacity_availability(
         &self,
         center: &str,
-        start: DateTime<Tz>,
-        end: DateTime<Tz>,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
     ) -> anyhow::Result<Option<Vec<Value>>> {
         let Some(configured) = self.work_center(center) else {
             return Ok(None);
@@ -395,7 +459,7 @@ impl RunSettings {
         let mut blocks = Vec::new();
         let mut current = None;
         for offset in 0..duration {
-            let local = start + TimeDelta::minutes(offset);
+            let local = self.project_time((start + TimeDelta::minutes(offset)).to_utc())?;
             if configured.active && self.active_shift(center, &local)?.is_some() {
                 current.get_or_insert(offset);
             } else if let Some(from) = current.take() {
@@ -408,15 +472,34 @@ impl RunSettings {
         Ok(Some(blocks))
     }
 
-    pub(crate) fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<Tz>> {
-        Ok(DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
+    pub(crate) fn local_time(&self, clock: u64) -> anyhow::Result<DateTime<FixedOffset>> {
+        let instant = DateTime::<Utc>::from_timestamp(self.start_seconds, 0)
             .zip(i64::try_from(clock).ok().and_then(TimeDelta::try_minutes))
             .and_then(|(start, elapsed)| start.checked_add_signed(elapsed))
-            .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?
-            .with_timezone(&self.calendar.timezone))
+            .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?;
+        self.project_time(instant)
     }
 
-    fn active_shift(&self, center: &str, local: &DateTime<Tz>) -> anyhow::Result<Option<&Shift>> {
+    fn legacy_zone(&self) -> anyhow::Result<Tz> {
+        anyhow::ensure!(
+            chrono_tz::IANA_TZDB_VERSION == site_time::BASELINE,
+            "legacy site time rules unavailable"
+        );
+        Ok(self.calendar.timezone)
+    }
+
+    fn project_time(&self, instant: DateTime<Utc>) -> anyhow::Result<DateTime<FixedOffset>> {
+        match &self.time_rules {
+            Some(rules) => site_time::at(rules.zone()?, instant),
+            None => Ok(instant.with_timezone(&self.legacy_zone()?).fixed_offset()),
+        }
+    }
+
+    fn active_shift(
+        &self,
+        center: &str,
+        local: &DateTime<FixedOffset>,
+    ) -> anyhow::Result<Option<&Shift>> {
         let time = (local.hour() * 60 + local.minute()) as u16;
         for shift in self
             .calendar
@@ -437,5 +520,192 @@ impl RunSettings {
             }
         }
         Ok(None)
+    }
+}
+
+/// Audit immutable run data before adopting another site's approved rule set.
+#[derive(clap::Args)]
+pub(crate) struct AuditArgs {
+    #[arg(long)]
+    db: PathBuf,
+    #[arg(long)]
+    run: Option<String>,
+    #[arg(long)]
+    production_tzdb_dir: PathBuf,
+    #[arg(long)]
+    production_tzdb_version: String,
+}
+
+pub(crate) fn audit(args: AuditArgs) -> anyhow::Result<Value> {
+    let db = Connection::open_with_flags(&args.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let archive: Option<(String, i64)> = if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='offline_preheat_checkpoint')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        db.query_row(
+            "SELECT json_extract(state,'$.run'), json_extract(state,'$.timeline.clock')
+             FROM offline_preheat_checkpoint WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let mut query = db.prepare(
+        "SELECT r.id, s.snapshot, COALESCE(json_extract(d.state, '$.timeline.clock'), 0)
+         FROM scenario_runs r LEFT JOIN scenario_run_settings s ON s.run = r.id
+         LEFT JOIN des_runs d ON d.run = r.id
+         WHERE (?1 IS NULL OR r.id = ?1) ORDER BY r.id",
+    )?;
+    let mut runs = Vec::new();
+    let rows = query.query_map([args.run], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (run, snapshot, committed) = row?;
+        let committed = archive
+            .as_ref()
+            .filter(|(id, _)| id == &run)
+            .map_or(committed, |(_, clock)| *clock);
+        let committed = u64::try_from(committed)?;
+        let Some(settings) = snapshot
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<RunSettings>(value).ok())
+        else {
+            runs.push(json!({"run":run,"committed_minute":committed,
+                "comparison_unknown":"No readable frozen site calendar"}));
+            continue;
+        };
+        let candidate = site_time::FrozenRules::load(
+            settings.timezone_name(),
+            Some(&args.production_tzdb_dir),
+            Some(&args.production_tzdb_version),
+            true,
+        );
+        let changes = candidate.and_then(|candidate| {
+            let zone = candidate.zone()?;
+            let mut changes: Vec<(u64, u64, i32, i32)> = Vec::new();
+            for minute in 0..=committed {
+                let before = settings.local_time(minute)?;
+                let after = site_time::at(zone, before.to_utc())?;
+                let offsets = (
+                    before.offset().local_minus_utc(),
+                    after.offset().local_minus_utc(),
+                );
+                if offsets.0 == offsets.1 {
+                    continue;
+                }
+                if let Some(last) = changes.last_mut()
+                    && last.1 == minute
+                    && (last.2, last.3) == offsets
+                {
+                    last.1 += 1;
+                } else {
+                    changes.push((minute, minute + 1, offsets.0, offsets.1));
+                }
+            }
+            Ok(changes
+                .into_iter()
+                .map(|(from, until, before, after)| {
+                    json!({"from_minute":from,"until_minute":until,
+                    "old_offset_seconds":before,"candidate_offset_seconds":after})
+                })
+                .collect::<Vec<_>>())
+        });
+        let mut report = json!({"run":run,"anchor":settings.time_anchor(),
+            "committed_minute":committed,"candidate_version":args.production_tzdb_version,
+            "derived_from":settings.derived_from});
+        match changes {
+            Ok(changes) => report["changed_intervals"] = json!(changes),
+            Err(error) => report["comparison_unknown"] = json!(error.to_string()),
+        }
+        runs.push(report);
+    }
+    Ok(json!({"runs":runs}))
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    fn settings(zone: &str, start: &str, rules: Option<site_time::FrozenRules>) -> RunSettings {
+        let mut calendar = Site::SiteA.initial();
+        calendar["timezone"] = json!(zone);
+        RunSettings {
+            calendar: serde_json::from_value(calendar).unwrap(),
+            start_seconds: start.parse::<DateTime<Utc>>().unwrap().timestamp(),
+            time_rules: rules,
+            derived_from: None,
+        }
+    }
+
+    #[test]
+    fn vancouver_rules_remain_distinct_after_serialization() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/timezones/2026e");
+        let zone = "America/Vancouver";
+        let start = "2026-11-01T10:00:00Z";
+        for (version, directory, projection) in [
+            ("2025b", None, "2026-11-01T02:00:00-08:00"),
+            (
+                "2026e",
+                Some(fixture.as_path()),
+                "2026-11-01T03:00:00-07:00",
+            ),
+        ] {
+            let frozen =
+                site_time::FrozenRules::load(zone, directory, directory.map(|_| version), true)
+                    .unwrap();
+            let before_restart = settings(zone, start, Some(frozen));
+            let after_restart: RunSettings =
+                serde_json::from_slice(&serde_json::to_vec(&before_restart).unwrap()).unwrap();
+            assert_eq!(
+                after_restart.local_time(0).unwrap().to_rfc3339(),
+                projection
+            );
+            assert_eq!(
+                after_restart.time_anchor()["timezone_rules_version"],
+                version
+            );
+        }
+        assert!(site_time::FrozenRules::load(zone, Some(&fixture), Some("2025b"), true).is_err());
+        let legacy = settings(zone, start, None);
+        assert_eq!(legacy.time_anchor()["rules_status"], "legacy_baseline");
+        assert_eq!(
+            legacy.local_time(0).unwrap().to_rfc3339(),
+            "2026-11-01T02:00:00-08:00"
+        );
+    }
+
+    #[test]
+    fn frozen_new_york_rules_cross_midnight_and_both_dst_transitions() {
+        let zone = "America/New_York";
+        for (start, first, second) in [
+            (
+                "2026-01-16T04:59:00Z",
+                "2026-01-15T23:59:00-05:00",
+                "2026-01-16T00:00:00-05:00",
+            ),
+            (
+                "2026-03-08T06:59:00Z",
+                "2026-03-08T01:59:00-05:00",
+                "2026-03-08T03:00:00-04:00",
+            ),
+            (
+                "2026-11-01T05:59:00Z",
+                "2026-11-01T01:59:00-04:00",
+                "2026-11-01T01:00:00-05:00",
+            ),
+        ] {
+            let frozen = site_time::FrozenRules::load(zone, None, None, true).unwrap();
+            let run = settings(zone, start, Some(frozen));
+            assert_eq!(run.local_time(0).unwrap().to_rfc3339(), first);
+            assert_eq!(run.local_time(1).unwrap().to_rfc3339(), second);
+        }
     }
 }

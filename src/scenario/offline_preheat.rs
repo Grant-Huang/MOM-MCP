@@ -179,6 +179,10 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
                 == 0,
             "use a dedicated empty run database for offline preheat"
         );
+        anyhow::ensure!(
+            source.derived_from.is_none(),
+            "a derived run requires its source run in the same database; use open_scenario"
+        );
         let settings = source.snapshot()?;
         anyhow::ensure!(
             definition

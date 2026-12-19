@@ -116,7 +116,9 @@ fn query(analysis: &Analysis, args: &Map<String, Value>) -> Value {
         ),
         _ => bounded(json!({
             "ok":true,"protocol_version":PROTOCOL_VERSION,"operation":operation.id,
-            "as_of":data["observed_at"],"data":data,"truncated":false
+            "as_of":data["observed_at"],"data":data,"truncated":false,
+            "time_context":mes_world::source_time_context("historical_snapshot",
+                &json!(mes_world::captured_at()), &data["observed_at"], "source_observed")
         })),
     }
 }
@@ -144,7 +146,7 @@ fn describe(analysis: &Analysis) -> Value {
     }
     let mut capabilities = json!({
         "access_mode":"read_only","object_types":[],"event_kinds":[],"actions":[],
-        "snapshot_consistency":"per_source",
+        "snapshot_consistency":"per_source","time_context_version":1,
         "card_version":"1.2","domain":{"id":"mes","label":"制造执行"},
         "source":source,
         "identifiers":[],"operations":operations

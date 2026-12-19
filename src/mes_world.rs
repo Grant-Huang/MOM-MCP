@@ -611,3 +611,22 @@ impl ReferenceScope {
         &self.0
     }
 }
+
+/// Wall-clock collection time, separate from a run or source business cutoff.
+pub fn captured_at() -> String {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    chrono::DateTime::from_timestamp(elapsed.as_secs() as i64, elapsed.subsec_nanos())
+        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+/// Context for sources that do not expose a local DES commit watermark.
+pub fn source_time_context(kind: &str, captured: &Value, observed: &Value, legacy: &str) -> Value {
+    json!({
+        "version":1, "kind":kind, "legacy_as_of":legacy,
+        "captured_at":captured, "source_observed_at":observed,
+        "coverage":{"kind":"operation_scope"},
+    })
+}

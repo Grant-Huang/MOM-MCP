@@ -152,8 +152,13 @@ try {
         [await find(orderArgs), "mes.work_order.find", lookup],
         [await read({ reference }), "mes.work_order.read_delay", data],
       ]) {
-        assert.deepEqual(result, { ok: true, protocol_version: 1, operation: name, data: expected,
+        const {time_context: time, ...legacy} = result;
+        assert.deepEqual(legacy, { ok: true, protocol_version: 1, operation: name, data: expected,
           as_of: expected.observed_at, truncated: false });
+        assert.equal(time.kind, "historical_snapshot");
+        assert.equal(time.source_observed_at, expected.observed_at);
+        assert.ok(Number.isFinite(Date.parse(time.captured_at)));
+        assert.ok(!Object.hasOwn(time, "watermark") && !Object.hasOwn(time, "committed_minute"));
       }
       assert.deepEqual(await read({ reference: "ORDER-999" }), await find({ order_number: "WO-999" }));
       assert.deepEqual(await read({ reference: "ORDER-999" }), { ok: false, protocol_version: 1,

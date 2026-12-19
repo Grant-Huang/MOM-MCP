@@ -111,6 +111,10 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 db: settings,
                 // Only used when creating runs. Reads use the frozen origin.
                 start: chrono::DateTime::UNIX_EPOCH,
+                explicit_anchor: false,
+                tzdb_dir: None,
+                tzdb_version: None,
+                derived_from: None,
             };
             let inner = crate::probe::Probe::world(db, Some(source), run, true, Some(desktops))?;
             launch(
