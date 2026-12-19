@@ -15,7 +15,7 @@
 | 仿真时钟 | `crates/des/src/lib.rs` 维护 Timeline、规则、游标与事件归档。受信调度经 `src/run_control.rs` 和 `src/scenario.rs` 提交 | 已合入 #455 的定速和跟随路径。核对 #457 的实际部署证据。目标时间、已提交分钟和采集时间分开 |
 | 工厂与投影 | `src/simulation.rs`、`src/scenario.rs`、`src/mes.rs` 及各域事实模块实现制造操作、状态和过账 | #459–#462 对应 PR #463–#466，盘点时在审。覆盖模板、模型配置、创建前检查和缺口诊断，不能计入当前基线 |
 | 历史预热 | 工作台通过 `scripts/run_workbench_preheat.py` 和 `scripts/run_weekly_des.py` 推进并对账。离线分段路径为 `scripts/run_long_preheat.py` 与 `src/scenario/offline_preheat.rs` | 定时 CNC 离线预热对设备事实、工单阶段和仓库强制逐分钟投影。offline_resume@1 由独立 SQLite 归档库、冻结设置与校验值组成，仅供同一计划续跑。线上快照仍要求完整驻留事件，禁止直接导入离线检查点 |
-| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果。`--world-shift-attainment`、`--world-lean-value-stream`、`--world-equipment-losses`、`--world-quality-yield`、`--world-quality-measurements` 与 `--world-inventory-operations` 可另加班次达成、价值流、设备损失、缺陷良率、连续测量和库存运营读取，默认卡片仍为 28 项 |
+| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果。`--world-shift-attainment`、`--world-lean-value-stream`、`--world-equipment-losses`、`--world-quality-yield`、`--world-quality-measurements`、`--world-inventory-operations`、`--world-quality-spc` 与 `--world-lot-genealogy` 可另加班次达成、价值流、设备损失、缺陷良率、连续测量、库存运营和控制图及批次谱系读取，默认卡片仍为 28 项 |
 | 消费端 | AgentPod main 盘点基线 `ebb9495` 已有桌面数据确认流程 | 资产中心、可复用组件草稿和自动布局见对方总控。员工授权、历史推荐、Skill、工作流、访谈与桌面均由 AgentPod 管理 |
 
 ### 目标架构与职责
@@ -238,6 +238,8 @@ Cargo workspace 包含通用 `mom-des`、`mom-model-cnc` 和 `mom-model-fixture`
 sampling_v1 随场景冻结，适用该物料最终检验。每批取一件，每五件成组，直径、宽、高、深、长各一次机会。分辨率 1 µm，规格 9980–10020 µm，样本 81 起上限 10018。前 50 件冻结为基线，51–60 漂移，61–70 放大波动，71、73、85 注入过程偏移，之后恢复。disturbed_start 从第 70 件开始，不虚构之前的基线。计数器分别生成过程波动和量具误差，比较观测与上下限后判退。返工沿用初检序号并单独测量。以运行和样本号关联，检验号区分试次。
 
 独立量具研究按 10 件 × 3 人 × 2 次交叉打乱，未校准或缺试次时 eligible 为假。旧二值事实无 measurement 或 gauge_study，不能用于连续测量或量具分析。受信事件只保留观测，不输出过程真值。研究记录不调用生产过账。用 `cargo test --locked fixed_reference` 复核 100 件 500 机会、3 件 4 缺陷及 DPMO 8000。
+
+绑定运行另开 `--world-quality-spc` 后，控制图复用同一连续测量和缺陷口径。合理子组大小为 1 时用 I-MR，2 至 8 用 X̄-R，9 至 10 用 X̄-S。规格限与控制限分列。Cp/Cpk 用组内 σ，Pp/Ppk 用总体 σ。监控窗口切换不改冻结基线。监控窗口混入另一版规格，或基线与监控规格不一致时，能力指数拒算。对照样本 LSL=94、USL=106、均值 101、组内 σ=1 时 Cp=2、Cpk=5/3；总体 σ=2 时 Pp=1、Ppk=5/6。
 
 ### 分批采购与供应商批次（P25-67）
 
