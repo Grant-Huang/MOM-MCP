@@ -33,6 +33,9 @@ pub const EQUIPMENT_LOSSES_CONTRACT: &str = "equipment_losses@1";
 pub const QUALITY_YIELD_LABEL: &str = "读取缺陷分布与过程良率";
 pub const QUALITY_YIELD: &str = "mes.quality.read_yield";
 pub const QUALITY_YIELD_CONTRACT: &str = "quality_yield@1";
+pub const INVENTORY_OPERATIONS_LABEL: &str = "读取库存周转与缺料预警";
+pub const INVENTORY_OPERATIONS: &str = "mes.warehouse.read_inventory_operations";
+pub const INVENTORY_OPERATIONS_CONTRACT: &str = "inventory_operations@1";
 pub const QUALITY_MEASUREMENTS_LABEL: &str = "读取连续测量、规格和量具研究";
 pub const QUALITY_MEASUREMENTS: &str = "mes.quality.read_measurements";
 pub const QUALITY_MEASUREMENTS_CONTRACT: &str = "quality_measurements@1";
@@ -60,6 +63,7 @@ pub struct DesktopDomains {
     pub shift_attainment: bool,
     pub equipment_losses: bool,
     pub quality_yield: bool,
+    pub inventory_operations: bool,
     pub quality_measurements: bool,
 }
 
@@ -242,6 +246,7 @@ pub struct Access {
     pub shift_attainment: bool,
     pub equipment_losses: bool,
     pub quality_yield: bool,
+    pub inventory_operations: bool,
     pub quality_measurements: bool,
 }
 
@@ -509,6 +514,50 @@ pub fn extend_run_card(
         yield_read["produces"] = json!(QUALITY_YIELD_CONTRACT);
         analysis::attach(&mut yield_read);
         operations.push(yield_read);
+    }
+    if access.inventory_operations {
+        let mut inventory = operation(
+            site,
+            INVENTORY_OPERATIONS,
+            INVENTORY_OPERATIONS_LABEL,
+            "inventory_operations",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":0},
+                {"name":"item_id","type":"string","required":false,"max_length":128},
+                {"name":"location","type":"string","required":false,"max_length":128}
+            ]),
+            json!([
+                field(
+                    "items",
+                    "array",
+                    "各物料库位的收发存、周转和波动分类",
+                    false
+                ),
+                field(
+                    "quantity_abc",
+                    "object",
+                    "同单位消耗量 ABC 分类与阈值",
+                    false
+                ),
+                field(
+                    "amount_abc",
+                    "object",
+                    "同币种金额 ABC；缺成本时为 null",
+                    true
+                ),
+                field(
+                    "first_shortage",
+                    "object",
+                    "当前已提交水位上的首个缺料",
+                    true
+                ),
+                field("gaps", "array", "缺少且未估算的证据", false)
+            ]),
+        );
+        inventory["produces"] = json!(INVENTORY_OPERATIONS_CONTRACT);
+        analysis::attach(&mut inventory);
+        operations.push(inventory);
     }
     if access.quality_measurements {
         let mut measurements = operation(
@@ -785,6 +834,37 @@ pub fn revise_card(capabilities: &mut Value) {
     capabilities["card_revision"] = json!(revision);
 }
 
+pub fn inventory_operations_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: false,
+            shift_attainment: false,
+            equipment_losses: false,
+            quality_yield: false,
+            inventory_operations: true,
+            quality_measurements: false,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == INVENTORY_OPERATIONS)
+        .cloned()
+        .expect("inventory operations card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
 pub fn equipment_losses_card(site: &str) -> Value {
     let mut capabilities = json!({});
     extend_run_card(
@@ -799,6 +879,7 @@ pub fn equipment_losses_card(site: &str) -> Value {
             shift_attainment: false,
             equipment_losses: true,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: false,
         },
         &[],
@@ -829,6 +910,7 @@ pub fn lean_value_stream_card(site: &str) -> Value {
             shift_attainment: false,
             equipment_losses: false,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: false,
         },
         &[],
@@ -859,6 +941,7 @@ pub fn shift_attainment_card(site: &str) -> Value {
             lean_value_stream: false,
             equipment_losses: false,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: false,
         },
         &[],
@@ -889,6 +972,7 @@ pub fn quality_yield_card(site: &str) -> Value {
             shift_attainment: false,
             equipment_losses: false,
             quality_yield: true,
+            inventory_operations: false,
             quality_measurements: false,
         },
         &[],
@@ -919,6 +1003,7 @@ pub fn quality_measurements_card(site: &str) -> Value {
             shift_attainment: false,
             equipment_losses: false,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: true,
         },
         &[],
@@ -950,6 +1035,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             shift_attainment: false,
             equipment_losses: false,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: false,
         },
         &[],

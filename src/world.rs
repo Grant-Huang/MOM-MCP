@@ -67,6 +67,7 @@ pub struct World {
     shift_attainment_requested: bool,
     equipment_losses_requested: bool,
     quality_yield_requested: bool,
+    inventory_operations_requested: bool,
     quality_measurements_requested: bool,
 }
 
@@ -347,6 +348,9 @@ impl World {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
             },
+            inventory_operations: analysis
+                && desktops.inventory_operations
+                && scenarios.has_warehouse_plan(&run)?,
             quality_measurements: analysis && desktops.quality_measurements && {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
@@ -380,6 +384,9 @@ impl World {
             if desktops.quality_yield && !query_access.quality_yield {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_YIELD);
             }
+            if desktops.inventory_operations && !query_access.inventory_operations {
+                disconnected_queries.push(mom_mcp::mes_world::INVENTORY_OPERATIONS);
+            }
             if desktops.quality_measurements && !query_access.quality_measurements {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_MEASUREMENTS);
             }
@@ -410,6 +417,7 @@ impl World {
             shift_attainment_requested: desktops.shift_attainment,
             equipment_losses_requested: desktops.equipment_losses,
             quality_yield_requested: desktops.quality_yield,
+            inventory_operations_requested: desktops.inventory_operations,
             quality_measurements_requested: desktops.quality_measurements,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
@@ -481,6 +489,8 @@ impl World {
                             && !self.query_access.equipment_losses)
                         || (operation == mom_mcp::mes_world::QUALITY_YIELD
                             && !self.query_access.quality_yield)
+                        || (operation == mom_mcp::mes_world::INVENTORY_OPERATIONS
+                            && !self.query_access.inventory_operations)
                         || (operation == mom_mcp::mes_world::QUALITY_MEASUREMENTS
                             && !self.query_access.quality_measurements))
                 {
@@ -692,6 +702,21 @@ impl World {
                         operation["id"] != mom_mcp::mes_world::QUALITY_MEASUREMENTS
                     }) {
                         let mut unavailable = mom_mcp::mes_world::quality_measurements_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
+                if self.inventory_operations_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations.iter().all(|operation| {
+                        operation["id"] != mom_mcp::mes_world::INVENTORY_OPERATIONS
+                    }) {
+                        let mut unavailable = mom_mcp::mes_world::inventory_operations_card(site);
                         unavailable["status"] = json!("not_connected");
                         unavailable["reason"] = json!("source_lacks_capability");
                         operations.push(unavailable);
