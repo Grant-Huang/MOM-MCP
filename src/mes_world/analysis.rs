@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, QUALITY_YIELD, SHIFT_ATTAINMENT,
-    SHIFT_CAPACITY,
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, QUALITY_YIELD,
+    SHIFT_ATTAINMENT, SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -19,6 +19,7 @@ pub fn attach(operation: &mut Value) {
         && id != SHIFT_ATTAINMENT
         && id != EQUIPMENT_LOSSES
         && id != QUALITY_YIELD
+        && id != INVENTORY_OPERATIONS
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -84,6 +85,7 @@ fn question(id: &str) -> &'static str {
         SHIFT_ATTAINMENT => "该产线班次的计划达成、小时进度和交付偏差是什么",
         EQUIPMENT_LOSSES => "窗口内设备效率损失、故障恢复和未恢复事件是什么",
         QUALITY_YIELD => "窗口内缺陷分布、DPU、DPMO 和可比工序滚动良率是什么",
+        INVENTORY_OPERATIONS => "窗口内库存周转、消耗分类、呆滞和缺料是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -94,6 +96,7 @@ fn grain(id: &str) -> &'static str {
         LEAN_VALUE_STREAM => "站点与查询窗口",
         EQUIPMENT_LOSSES => "站点、设备和查询窗口",
         QUALITY_YIELD => "站点、工序、设备和查询窗口",
+        INVENTORY_OPERATIONS => "站点、物料、库位与查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"

@@ -1614,6 +1614,7 @@ impl Scenarios {
             shift_attainment: requested.shift_attainment,
             equipment_losses: requested.equipment_losses,
             quality_yield: requested.quality_yield,
+            inventory_operations: requested.inventory_operations,
         };
         let trend = domains.planning
             && definition
@@ -1652,6 +1653,19 @@ impl Scenarios {
                 ON d.id=r.scenario AND d.version=r.version
                 WHERE r.id=?1 AND NOT r.closed
                   AND json_extract(d.definition, '$.work_order_stages') = 1
+            )",
+            [run],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn has_warehouse_plan(&self, run: &str) -> anyhow::Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_type(d.definition, '$.warehouse_plan') = 'object'
             )",
             [run],
             |row| row.get(0),
@@ -1861,6 +1875,94 @@ impl Scenarios {
                         .as_ref()
                         .map_or(&[][..], |state| state.timeline.events.as_slice());
                     let mut result = crate::quality_yield::compose(events, from, to, &selection);
+                    result["site"] = json!(settings.site());
+                    result["committed_minute"] = json!(clock);
+                    Some(result)
+                }
+            }
+            Read::InventoryOperations(selection) => {
+                let Some(config) = &definition.warehouse_plan else {
+                    return Ok(None);
+                };
+                let to = selection.to_minute.unwrap_or(clock);
+                let from = selection.from_minute.unwrap_or(0);
+                if from > to || to > clock || to - from > 7 * 1440 {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    let mut orders = definition.work_orders.clone();
+                    if definition.order_arrival_template.is_some() {
+                        let mut query =
+                            tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
+                        for id in query.query_map([run], |row| row.get::<_, String>(0))? {
+                            orders.push(id?);
+                        }
+                    }
+                    let warehouse = crate::warehouse::Run {
+                        id: run,
+                        site: settings.site(),
+                        clock,
+                        business_cursor: cursor,
+                        config,
+                        setup: definition.manufacturing.as_ref(),
+                        shared_smt: definition
+                            .smt
+                            .as_ref()
+                            .filter(|setup| setup.shared_material),
+                        orders: &orders,
+                        plan: definition.analysis_plan.as_ref(),
+                        events: simulation
+                            .as_ref()
+                            .map_or(&[][..], |state| state.timeline.events.as_slice()),
+                    };
+                    let facts = warehouse.operation_facts(&tx, from, to)?;
+                    let page = |name: &str| -> anyhow::Result<Value> {
+                        let mut items = Vec::new();
+                        let mut offset = 0_u64;
+                        loop {
+                            let mut args = serde_json::Map::new();
+                            args.insert("from_minute".into(), json!(from));
+                            args.insert("to_minute".into(), json!(to));
+                            args.insert("limit".into(), json!(100));
+                            args.insert("offset".into(), json!(offset));
+                            if offset > 0 {
+                                args.insert("at_committed_minute".into(), json!(clock));
+                                args.insert("at_business_cursor".into(), json!(cursor));
+                            }
+                            if let Some(item) = &selection.item_id {
+                                args.insert("item_id".into(), json!(item));
+                            }
+                            if name != "read_material_readiness"
+                                && let Some(location) = &selection.location
+                            {
+                                args.insert("location".into(), json!(location));
+                            }
+                            match warehouse.read(&tx, name, &args)? {
+                                Ok(data) => {
+                                    items.extend(
+                                        data["items"].as_array().cloned().unwrap_or_default(),
+                                    );
+                                    match data["next_offset"].as_u64() {
+                                        Some(next) => offset = next,
+                                        None => break,
+                                    }
+                                }
+                                Err(_) => return Ok(json!({"items":[]})),
+                            }
+                        }
+                        Ok(json!({"items": items}))
+                    };
+                    let readiness = page("read_material_readiness")?;
+                    let counts = page("read_inventory_cycle_count")?;
+                    let mut result = crate::inventory_operations::compose(
+                        &facts,
+                        &readiness,
+                        &counts,
+                        from,
+                        to,
+                        clock,
+                        selection.item_id.as_deref(),
+                        selection.location.as_deref(),
+                    );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)

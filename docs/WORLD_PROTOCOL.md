@@ -169,6 +169,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品和班次若无对应事实，写入 `gaps`。查询不推进运行。
 
+部署方另开 `--world-inventory-operations` 时，卡片增加 `mes.warehouse.read_inventory_operations`，契约为 `inventory_operations@1`。该读取需要冻结的 `warehouse_plan`，窗口与仓库收发存相同，终点分钟计入。实物周转使用同单位消耗和时间内加权平均库存。缺同币种成本时金额周转与金额 ABC 为 null。预留和质检占用只在可发量中扣除一次。零均值、间歇需求、缺日或历史不足时 XYZ 不分类。确认在途和未来需求桶缺少证据时预计可用量为 null。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和仓库五项读取保持不变。查询不推进运行。
+
 部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
