@@ -49,6 +49,15 @@ features = ["F02", "F05", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check-workspaces.mjs", "scripts/check-default-start.mjs", "scripts/check-workbench-preheat.mjs"]
 
+[[workbench_case]]
+id = "WORLD-DIAGNOSIS-01"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F12", "F15"]
+workflow = ".github/workflows/acceptance.yml"
+# Trusted diagnosis separates missing configuration, ungenerated facts, deployment authorization,
+# offline sources, scope filters, empty windows and measured zero. Public discovery stays minimal.
+tests = ["scripts/check-world-diagnosis.mjs"]
+
 [[case]]
 id = "P0-01"
 phase = "P0"

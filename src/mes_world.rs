@@ -176,6 +176,20 @@ pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
 };
 
 impl DesktopOperation {
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
+    pub fn domain_key(&self) -> &'static str {
+        match self.domain {
+            DesktopDomain::Equipment => "equipment",
+            DesktopDomain::Quality => "quality",
+            DesktopDomain::Warehouse => "warehouse",
+            DesktopDomain::Planning => "planning",
+            DesktopDomain::Lean => "lean",
+        }
+    }
+
     pub fn card(&self, site: &str, parameters: Value) -> Value {
         let capability = match self.domain {
             DesktopDomain::Equipment => "equipment",
