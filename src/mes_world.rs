@@ -39,6 +39,9 @@ pub const INVENTORY_OPERATIONS_CONTRACT: &str = "inventory_operations@1";
 pub const QUALITY_MEASUREMENTS_LABEL: &str = "读取连续测量、规格和量具研究";
 pub const QUALITY_MEASUREMENTS: &str = "mes.quality.read_measurements";
 pub const QUALITY_MEASUREMENTS_CONTRACT: &str = "quality_measurements@1";
+pub const PROCESS_SERIES_LABEL: &str = "读取工艺时序、报警与检验关联";
+pub const PROCESS_SERIES: &str = "mes.equipment.read_process_series";
+pub const PROCESS_SERIES_CONTRACT: &str = "process_series@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -65,6 +68,7 @@ pub struct DesktopDomains {
     pub quality_yield: bool,
     pub inventory_operations: bool,
     pub quality_measurements: bool,
+    pub process_series: bool,
 }
 
 impl DesktopDomains {
@@ -248,6 +252,7 @@ pub struct Access {
     pub quality_yield: bool,
     pub inventory_operations: bool,
     pub quality_measurements: bool,
+    pub process_series: bool,
 }
 
 impl Access {
@@ -599,6 +604,51 @@ pub fn extend_run_card(
         analysis::attach(&mut measurements);
         operations.push(measurements);
     }
+    if access.process_series {
+        let mut series = operation(
+            site,
+            PROCESS_SERIES,
+            PROCESS_SERIES_LABEL,
+            "process_series",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"point_id","type":"string","required":false,"max_length":128},
+                {"name":"equipment_id","type":"string","required":false,"max_length":128},
+                {"name":"work_order","type":"string","required":false,"max_length":128},
+                {"name":"limit","type":"integer","required":false,"min_value":1,"max_value":50},
+                {"name":"offset","type":"integer","required":false,"min_value":0}
+            ]),
+            json!([
+                field(
+                    "series",
+                    "array",
+                    "按提交分钟排列的工艺采样，缺采不插值",
+                    false
+                ),
+                field("peak", "number", "窗口内保留的短时峰值", true),
+                field(
+                    "missing_intervals",
+                    "array",
+                    "未用前后值补齐的缺采区间",
+                    false
+                ),
+                field("alarms", "array", "去重后的报警区间，原始开闭另列", false),
+                field(
+                    "associations",
+                    "array",
+                    "报警与工单的匹配依据；重叠时工单为 null",
+                    false
+                ),
+                field("spec_segments", "array", "按检验时点分段的规格版本", false),
+                field("next_offset", "integer", "下一页偏移；末页为 null", true),
+                field("gaps", "array", "当前回包缺少且未估算的证据", false)
+            ]),
+        );
+        series["produces"] = json!(PROCESS_SERIES_CONTRACT);
+        analysis::attach(&mut series);
+        operations.push(series);
+    }
     if access.analysis {
         let mut find = operation(
             site,
@@ -850,6 +900,7 @@ pub fn inventory_operations_card(site: &str) -> Value {
             quality_yield: false,
             inventory_operations: true,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );
@@ -881,6 +932,7 @@ pub fn equipment_losses_card(site: &str) -> Value {
             quality_yield: false,
             inventory_operations: false,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );
@@ -912,6 +964,7 @@ pub fn lean_value_stream_card(site: &str) -> Value {
             quality_yield: false,
             inventory_operations: false,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );
@@ -943,6 +996,7 @@ pub fn shift_attainment_card(site: &str) -> Value {
             quality_yield: false,
             inventory_operations: false,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );
@@ -974,6 +1028,7 @@ pub fn quality_yield_card(site: &str) -> Value {
             quality_yield: true,
             inventory_operations: false,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );
@@ -1005,6 +1060,7 @@ pub fn quality_measurements_card(site: &str) -> Value {
             quality_yield: false,
             inventory_operations: false,
             quality_measurements: true,
+            process_series: false,
         },
         &[],
     );
@@ -1015,6 +1071,38 @@ pub fn quality_measurements_card(site: &str) -> Value {
         .find(|operation| operation["id"] == QUALITY_MEASUREMENTS)
         .cloned()
         .expect("quality measurements card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
+pub fn process_series_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: false,
+            shift_attainment: false,
+            equipment_losses: false,
+            quality_yield: false,
+            inventory_operations: false,
+            quality_measurements: false,
+            process_series: true,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == PROCESS_SERIES)
+        .cloned()
+        .expect("process series card");
     fields::extend_run_query(&mut operation);
     analysis::attach(&mut operation);
     operation
@@ -1037,6 +1125,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             quality_yield: false,
             inventory_operations: false,
             quality_measurements: false,
+            process_series: false,
         },
         &[],
     );

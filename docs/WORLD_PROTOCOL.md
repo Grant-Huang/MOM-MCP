@@ -1,6 +1,6 @@
 # 世界协议服务
 
-工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。公开 `world.describe` 和 `world.query` 不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。
+工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。默认公开卡片不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。部署方另开 `--world-process-series` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_process_series`，契约为 `process_series@1`。该读取只返回已提交分钟的采样、缺采区间、窗口峰值、报警区间和检验关联。缺采不插值。工单重叠时不强行归属。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。
 
 ## 接入模式
 
@@ -388,7 +388,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
-开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。
+开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。
 
 ## 班次达成与交付偏差
 

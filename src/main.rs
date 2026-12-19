@@ -22,6 +22,7 @@ mod planning;
 mod planning_facts;
 mod probe;
 mod process_sampling;
+mod process_series;
 mod production_flow;
 mod production_settings;
 mod quality;
@@ -112,6 +113,9 @@ struct DesktopArgs {
     /// Publish continuous measurement series, specification segments and Gage R&R.
     #[arg(long = "world-quality-measurements", requires = "db")]
     quality_measurements: bool,
+    /// Publish process series, alarm intervals and inspection association.
+    #[arg(long = "world-process-series", requires = "db")]
+    process_series: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -128,6 +132,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             quality_yield: value.quality_yield,
             inventory_operations: value.inventory_operations,
             quality_measurements: value.quality_measurements,
+            process_series: value.process_series,
         }
     }
 }
