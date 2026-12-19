@@ -849,6 +849,7 @@ pub fn inventory_operations_card(site: &str) -> Value {
             equipment_losses: false,
             quality_yield: false,
             inventory_operations: true,
+            quality_measurements: false,
         },
         &[],
     );
@@ -1002,6 +1003,7 @@ pub fn quality_measurements_card(site: &str) -> Value {
             shift_attainment: false,
             equipment_losses: false,
             quality_yield: false,
+            inventory_operations: false,
             quality_measurements: true,
         },
         &[],
