@@ -59,7 +59,10 @@ fn last_consumed(rows: &[MeterMinute], meter: &str, before: u64) -> i64 {
 }
 
 fn meter_delta(rows: &[MeterMinute], meter: &str, from: u64, to: u64) -> Option<i64> {
-    if !rows.iter().any(|row| row.meter_id == meter) {
+    if !rows
+        .iter()
+        .any(|row| row.meter_id == meter && (from..to).contains(&row.minute))
+    {
         return None;
     }
     let start = last_consumed(rows, meter, from.max(1));
@@ -67,7 +70,7 @@ fn meter_delta(rows: &[MeterMinute], meter: &str, from: u64, to: u64) -> Option<
     let mut previous = start;
     let mut ordered: Vec<_> = rows
         .iter()
-        .filter(|row| row.meter_id == meter && row.minute < to)
+        .filter(|row| row.meter_id == meter && (from..to).contains(&row.minute))
         .collect();
     ordered.sort_by_key(|row| row.minute);
     for row in ordered {
@@ -165,7 +168,10 @@ pub(crate) fn compose(
             continue;
         }
         match meter_delta(meters, &meter.id, from, to) {
-            None if meters.iter().any(|row| row.meter_id == meter.id) => {
+            None if meters
+                .iter()
+                .any(|row| row.meter_id == meter.id && (from..to).contains(&row.minute)) =>
+            {
                 negative = true;
                 gaps.insert("negative_consumption");
                 meter_rows.push(json!({
@@ -218,7 +224,10 @@ pub(crate) fn compose(
         .filter(|sample| sample.quality == "good")
         .filter_map(|sample| sample.value)
         .reduce(f64::max);
-    let energy = if config.meters.is_empty() || negative {
+    if counted_points.is_empty() && !config.meters.is_empty() {
+        gaps.insert("missing_root_meter_in_scope");
+    }
+    let energy = if counted_points.is_empty() || negative {
         None
     } else if meter_rows
         .iter()
@@ -236,7 +245,10 @@ pub(crate) fn compose(
             .map(|kw| kw * 1000.0 * config.interval_minutes as f64)
             .sum();
         gaps.insert("estimated_without_meter");
-        Some(watt_minutes / WATT_MINUTES_PER_KWH)
+        window_samples
+            .iter()
+            .any(|s| s.quality == "good" && s.value.is_some())
+            .then_some(watt_minutes / WATT_MINUTES_PER_KWH)
     } else {
         None
     };
@@ -425,6 +437,25 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|gap| gap == "output_scope_mismatch")
+        );
+    }
+
+    #[test]
+    fn later_window_excludes_history_and_empty_scope_is_unknown() {
+        let rows = meters_for(120, &["M-MAIN", "M-SUB"]);
+        assert_eq!(meter_delta(&rows, "M-MAIN", 61, 121), Some(60 * 60_000));
+        let mut c = config(true, false);
+        let mut point = config(false, false).points.remove(0);
+        point.id = "AUX".into();
+        point.equipment_id = "VMC-02".into();
+        c.points.push(point);
+        let mut scope = selection();
+        scope.equipment_id = Some("VMC-02".into());
+        assert!(compose(&c, &rows, &[], &[], 61, 121, &scope)["energy_kwh"].is_null());
+        assert!(compose(&c, &rows, &[], &[], 121, 125, &selection())["energy_kwh"].is_null());
+        assert!(
+            compose(&config(false, false), &[], &[], &[], 1, 5, &selection())["estimated_kwh"]
+                .is_null()
         );
     }
 
