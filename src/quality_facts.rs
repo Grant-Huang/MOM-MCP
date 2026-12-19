@@ -1,3 +1,4 @@
+pub(crate) mod sampling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -10,6 +11,8 @@ pub(crate) const FIRST_ARTICLE_FAILED: &str = "first_article_inspection_failed";
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_v1: Option<sampling::Plan>,
     pub rework_minutes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scrap_every: Option<std::num::NonZeroU64>,
@@ -37,6 +40,8 @@ impl Config {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct PendingRework {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_number: Option<u64>,
     pub first_inspection_id: String,
     pub scrap: bool,
 }

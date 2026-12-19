@@ -318,6 +318,12 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 本地验证用 node --test scripts/issue-handoff.test.mjs。模拟 API 覆盖两个仓库，测试不写真实 Issue。
 
+### 自动终检抽样（隔离仿真）
+
+在场景 manufacturing.automatic_inspection.quality_facts 中加入
+`"sampling_v1":{"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false}`。
+启用后以每批一件的五项实测代替 reject_every 周期判退，沿用返工与报废规则。受信 inspect_run 可核对 measurement 和首次终检的 gauge_study。省略本字段沿用原行为。见 [设计](docs/DESIGN.md) 与 P25-66。
+
 ### 采购分批模拟
 
 在带 warehouse_plan 的隔离场景中，给 warehouse_calendar.receipts 的按件到货计划增加
