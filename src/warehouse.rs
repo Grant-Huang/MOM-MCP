@@ -776,7 +776,7 @@ pub(crate) fn project_events(
                     &reference,
                     arrival,
                     cursor,
-                    default_inspection.unwrap_or(true),
+                    arrival.quarantine() || default_inspection.unwrap_or(true),
                 )
             })?;
         }
