@@ -24144,3 +24144,147 @@ async fn p25_60_five_domain_template_covers_desktop_reads() {
         "{auth_denied}"
     );
 }
+
+#[tokio::test]
+async fn p25_61_registered_model_version_keeps_prior_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("modeling.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut first: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    first["scenario_id"] = json!("wa-five-domain-edit");
+    assert!(register_definition(&db, first.clone()).status.success());
+    let mut second = first.clone();
+    second["version"] = json!(2);
+    second["manufacturing"]["automatic_inspection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("quality_facts");
+    assert!(register_definition(&db, second).status.success());
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let opened = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-five-domain-edit","version":1}),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run_id"].clone();
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+            "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+                "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
+    for minute in 1..=36 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let flags = [
+        "--world-equipment-analysis",
+        "--world-quality-analysis",
+        "--world-warehouse-analysis",
+        "--world-planning-analysis",
+        "--world-lean-analysis",
+    ];
+    let world = connect_mes_world(&db, &run, &[site.as_slice(), &flags].concat()).await;
+    let quality = call(
+        &world,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        quality["data"]["rework"]["coverage"],
+        "AUTOMATIC_FINAL_INSPECTION"
+    );
+    assert!(quality["data"]["rework"]["attempts"].as_u64().unwrap() > 0);
+
+    let later = call(
+        &host,
+        "open_scenario",
+        json!({"scenario_id":"wa-five-domain-edit","version":2}),
+    )
+    .await;
+    assert_eq!(later["ok"], true, "{later}");
+    let later_run = later["run_id"].clone();
+    let created = call(
+        &host,
+        "call_tool",
+        json!({"run_id":later_run,"name":"create_item",
+            "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+                "expected_cursor":0,"idempotency_key":"later-product"}}),
+    )
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    for minute in 1..=36 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":later_run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let later_world = connect_mes_world(&db, &later_run, &[site.as_slice(), &flags].concat()).await;
+    let missing = call(
+        &later_world,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        missing["data"]["rework"]["coverage"], "REWORK_FACTS_UNAVAILABLE",
+        "{missing}"
+    );
+    let replay = call(
+        &world,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        replay["data"]["rework"]["attempts"],
+        quality["data"]["rework"]["attempts"]
+    );
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(status["version"], 1, "{status}");
+
+    let (agent, _agent) = connect_mode(&db, "0", true).await;
+    let tools = agent.peer().list_tools(None).await.unwrap().tools;
+    assert!(tools.iter().all(|tool| {
+        let name = tool.name.as_ref();
+        !name.contains("modeling") && name != "register_scenario" && name != "publish_model"
+    }));
+}

@@ -1,6 +1,7 @@
 *.sqlite3
 *.sqlite3-*
 __pycache__/
+*.modeling/
 /target/
 /node_modules/
 /playwright-report/
