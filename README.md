@@ -30,7 +30,7 @@ python3 scripts/start_mom_mcp.py \
 - 在 HTTPS 反向代理上将 `/mcp` 和 `/MCP` 转发至 `127.0.0.1:4181`。获授权的公网客户端使用实际域名和独立集成令牌。工作台和预热控制留在本机。 [HTTPS 代理配置](docs/acceptance/REMOTE_MCP.md#启动与发布)
 - 只启动本机工作台时，运行 `cargo run --locked -- web --db probe.sqlite3`。默认预热目录为 `probe.sqlite3.preheat`，脚本为 `scripts/run_workbench_preheat.py`；Mock MES 逐分钟预热受受信命令预算约束（约 14 天，入口上限留出开销）。更长窗口需粗档或多段接续。预热页按「选择写入目标 → 设置参数 → 核对并提交」组织，提交前经服务端核对目标与隔离身份，并核对时长、范围与写入影响；服务端对每次提交独立重校验目标、授权、时长与幂等键。 [预热依赖与验收](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md)
 - 快照中的指标标明实测、推导、预设或未知。Odoo 和 OpenMES 预热对账后，证据文件及工作台快照保留隔离环境、来源、W-A 和已对账虚拟分钟。运营分析和下钻均标为历史只读，完工读回无法证明的一次通过率或缺料工单数显示未知。
-- W-A 离线预热按检查点续跑，可对账 90 天小时历史与 83 天小时加 7 天分钟历史。完成的检查点可用受信命令 `offline-preheat-continue` 恢复为逐分钟运行，归档事件按累计游标读取。带设备事实的配置改走 `advance_to`。续跑不自动发布。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
+- W-A 离线预热支持设备逐分钟投影、事件预算分段与同计划校验续跑。旧库可只读，缺少校验值时须从原配置新建预热。 [长周期离线预热](docs/acceptance/WEEKLY_DES_ANALYSIS.md#长周期离线预热)
 - 工作台可选已配置的本机 Odoo 或 OpenMES 隔离库。首期为一台机、一张工单，支持最多 7 天预热（Carbon 写入待接入）。核对时若目标已取消配置，页面刷新列表并要求重选。页面分别显示 DES 已提交、来源已写入及已对账分钟。外部预热回归会标明失败阶段和后端拒绝码。 [Odoo 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#odoo-隔离库预热) · [OpenMES 复测](docs/acceptance/MOCK_PREHEAT_WORKBENCH.md#openmes-隔离库预热)
 - 三源用料分析可按已授权引用读取单条工单计划用料。Odoo、OpenMES 已通过原生接口读回，Carbon 通过协议测试。 [工单用料验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#工单计划用料)
 - Carbon 库存窗口可按受信配置汇总采购入库、生产领用和移库，并与期初、期末账面余额对账。 [库存流水验收](docs/acceptance/NATIVE_ANALYSIS_READS.md#carbon-库存流水对账)
@@ -214,6 +214,8 @@ python3 -B scripts/run_five_domain_template.py verify
 
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 
+部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
+
 只读接入按发现、最小查询和既有错误码分类。服务端不自动重试。用 `python3 -B scripts/check_read_reliability.py` 复跑成功、空集、缺证据、拒绝、未授权、离线、超时和恢复。脱敏样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
 
 以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。在线 `advance_to` 与离线预热按同一分钟顺序投影仓库、到货、设备和工序事实；投影失败时该分钟整笔回滚。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
@@ -297,6 +299,10 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 质量管理者总览可按工序、设备和班次核对返工占机分钟、件数、次数与复检结局。P25-42 使用同一运行的终检、处置和快照证据对账。 [返工汇总](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
 
+### 桌面绑定交接复验
+
+运行 `cargo build --locked` 后执行 `python3 -B scripts/check_desktop_handoff.py`。脚本新建两组临时仿真绑定，核对班次、返工、分页与切源恢复，退出时清理。仅输出脱敏统计。真实桌面及 HTTP 授权验收另见 #470。
+
 ## Issue 交接检查
 
 总控 #491。自 2026-12-19 18:18:44 UTC 起以完成方式关闭的 Issue 均需交接，包括合并 PR 联动关闭的 Issue。历史结案、PR 本身和取消（not_planned）不计入完成。总控还要求计划内 #467–490 全部完成。新增计划任务时同步维护 scripts/issue-handoff.mjs 的 tasks。
@@ -317,3 +323,17 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 工作流合入默认分支后运行。关闭后自动写入或修复总控索引评论，缺交接或回填写入失败会重开并报告。撤回交接、修改回填和重开任务会触发复核。每 6 小时及手动运行可补查被跳过的事件。若 Actions 或 API 不可用，先按待验收处理，恢复后从默认分支手动运行 Issue handoff。检查只验证结构与关联，业务证据须人工复核。撤回工作流可停止自动处理，不删除历史评论。
 
 本地验证用 node --test scripts/issue-handoff.test.mjs。模拟 API 覆盖两个仓库，测试不写真实 Issue。
+
+### 自动终检抽样（隔离仿真）
+
+在场景 manufacturing.automatic_inspection.quality_facts 中加入
+`"sampling_v1":{"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false}`。
+启用后以每批一件的五项实测代替 reject_every 周期判退，沿用返工与报废规则。受信 inspect_run 可核对 measurement 和首次终检的 gauge_study。省略本字段沿用原行为。见 [设计](docs/DESIGN.md) 与 P25-66。
+
+### 采购分批模拟
+
+在带 warehouse_plan 的隔离场景中，给 warehouse_calendar.receipts 的按件到货计划增加
+`"purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}`。
+例如数量 1000、计划分钟 6 时，第 2 分钟记录采购承诺，第 6 分钟到 1 件，第 10 分钟另到 997 件及 2 件待检。模板参见 tests/stdio.rs 的 P25-67。未设置 purchase 时维持原日历行为。
+
+受信命令 offline-preheat-history 按累计游标分页。仅完整封存且符合驻留预算的检查点可用 offline-preheat-continue 续跑，不自动发布。参见 docs/acceptance/WEEKLY_DES_ANALYSIS.md。

@@ -17969,6 +17969,15 @@ fn wa_automatic_rework_definition(scenario: &str) -> Value {
 
 #[tokio::test]
 async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
+    check_rework(false).await;
+}
+
+#[tokio::test]
+async fn p25_66_sampled_rework_and_gauge_study_replay() {
+    check_rework(true).await;
+}
+
+async fn check_rework(sampled: bool) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-facts.sqlite");
     let settings_db = directory.path().join("quality-settings.sqlite");
@@ -17976,6 +17985,12 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
     configure_wa_site_a(settings).await;
     let scenario = "wa-quality-facts";
     let mut definition = wa_automatic_rework_definition(scenario);
+    if sampled {
+        let inspection = &mut definition["manufacturing"]["automatic_inspection"];
+        inspection["reject_every"] = Value::Null;
+        inspection["quality_facts"]["sampling_v1"] =
+            json!({"seed":42,"disturbed_start":true,"calibrated":true,"missing_trial":false});
+    }
     let registered = register_definition(&db, definition.clone());
     assert!(
         registered.status.success(),
@@ -18083,6 +18098,22 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
             .count(),
         5
     );
+    if sampled {
+        assert_eq!(
+            inspections
+                .iter()
+                .filter(|e| e["payload"]["gauge_study"].is_object())
+                .count(),
+            1
+        );
+        assert_eq!(
+            inspections[0]["payload"]["gauge_study"]["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            60
+        );
+    }
     let mut rechecked = 0;
     for inspection in inspections
         .iter()
@@ -18109,10 +18140,26 @@ async fn p25_32_quality_rework_replays_without_counting_scrap_as_good_output() {
             })
             .unwrap();
         assert_eq!(first["payload"]["result"], "fail");
-        assert_eq!(
-            first["payload"]["failed_characteristics"],
-            json!(["DIAMETER"])
-        );
+        if sampled {
+            assert_eq!(
+                first["payload"]["measurement"]["sample_id"],
+                payload["measurement"]["sample_id"]
+            );
+            assert_eq!(payload["measurement"]["opportunities"], 0);
+            assert_eq!(
+                first["payload"]["failed_characteristics"],
+                if rechecked == 1 {
+                    json!(["diameter", "width"])
+                } else {
+                    json!(["height"])
+                }
+            );
+        } else {
+            assert_eq!(
+                first["payload"]["failed_characteristics"],
+                json!(["DIAMETER"])
+            );
+        }
         assert_eq!(first["payload"]["equipment_id"], payload["equipment_id"]);
         assert!(payload["equipment_id"].is_string());
         assert_eq!(
@@ -19378,6 +19425,253 @@ async fn p25_37_bound_archive_reads_actual_grains_at_a_fixed_watermark() {
 }
 
 #[tokio::test]
+async fn p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("shift-attainment.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-shift-attainment");
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("LINE-A");
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    definition["analysis_plan"] = json!({
+        "due":{"WO-1":[
+            {"effective_minute":0,"due_minute":8},
+            {"effective_minute":5,"due_minute":30}
+        ]},
+        "shift_capacity":[{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+            "product":"FRAME","routing_version":"route-1","demand_quantity":100,
+            "plan_version":"PLAN-100",
+            "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
+        }]
+    });
+    let mut zero = definition.clone();
+    zero["scenario_id"] = json!("wa-shift-attainment-zero");
+    zero["analysis_plan"]["shift_capacity"][0]["demand_quantity"] = json!(0);
+    let mut bare = definition.clone();
+    bare["scenario_id"] = json!("wa-shift-attainment-bare");
+    bare["analysis_plan"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shift_capacity");
+    for item in [&definition, &zero, &bare] {
+        let registered = register_definition(&db, item.clone());
+        assert!(
+            registered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registered.stderr)
+        );
+    }
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-shift-attainment").await;
+    let zero_run = open(&host, "wa-shift-attainment-zero").await;
+    let bare_run = open(&host, "wa-shift-attainment-bare").await;
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+        "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+            "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
+    for other in [&zero_run, &bare_run] {
+        let item = call(
+            &host,
+            "call_tool",
+            json!({"run_id":other,"name":"create_item",
+            "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+                "expected_cursor":0,"idempotency_key":"product"}}),
+        )
+        .await;
+        assert_eq!(item["ok"], true, "{item}");
+    }
+
+    let operation = "mes.production.read_shift_attainment";
+    let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    let closed = connect_mes_world(&db, &run, &site).await;
+    let closed_card = call(&closed, "world.describe", json!({})).await;
+    let closed_ops = closed_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(closed_ops.len(), 28);
+    assert!(closed_ops.iter().all(|op| op["id"] != operation));
+    assert_eq!(
+        call(
+            &closed,
+            "world.query",
+            json!({"operation":operation,"arguments":selection}),
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let flags = [site.as_slice(), &["--world-shift-attainment"]].concat();
+    let reader = connect_mes_world(&db, &run, &flags).await;
+    let card = call(&reader, "world.describe", json!({})).await;
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 29);
+    let declared = ops.iter().find(|op| op["id"] == operation).unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "shift_attainment@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+    assert_eq!(declared["analysis"]["complete_analysis"], false);
+
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let first = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["plan_quantity"], 100.0);
+    assert_eq!(first["data"]["qualified_quantity"], 0.0);
+    assert_eq!(first["data"]["pending_inspection_quantity"], 0.0);
+    assert_eq!(first["data"]["attainment_rate"], 0.0);
+    assert_eq!(first["data"]["gap_quantity"], 100.0);
+    assert_eq!(first["data"]["hourly_plan_basis"], "shift_total_only");
+    assert!(first["data"]["buckets"][0]["planned_quantity"].is_null());
+    assert!(first["data"]["otif"].is_null());
+    assert_eq!(first["data"]["otif_status"], "unavailable");
+    assert_eq!(first["data"]["plan_version"], "PLAN-100");
+    let again = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(
+        again["data"]["qualified_quantity"],
+        first["data"]["qualified_quantity"]
+    );
+    assert_eq!(
+        again["data"]["plan_quantity"],
+        first["data"]["plan_quantity"]
+    );
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["clock"], before["clock"], "{after}");
+    assert_eq!(after["event_cursor"], before["event_cursor"], "{after}");
+
+    let missing_shift = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"
+        }}),
+    )
+    .await;
+    assert_eq!(missing_shift["code"], "NOT_VISIBLE", "{missing_shift}");
+
+    for minute in 1..=6 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let original = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08","plan_as_of_minute":0
+        }}),
+    )
+    .await;
+    let current = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08","plan_as_of_minute":6,
+            "limit":1,"offset":0
+        }}),
+    )
+    .await;
+    assert_eq!(original["ok"], true, "{original}");
+    assert_eq!(current["ok"], true, "{current}");
+    assert_eq!(original["data"]["plan_quantity"], 100.0);
+    assert_eq!(current["data"]["plan_quantity"], 100.0);
+    assert_eq!(original["data"]["plan_as_of_minute"], 0);
+    assert_eq!(current["data"]["plan_as_of_minute"], 6);
+    if current["data"]["orders"].as_array().unwrap().len() == 1
+        && current["data"]["next_offset"].is_number()
+    {
+        let page = call(
+            &reader,
+            "world.query",
+            json!({"operation":operation,"arguments":{
+                "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+                "limit":1,"offset":1
+            }}),
+        )
+        .await;
+        assert_ne!(
+            page["data"]["orders"][0]["work_order"],
+            current["data"]["orders"][0]["work_order"]
+        );
+    }
+
+    let zero_reader = connect_mes_world(&db, &zero_run, &flags).await;
+    let zero_read = call(
+        &zero_reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(zero_read["ok"], true, "{zero_read}");
+    assert_eq!(zero_read["data"]["plan_quantity"], 0.0);
+    assert!(zero_read["data"]["attainment_rate"].is_null());
+
+    let bare_reader = connect_mes_world(&db, &bare_run, &flags).await;
+    let bare_card = call(&bare_reader, "world.describe", json!({})).await;
+    let bare_op = bare_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == operation)
+        .unwrap();
+    assert_eq!(bare_op["status"], "not_connected");
+    assert_eq!(bare_op["reason"], "source_lacks_capability");
+    assert_eq!(
+        call(
+            &bare_reader,
+            "world.query",
+            json!({"operation":operation,"arguments":selection}),
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
+
+#[tokio::test]
 async fn p25_38_warehouse_calendar_replays_receipts_and_due_replenishment() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("warehouse-calendar.sqlite");
@@ -19987,6 +20281,143 @@ async fn p25_39_warehouse_reconciles_replenishment_with_committed_output() {
     assert_eq!(
         call(&other, "read_warehouse_overview", json!({"run_id":run})).await["code"],
         "RUN_NOT_FOUND"
+    );
+}
+
+#[tokio::test]
+async fn p25_67_split_purchase_posts_only_delivered_lots() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("split.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_site_a_with_receipt_policy(settings, &["SMT-1"], Some(false)).await;
+    let mut def: Value =
+        serde_json::from_str(include_str!("../fixtures/smt-lot-holds.json")).unwrap();
+    def["scenario_id"] = json!("smt-split");
+    def["version"] = json!(1);
+    def["warehouse_plan"] = json!({});
+    def["warehouse_calendar"] = json!({"receipts":{"STEEL":{"item_id":"COMPONENT","quantity":"1000","unit":"each","location":"RAW-01",
+        "first_day":0,"last_day":0,"minute_of_day":6,
+        "purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}}}});
+    let mut invalid = def.clone();
+    invalid["warehouse_calendar"]["receipts"]["STEEL"]["purchase"]["first_each"] = json!(999);
+    assert!(!register_definition(&db, invalid).status.success());
+    let registered = register_definition(&db, def);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let run = open(&host, "smt-split").await;
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    prepare_smt_shared_material(&host, &run, true).await;
+    let hold=call(&host,"call_tool",json!({"run_id":run,"name":"hold_stock_lot","authorization_ref":"warehouse-hold",
+        "arguments":{"lot_id":"REEL-C","hold_id":"H-1","reason":"Incoming inspection","idempotency_key":"hold",
+        "expected_cursor":call(&host,"get_run",json!({"run_id":run})).await["cursor"]}})).await;
+    assert_eq!(hold["ok"], true, "{hold}");
+    let readiness = async |run: &Value| {
+        let result = call(
+            &host,
+            "read_material_readiness",
+            json!({"run_id":run,"work_order":"WO-A"}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        result["items"][0]["requirements"][0].clone()
+    };
+    let held_only = readiness(&run).await;
+    assert_eq!(held_only["required"], "2");
+    assert_eq!(held_only["available"], "0");
+    assert_eq!(held_only["shortage"], "2");
+    let advance = async |run: &Value, minute| {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+        result
+    };
+    advance(&run, 1).await;
+    advance(&run, 2).await;
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let checkpoint = call(&host, "save_snapshot", json!({
+        "run_id":run,"expected_committed_minute":2,"expected_event_cursor":status["event_cursor"],
+        "expected_business_cursor":status["cursor"],"idempotency_key":"before-calendar"
+    })).await;
+    assert_eq!(checkpoint["ok"], true, "{checkpoint}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":checkpoint["snapshot_id"],"idempotency_key":"calendar-replay"
+        }),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+
+    for run in [&run, &fork["run_id"]] {
+        let id = run.as_str().unwrap();
+        for minute in [3, 4, 5, 6, 7, 8, 9, 10, 10] {
+            advance(run, minute).await;
+            let ready = readiness(run).await;
+            assert_eq!(
+                ready["shortage"],
+                match minute {
+                    0..=5 => "2",
+                    6..=9 => "1",
+                    _ => "0",
+                },
+                "{ready}"
+            );
+            let (received,held):(i64,i64)=sql.query_row("SELECT coalesce(sum(quantity),0)/1000,coalesce(sum(CASE WHEN requires_inspection AND lot='IN-STEEL-D0-H' THEN quantity ELSE 0 END),0)/1000 FROM stock_receipts WHERE run=?1 AND item='COMPONENT' AND lot LIKE 'IN-STEEL-%'",[id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!(
+                (received, held),
+                match minute {
+                    0..=5 => (0, 0),
+                    6..=9 => (1, 0),
+                    _ => (1000, 2),
+                }
+            );
+            if minute == 10 {
+                assert_eq!(held * 1_000_000 / received, 2000);
+            }
+        }
+    }
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
+    )
+    .await;
+    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(replay["replay_verified"], true);
+    let events = replay["replay"]["timeline"]["events"].as_array().unwrap();
+    let order = events
+        .iter()
+        .find(|e| e["payload"]["commitments"].is_array())
+        .unwrap();
+    assert_eq!(order["minute"], 2);
+    let po = &order["payload"]["commitments"][0];
+    assert_eq!(po["unit_cost_minor"], Value::Null);
+    let lots: Vec<_> = events
+        .iter()
+        .filter_map(|e| e["payload"]["receipts"].as_array())
+        .flatten()
+        .collect();
+    assert_eq!(lots.len(), 3);
+    assert!(
+        lots.iter()
+            .all(|r| r["source"]["supplier_lot"] == po["supplier_lot"])
     );
 }
 
@@ -24751,7 +25182,149 @@ async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
 }
 
 #[tokio::test]
-async fn p25_64_offline_checkpoint_continues_without_losing_history() {
+async fn p25_64_offline_resume_keeps_monitors_and_rejects_damage() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("mixed.sqlite");
+    let baseline = folder.path().join("control.sqlite");
+    let settings = folder.path().join("settings.sqlite");
+    configure_wa_site_a(settings.to_str().unwrap()).await;
+    let scenario = "offline-components";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,
+            "repair_delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}},
+        "VMC-02":{},
+        "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] =
+        json!({"planned_stops":{"VMC-01":[{"from_minute":15,"to_minute":19}]}});
+    definition["work_order_stages"] = json!(true);
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    std::fs::copy(&db, &baseline).unwrap();
+    let step = |path: &std::path::Path, from: u64, until: u64, seed: &str, budget: &str| {
+        std::process::Command::new(acceptance_binary())
+            .args(["offline-preheat", "--db"])
+            .arg(path)
+            .args([
+                "--scenario",
+                scenario,
+                "--seed",
+                seed,
+                "--end",
+                "75",
+                "--fine-after",
+                "60",
+                "--max-segment-events",
+                budget,
+                "--from",
+                &from.to_string(),
+                "--until",
+                &until.to_string(),
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+            ])
+            .arg(&settings)
+            .args(["--production-start", "2026-01-16T07:00:00Z"])
+            .output()
+            .unwrap()
+    };
+    let commit = |path: &std::path::Path, from, until| {
+        let result = step(path, from, until, "43", "10000");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(receipt["committed_minute"], until);
+        assert_eq!(receipt["minute_workflow"], true);
+        assert_eq!(receipt["projection_minutes"]["timed_operations"], until);
+        result.stdout
+    };
+    commit(&baseline, 0, 75);
+    let first = commit(&db, 0, 15);
+    assert!(!step(&db, 15, 75, "43", "1").status.success());
+    assert_eq!(first, commit(&db, 0, 15));
+    assert!(!step(&db, 15, 75, "44", "10000").status.success());
+    assert!(!step(&db, 14, 75, "43", "10000").status.success());
+    for sql in [
+        "UPDATE offline_preheat_segments SET events='[]'",
+        "UPDATE offline_preheat_segments SET points='[{}]'",
+        "UPDATE scenario_runs SET cursor=cursor+1",
+        "UPDATE scenario_definitions SET definition=json_set(definition,'$.manufacturing.initial_stock',30) WHERE id='offline-components'",
+        "UPDATE offline_preheat_checkpoint SET state=json_set(state,'$.timeline.clock',16)",
+        "UPDATE mes_runs SET state='{}'",
+    ] {
+        let damaged = folder.path().join("damaged.sqlite");
+        std::fs::copy(&db, &damaged).unwrap();
+        assert_eq!(
+            rusqlite::Connection::open(&damaged)
+                .unwrap()
+                .execute(sql, [])
+                .unwrap(),
+            1
+        );
+        assert!(
+            !step(&damaged, 15, 75, "43", "10000").status.success(),
+            "{sql}"
+        );
+        assert!(
+            !step(&damaged, 0, 15, "43", "10000").status.success(),
+            "{sql}"
+        );
+    }
+    commit(&db, 15, 59);
+    commit(&db, 59, 75);
+    let read = |path: &std::path::Path| {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut query = conn
+            .prepare("SELECT events FROM offline_preheat_segments ORDER BY start")
+            .unwrap();
+        let events: Vec<Value> = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .flat_map(|row| serde_json::from_str::<Vec<Value>>(&row.unwrap()).unwrap())
+            .collect();
+        let state: String = conn
+            .query_row("SELECT state FROM offline_preheat_checkpoint", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let mut state: Value = serde_json::from_str(&state).unwrap();
+        state.as_object_mut().unwrap().remove("run");
+        let snapshots: i64 = conn
+            .query_row("SELECT count(*) FROM scenario_run_snapshots", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(snapshots, 0);
+        (events, state)
+    };
+    let actual = read(&db);
+    assert_eq!(actual, read(&baseline));
+    for kind in [
+        "cnc_changeover_started",
+        "cnc_changeover_completed",
+        "cnc_equipment_stopped",
+        "cnc_repair_completed",
+        "equipment_planned_stop_boundaries",
+    ] {
+        assert!(actual.0.iter().any(|e| e["kind"] == kind), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn p25_71_offline_checkpoint_continues_without_losing_history() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("preheat.sqlite");
     let settings_db = directory.path().join("settings.sqlite");
@@ -25071,7 +25644,7 @@ async fn p25_64_offline_checkpoint_continues_without_losing_history() {
         .unwrap();
     assert!(!rejected.status.success());
     let message = String::from_utf8_lossy(&rejected.stderr);
-    assert!(message.contains("advance_to"), "{message}");
+    assert!(message.contains("timed CNC"), "{message}");
 
     let wide = directory.path().join("wide.sqlite");
     assert!(

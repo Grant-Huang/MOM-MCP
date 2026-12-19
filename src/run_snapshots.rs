@@ -202,6 +202,30 @@ pub(crate) fn save(
     Ok(receipt)
 }
 
+/// Bind offline recovery to the same table set as the live snapshot format.
+/// Hash one table at a time and order rows independently of SQLite query plans.
+pub(crate) fn projection_digest(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for &table in BUSINESS_TABLES
+        .iter()
+        .chain(OPTIONAL_TABLES)
+        .chain(["scenario_run_settings"].iter())
+    {
+        let mut hashes = read_table(tx, run, table)?
+            .into_iter()
+            .map(|value| Sha256::digest(value.to_string().as_bytes()))
+            .collect::<Vec<_>>();
+        hashes.sort_unstable();
+        hash.update(table.as_bytes());
+        hash.update((hashes.len() as u64).to_le_bytes());
+        for row in hashes {
+            hash.update(row);
+        }
+    }
+    Ok(hash.finalize().to_vec())
+}
+
 fn read_table(tx: &Transaction<'_>, run: &str, table: &str) -> anyhow::Result<Vec<Value>> {
     // Table names are supplied exclusively by the format's fixed allowlist.
     let mut query = tx.prepare(&format!("SELECT * FROM {table} WHERE run=?1"))?;

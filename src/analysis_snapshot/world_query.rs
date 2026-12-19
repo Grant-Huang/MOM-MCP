@@ -278,10 +278,14 @@ mod tests {
             );
         }
         let args = json!({"order_number":"WO-123"});
-        assert_eq!(
-            run(&legacy, &FIND, args.clone()),
-            run(&configured, &FIND, args)
-        );
+        let mut before = run(&legacy, &FIND, args.clone());
+        let mut after = run(&configured, &FIND, args);
+        // Each read has its own capture time. Business time must remain identical.
+        for response in [&mut before, &mut after] {
+            let context = response["time_context"].as_object_mut().unwrap();
+            assert!(context.remove("captured_at").unwrap().is_string());
+        }
+        assert_eq!(before, after);
     }
 
     #[test]

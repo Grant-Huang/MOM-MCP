@@ -105,6 +105,47 @@ impl Registration {
             && self.local_date == selection.local_date
     }
 
+    pub(crate) fn line(&self) -> &str {
+        &self.line
+    }
+
+    pub(crate) fn shift(&self) -> &str {
+        &self.shift
+    }
+
+    pub(crate) fn local_date(&self) -> NaiveDate {
+        self.local_date
+    }
+
+    pub(crate) fn product(&self) -> &str {
+        &self.product
+    }
+
+    pub(crate) fn routing_version(&self) -> &str {
+        &self.routing_version
+    }
+
+    pub(crate) fn demand_quantity(&self) -> f64 {
+        self.demand_quantity
+    }
+
+    pub(crate) fn plan_version(&self) -> Option<&str> {
+        self.plan_version.as_deref()
+    }
+
+    pub(crate) fn work_order(&self) -> Option<&str> {
+        self.work_order.as_deref()
+    }
+
+    pub(crate) fn capacity_selection(&self) -> Selection {
+        Selection {
+            line: self.line.clone(),
+            shift: self.shift.clone(),
+            local_date: self.local_date,
+            report_empty_window: false,
+        }
+    }
+
     pub(crate) fn validate_all(
         entries: &[Self],
         topology: Option<&Topology>,

@@ -32,6 +32,23 @@ MOCK_PREHEAT_MAX = 20_160 - 240
 EXTERNAL_PREHEAT_MAX = 7 * DAY
 
 
+def equipment_stops(events):
+    faults = []
+    active = {}
+    for row in events:
+        if row["kind"] == "cnc_equipment_stopped":
+            asset = row["payload"]["asset"]
+            require(asset not in active, "overlapping stops on one device")
+            active[asset] = {"ref": f"FAULT-{row['cursor']}", "asset": asset,
+                             "minute": row["minute"], "end": None}
+            faults.append(active[asset])
+        elif row["kind"] == "cnc_repair_completed":
+            asset = row["payload"]["asset"]
+            require(asset in active, "repair without corresponding stop")
+            active.pop(asset)["end"] = row["minute"]
+    return faults
+
+
 def reconcile(binary, folder, database, scope, evidence, end, frozen=None):
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         snapshot, = connection.execute(
@@ -97,15 +114,7 @@ def reconcile(binary, folder, database, scope, evidence, end, frozen=None):
             if blocking in ("MATERIAL_SHORTAGE", "QUALITY_HOLD"):
                 details.append({"ref": ref, "kind": "stock" if blocking == "MATERIAL_SHORTAGE" else "quality",
                                 "minute": inspection["minute"] if inspection else end, "blocking": blocking})
-    faults = []
-    for row in events:
-        if row["kind"] == "cnc_equipment_stopped":
-            require(not faults or faults[-1]["end"] is not None, "overlapping equipment stops")
-            faults.append({"ref": f"FAULT-{row['cursor']}", "asset": row["payload"]["asset"],
-                           "minute": row["minute"], "end": None})
-        if row["kind"] == "cnc_repair_completed":
-            require(faults and faults[-1]["end"] is None, "repair without corresponding stop")
-            faults[-1]["end"] = row["minute"]
+    faults = equipment_stops(events)
     failed = sum(row["kind"] == "quality" for row in details) * QTY
     inspected = passed + failed
     waiting = sorted(waits, key=lambda row: row["minutes"], reverse=True)
@@ -157,6 +166,14 @@ def reconcile(binary, folder, database, scope, evidence, end, frozen=None):
     })
 
 
+def run_lab_minutes(binary, database, scope, **options):
+    # Trusted isolated worker only. Execute-mode reads deliberately hide internal
+    # component, stage and warehouse events, so cannot reconcile absolute cursors.
+    with mcp(binary, "stdio", "--db", str(database), "--scenario-tools", "--control-tools",
+             *scope) as (events, _):
+        return run_week(binary, database, scope, event_call=events, **options)
+
+
 def execute(folder, binary, minutes, seed):
     output = folder / "run"
     frozen_file = folder / "lab_input.json"
@@ -171,7 +188,7 @@ def execute(folder, binary, minutes, seed):
         progress(0)
     if frozen:
         require(minutes == frozen["minutes"] and seed == frozen["seed"], "Worker received different frozen inputs")
-    evidence = run_week(binary, database, scope, end=minutes, seed=seed, progress=progress,
+    evidence = run_lab_minutes(binary, database, scope, end=minutes, seed=seed, progress=progress,
                         journal=output if frozen else None,
                         opening=frozen["scenario"]["manufacturing"]["initial_stock"] if frozen else None)
     progress(minutes, "reconciling")

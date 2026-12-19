@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import resource
 import sqlite3
+from contextlib import closing
 import subprocess
 import tempfile
 import time
@@ -25,6 +26,56 @@ from run_weekly_des import (
 )
 
 HOUR = 60
+
+
+def event_page(database, after, limit=100):
+    """Trusted local archive, exclusive absolute cursor. Never reads a live DES array."""
+    require(0 <= after and 1 <= limit <= 1000, "invalid cursor or page size")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        through = db.execute(
+            "SELECT json_extract(state, '$.timeline.archived_cursor') FROM offline_preheat_checkpoint"
+        ).fetchone()[0] or 0
+        require(after <= through, "cursor beyond watermark")
+        rows = db.execute(
+            "SELECT events,receipt FROM offline_preheat_segments "
+            "WHERE json_extract(receipt, '$.event_cursor') > ? ORDER BY start", (after,)
+        )
+        page = []
+        for raw, receipt in rows:
+            events = json.loads(raw)
+            mark = json.loads(receipt)
+            first = mark["event_cursor"] - mark["event_count"]
+            require(first <= after + len(page) and len(events) == mark["event_count"], "archive gap")
+            offset = after + len(page) - first
+            page.extend(events[offset:offset + limit - len(page)])
+            if len(page) == limit:
+                break
+        require(len(page) == min(limit, through - after) and
+                all(event["cursor"] == pos for pos, event in enumerate(page, after + 1)),
+                "archive cursor mismatch")
+        return page
+
+
+def advance_segment(binary, database, scope, old, new, end, fine_after, budget=10000, seed=SEED):
+    """Only retry a rolled-back capacity stop. Never retry integrity/configuration errors."""
+    while True:
+        arguments = [str(binary), "offline-preheat", "--db", str(database),
+                     "--scenario", SCENARIO, "--seed", str(seed), "--max-segment-events", str(budget),
+                     "--end", str(end), "--fine-after", str(fine_after),
+                     "--from", str(old), "--until", str(new), *scope]
+        result = subprocess.run(arguments, text=True, capture_output=True)
+        if result.returncode == 0:
+            receipt = json.loads(result.stdout)
+            require(receipt["committed_minute"] == new, receipt)
+            if old == 0:
+                require(result.stdout == subprocess.check_output(arguments, text=True),
+                        "checkpoint retry changed receipt")
+            return receipt
+        if new - old == 1 or not any(code in result.stderr for code in
+                                     ("SEGMENT_EVENT_BUDGET", "history_limit", "EVENT_HISTORY_LIMIT")):
+            raise RuntimeError(result.stderr.strip())
+        new = old + (new - old) // 2
 
 
 def read_database(database):
@@ -53,8 +104,8 @@ def copy_checkpoint(folder, destination):
         staging.rename(destination)
 
 
-def reconcile_inventory(ledger, events, points):
-    stock = scenario()["manufacturing"]["initial_stock"]
+def reconcile_inventory(ledger, events, points, definition=None):
+    stock = (definition or scenario())["manufacturing"]["initial_stock"]
     movements = sorted((events[entry["event_cursor"] - 1]["minute"], entry["delta"])
                        for entry in ledger if entry["kind"] in ("receipt", "consumption"))
     movement = 0
@@ -65,7 +116,8 @@ def reconcile_inventory(ledger, events, points):
         require(point["raw_stock"] == stock, f"raw stock differs from ledger at minute {point['minute']}")
 
 
-def run(binary, folder, end, fine_after, checkpoint, seam, *, fork=None):
+def run(binary, folder, end, fine_after, checkpoint, seam, *, fork=None, budget=10000, definition=None):
+    require(1 <= checkpoint <= 7 * DAY and 1 <= budget <= 10000, "invalid segment budget")
     folder.mkdir(exist_ok=True)
     database = folder / "runs.sqlite"
     old = 0
@@ -82,27 +134,26 @@ def run(binary, folder, end, fine_after, checkpoint, seam, *, fork=None):
         scope = ["--production-site", "SITE-A", "--production-settings-db", str(folder / "settings.sqlite"),
                  "--production-start", START]
     else:
-        database, scope = prepare_run(binary, folder)
+        database, scope = prepare_run(binary, folder, definition=definition)
     if fork and not fork.exists():
         require(old <= seam, "cannot recover an earlier checkpoint from a later database")
         if old == seam:
             copy_checkpoint(folder, fork)
+    if old == end:
+        # Replaying the final receipt checks the seal even on a completed --resume.
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            start = db.execute("SELECT start FROM offline_preheat_segments WHERE end=?", (end,)).fetchone()
+        require(start is not None, "missing final segment")
+        advance_segment(binary, database, scope, start[0], end, end, fine_after, budget)
     elapsed = 0
     while old < end:
         new = min(old + checkpoint, end)
         if old < seam:
             new = min(new, seam)
-        arguments = [str(binary), "offline-preheat", "--db", str(database),
-                     "--scenario", SCENARIO, "--seed", str(SEED),
-                     "--end", str(end), "--fine-after", str(fine_after),
-                     "--from", str(old), "--until", str(new), *scope]
         started = time.monotonic()
-        raw_receipt = subprocess.check_output(arguments, text=True)
-        receipt = json.loads(raw_receipt)
+        receipt = advance_segment(binary, database, scope, old, new, end, fine_after, budget)
         elapsed += time.monotonic() - started
-        require(receipt["committed_minute"] == new, receipt)
-        if old == 0:
-            require(raw_receipt == subprocess.check_output(arguments, text=True), "checkpoint retry changed receipt")
+        new = receipt["committed_minute"]
         if fork and new == seam:
             copy_checkpoint(folder, fork)
         print(f"{folder.name}: minute {new}, cursor {receipt['event_cursor']}, {elapsed:.2f} seconds", flush=True)
@@ -130,7 +181,7 @@ def run(binary, folder, end, fine_after, checkpoint, seam, *, fork=None):
     require([point["minute"] for point in points] == expected, "sampling windows do not meet")
     require(state["timeline"]["archived_cursor"] == len(events) and not state["timeline"]["events"],
             "latest checkpoint does not match the archive")
-    reconcile_inventory(mes["ledger"], events, points)
+    reconcile_inventory(mes["ledger"], events, points, definition)
     require(len(state["timeline"]["pending"]) == points[-1]["pending_events"],
             "final queued events do not match the checkpoint")
     return {
@@ -159,6 +210,7 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/mom-mcp")
     parser.add_argument("--days", type=int, default=90)
     parser.add_argument("--fine-days", type=int, default=7)
+    parser.add_argument("--max-segment-events", type=int, default=10000)
     parser.add_argument("--resume", action="store_true", help="Continue from the last committed checkpoint")
     parser.add_argument("--compare-minute", action="store_true",
                         help="Compare a fully minute-sampled run with the mixed grain")
@@ -167,8 +219,6 @@ def main():
     parser.add_argument("--baseline", action="store_true",
                         help="Compare the continued window with a continuous seeded run")
     args = parser.parse_args()
-    require(not scenario().get("equipment_facts"),
-            "equipment facts require the committed minute workflow; use advance_to")
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=args.resume)
     binary = args.binary.resolve()
@@ -197,9 +247,9 @@ def main():
     end = args.days * DAY
     seam = end - args.fine_days * DAY
     fork = root / "restored-at-seam"
-    coarse = run(binary, root / "hourly", end, end, 7 * DAY, seam)
-    mixed = run(binary, root / "hourly-then-minute", end, seam, 5 * DAY, seam, fork=fork)
-    restored = run(binary, fork, end, seam, 7 * DAY, seam)
+    coarse = run(binary, root / "hourly", end, end, 7 * DAY, seam, budget=args.max_segment_events)
+    mixed = run(binary, root / "hourly-then-minute", end, seam, 5 * DAY, seam, fork=fork, budget=args.max_segment_events)
+    restored = run(binary, fork, end, seam, 7 * DAY, seam, budget=args.max_segment_events)
     for key in ("events", "seam", "seam_timeline_digest", "final", "timeline", "mes", "orders"):
         require(coarse[key] == mixed[key], f"profiles differ in {key}")
     require(coarse["points"] == [point for point in mixed["points"] if point["minute"] % HOUR == 0],

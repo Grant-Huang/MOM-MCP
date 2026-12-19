@@ -163,6 +163,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 仓库 | `--world-warehouse-analysis` | `warehouse_plan` | `mes.warehouse.read_overview`、`mes.warehouse.read_stock_position`、`mes.warehouse.read_inventory_window`、`mes.warehouse.read_material_readiness`、`mes.warehouse.read_inventory_cycle_count` |
 | 计划 | `--world-planning-analysis` | 制造运行登记了 `analysis_plan.due`。趋势另需自动检验与已提交逐分钟历史。 | `mes.planning.read_overview`、`mes.planning.read_orders`、`mes.planning.read_changes`、`mes.production.read_trend` |
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
+| 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
 
@@ -376,6 +377,22 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
+开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。
+
+## 班次达成与交付偏差
+
+`mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
+
+查询参数为 `line`、`shift`、`local_date`，可选 `plan_as_of_minute`、`limit`、`offset` 和 `hourly_plan_assumption`。计划量取冻结班次需求。合格量统计班次窗内已提交的合格完工。待检量为已完工且尚未通过或报废的数量。达成率为合格量除以计划量；计划量为零时达成率为 null，合格量仍返回实测值。差额为计划量减合格量。
+
+现有登记只有整班计划。小时桶默认 `planned_quantity` 为 null，`hourly_plan_basis` 为 `shift_total_only`。调用方传入 `"hourly_plan_assumption":"linear"` 时，按已排分钟线性分摊，并标明 `linear_assumption`。可用分钟取该班次已排分钟；需求标准分钟在已登记节拍或人工工时时给出。
+
+`plan_as_of_minute` 选择该时点有效的交期快照。改期后仍可用较早时点复算原计划。未完成逾期与已完工迟交分开计数。工单没有产线别名，范围以登记产线为准。客户 OTIF 需要订单行、承诺日期、足量交付和签收依据；当前证据不足时 `otif` 为 null，`otif_status` 为 `unavailable`。
+
+未开启开关时，直接调用返回 `UNSUPPORTED_CAPABILITY`。开启后缺少班次计划或产品登记时，发现为 `not_connected` / `source_lacks_capability`，直调同样拒绝。找不到产线、班次和日期组合时返回 `NOT_VISIBLE`。查询不推进运行时钟或事件游标。桌面可用 `buckets` 画计划实绩曲线，用 `capacity.load_rate` 表示负荷，用 `orders` 下钻到工单；`clues` 只列出关联记录类型，不把线索写成根因。
+
+验收见 [P25-68](acceptance/P25.md#班次达成与交付偏差)。
+
 ## 班次产能快照
 
 在按站点和唯一运行绑定的 `mes-world` 连接上，有已登记班次产能计划时，`world.describe` 会启用 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@1"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 包含快照和 `time_base: "run_virtual_minute"`，`as_of` 为运行的最新已提交时刻。绑定运行有产能计划但找不到请求的产线、班次和日期组合时，返回 `NOT_VISIBLE`。运行未登记任何班次计划时，卡片显示 `not_connected`。
@@ -461,3 +478,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 ## 受信计划运行查询
 
 对具有冻结站点设置，并配置 `analysis_plan` 或启用 `planning_interventions` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询冻结版本和已提交的干预。同分钟先应用冻结版本，再按事件提交顺序应用干预。启用计划干预时，历史项目以 `event_cursor` 标识业务事件，包含 `urgent_inserted`、`due_revision` 或 `priority_change`。影响明细按 `impact.affected_orders` 返回已确认变化的邻居及前后顺位。事件未记录的原优先级、工位或顺位为 `null`。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)
+
+### 桌面分页与换源
+
+mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻结窗口内有效。续页回传首读 data.business_cursor 为 at_business_cursor、data.committed_minute 为 at_committed_minute。INVALID_CURSOR 时丢弃已拼接页面并重新发现。比较 time_context.timeline_version、coverage.consistency_token、business_as_of 和水位类型，任一缺失或不符均停止拼接。offset 本身不标识来源，换源必须清空分页缓存。订阅 cursor 绑定运行，不可当业务游标使用。历史证据仍属于原绑定。captured_at 记录每次采集，不能替代业务截止。live 表示可重读，run_virtual_minute 仍按模拟时间推进。

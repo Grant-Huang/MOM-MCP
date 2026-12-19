@@ -34,6 +34,7 @@ mod settings;
 mod settings_drafts;
 mod settings_structure;
 mod settings_versions;
+mod shift_attainment;
 mod shift_capacity;
 mod simulation;
 mod smt;
@@ -87,6 +88,9 @@ struct DesktopArgs {
     planning: bool,
     #[arg(long = "world-lean-analysis", requires = "db")]
     lean: bool,
+    /// Publish shift attainment, capacity load and delivery deviation reads.
+    #[arg(long = "world-shift-attainment", requires = "db")]
+    shift_attainment: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -97,6 +101,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             warehouse: value.warehouse,
             planning: value.planning,
             lean: value.lean,
+            shift_attainment: value.shift_attainment,
         }
     }
 }
