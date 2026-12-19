@@ -48,3 +48,5 @@ Configure five-domain generation rules on the modeling versions page. Run node s
 Preview five-domain readiness in the simulation laboratory before freezing an experiment. Run node scripts/check-lab-preflight.mjs before delivery. Preflight does not authorize desktops or advance a run.
 
 Use the world diagnostics page to separate missing scenario configuration, runs that have not generated facts, deployment authorization, offline sources, scope filters, empty windows and measured zero. Run node scripts/check-world-diagnosis.mjs before delivery. Public discovery still reports only source_lacks_capability. Diagnosis does not authorize, publish, advance a run or switch the source.
+
+Desktop reads and the shift capacity snapshot publish an optional `analysis_read@1` descriptor on the v1.2 card. Run python3 -B scripts/check_analysis_read_contract.py before delivery. The descriptor does not authorize a read or turn one operation into a complete analysis.
