@@ -3,7 +3,9 @@
 
 use serde_json::{Value, json};
 
-use super::{DESKTOP_OPERATIONS, LEAN_VALUE_STREAM, SHIFT_ATTAINMENT, SHIFT_CAPACITY};
+use super::{
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
+};
 
 pub const CONTRACT: &str = "analysis_read@1";
 
@@ -14,6 +16,7 @@ pub fn attach(operation: &mut Value) {
     if id != SHIFT_CAPACITY
         && id != LEAN_VALUE_STREAM
         && id != SHIFT_ATTAINMENT
+        && id != EQUIPMENT_LOSSES
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -77,6 +80,7 @@ fn question(id: &str) -> &'static str {
         SHIFT_CAPACITY => "该产线班次的需求、节拍、设备和人员能否支撑计划",
         LEAN_VALUE_STREAM => "窗口内价值流时间、需求节拍和瓶颈证据是什么",
         SHIFT_ATTAINMENT => "该产线班次的计划达成、小时进度和交付偏差是什么",
+        EQUIPMENT_LOSSES => "窗口内设备效率损失、故障恢复和未恢复事件是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -85,6 +89,7 @@ fn grain(id: &str) -> &'static str {
     match id {
         SHIFT_CAPACITY | SHIFT_ATTAINMENT => "产线、班次和本站开始日期",
         LEAN_VALUE_STREAM => "站点与查询窗口",
+        EQUIPMENT_LOSSES => "站点、设备和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"

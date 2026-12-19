@@ -1612,6 +1612,7 @@ impl Scenarios {
             lean: requested.lean && manufacturing && definition.work_order_stages == Some(true),
             lean_value_stream: requested.lean_value_stream,
             shift_attainment: requested.shift_attainment,
+            equipment_losses: requested.equipment_losses,
         };
         let trend = domains.planning
             && definition
@@ -1837,6 +1838,69 @@ impl Scenarios {
                     interventions: definition.planning_interventions,
                 }
                 .read(&tx, &selection)?
+            }
+            Read::EquipmentLosses(selection) => {
+                let (Some(topology), Some(setup)) =
+                    (&definition.production_flow, &definition.manufacturing)
+                else {
+                    return Ok(None);
+                };
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                if from >= to || to > clock + 1 {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    let fault_sources = if let Some(config) = &definition.equipment_facts {
+                        config.fault_sources().collect()
+                    } else if setup.equipment_events && definition.model == mom_model_cnc::ID {
+                        std::collections::BTreeSet::from([definition
+                            .model_parameters
+                            .get("asset")
+                            .and_then(Value::as_str)
+                            .unwrap_or(setup.equipment_asset())])
+                    } else {
+                        std::collections::BTreeSet::new()
+                    };
+                    let mut window = serde_json::Map::new();
+                    window.insert("from_minute".into(), json!(from));
+                    window.insert("to_minute".into(), json!(to));
+                    window.insert("limit".into(), json!(100));
+                    if let Some(id) = &selection.equipment_id {
+                        window.insert("equipment_id".into(), json!(id));
+                    }
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let dashboard = crate::equipment_analysis::Run {
+                        id: run,
+                        topology,
+                        settings: &settings,
+                        plan: definition.analysis_plan.as_ref(),
+                        events,
+                        clock,
+                        minute_history: simulation
+                            .as_ref()
+                            .is_some_and(Simulation::has_host_minute_history),
+                        evidence: crate::mes::equipment_evidence(&tx, run)?,
+                        fault_sources,
+                    };
+                    match dashboard.read(crate::equipment_analysis::OVERVIEW, &window)? {
+                        Ok(overview) => {
+                            let mut result = crate::equipment_losses::compose(
+                                &overview,
+                                from,
+                                to,
+                                selection.equipment_id.as_deref(),
+                                selection.micro_stop_threshold_minutes,
+                                selection.threshold_version.as_deref(),
+                            );
+                            result["site"] = json!(settings.site());
+                            result["committed_minute"] = json!(clock);
+                            Some(result)
+                        }
+                        Err(_) => Some(json!({"error":"INVALID_ARGUMENT"})),
+                    }
+                }
             }
             Read::ShiftCapacity(selection) => {
                 let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {

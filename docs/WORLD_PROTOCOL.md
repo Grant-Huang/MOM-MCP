@@ -165,6 +165,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
+部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@1`。该读取复用设备总览的可用率、性能和质量因子及分子分母，混合产品按标准时间加权。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
+
 部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。

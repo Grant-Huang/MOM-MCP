@@ -2398,6 +2398,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_66_sampled_rework_and_gauge_study_replay" }
 
 [[case]]
+id = "P25-70"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_70_equipment_losses_keep_default_card_and_read_only_scope" }
+
+[[case]]
 id = "P25-67"
 phase = "P25"
 spec = "acceptance/P25.md"

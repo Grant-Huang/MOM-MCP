@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    archive_world, lean_value_stream, planning_facts, shift_attainment, shift_capacity,
-    world_analysis,
+    archive_world, equipment_losses, lean_value_stream, planning_facts, shift_attainment,
+    shift_capacity, world_analysis,
 };
 
 pub(crate) const CATALOG_VERSION: &str = "1";
@@ -23,6 +23,7 @@ pub(crate) mod switches {
     /// Accepted only by `analysis_snapshot`; rejected by `mom-mcp stdio`.
     pub const WORLD_CARD_V1_2: &str = "world-card-v1-2";
     pub const LEAN_VALUE_STREAM: &str = "world-lean-value-stream";
+    pub const EQUIPMENT_LOSSES: &str = "world-equipment-losses";
 
     pub const STDIO_ENABLE: &[&str] = &[EQUIPMENT_LIST, ARCHIVE_READS];
 }
@@ -83,6 +84,12 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         long: switches::SHIFT_ATTAINMENT,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
+    },
+    Switch {
+        long: switches::EQUIPMENT_LOSSES,
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::MES_WORLD,
@@ -166,6 +173,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
     },
     Entry {
+        id: equipment_losses::OPERATION,
+        label: equipment_losses::LABEL,
+        kind: "query",
+        enable: Some(switches::EQUIPMENT_LOSSES),
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
         id: "mes.events.subscribe_planning",
         label: PLANNING_EVENTS_LABEL,
         kind: "subscribe",
@@ -234,6 +248,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == shift_attainment::OPERATION {
         row["produces"] = json!(shift_attainment::CONTRACT);
+    }
+    if entry.id == equipment_losses::OPERATION {
+        row["produces"] = json!(equipment_losses::CONTRACT);
     }
     row
 }
@@ -355,6 +372,7 @@ mod tests {
                 planning_events: true,
                 lean_value_stream: true,
                 shift_attainment: true,
+                equipment_losses: true,
             },
         );
         let published: BTreeSet<_> = capabilities["operations"]
