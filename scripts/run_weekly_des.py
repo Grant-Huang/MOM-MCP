@@ -171,6 +171,8 @@ def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, even
                         arguments={"asset": asset, "expected_cursor": cursor,
                                    "idempotency_key": f"repair-{event['cursor']}"},
                     )
+                    # Distinct devices can stop together. Chain the committed business cursor.
+                    cursor = repair["cursor"]
                     repair_requests.append({"minute": minute, "asset": asset, "accepted": repair["ok"]})
             after = result["event_cursor"]
             if progress and minute >= committed and (minute == end or minute % 60 == 0):

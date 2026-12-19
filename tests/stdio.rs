@@ -25225,3 +25225,145 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_64_offline_resume_keeps_monitors_and_rejects_damage() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("mixed.sqlite");
+    let baseline = folder.path().join("control.sqlite");
+    let settings = folder.path().join("settings.sqlite");
+    configure_wa_site_a(settings.to_str().unwrap()).await;
+    let scenario = "offline-components";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,
+            "repair_delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}},
+        "VMC-02":{},
+        "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] =
+        json!({"planned_stops":{"VMC-01":[{"from_minute":15,"to_minute":19}]}});
+    definition["work_order_stages"] = json!(true);
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    std::fs::copy(&db, &baseline).unwrap();
+    let step = |path: &std::path::Path, from: u64, until: u64, seed: &str, budget: &str| {
+        std::process::Command::new(acceptance_binary())
+            .args(["offline-preheat", "--db"])
+            .arg(path)
+            .args([
+                "--scenario",
+                scenario,
+                "--seed",
+                seed,
+                "--end",
+                "75",
+                "--fine-after",
+                "60",
+                "--max-segment-events",
+                budget,
+                "--from",
+                &from.to_string(),
+                "--until",
+                &until.to_string(),
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+            ])
+            .arg(&settings)
+            .args(["--production-start", "2026-01-16T07:00:00Z"])
+            .output()
+            .unwrap()
+    };
+    let commit = |path: &std::path::Path, from, until| {
+        let result = step(path, from, until, "43", "10000");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(receipt["committed_minute"], until);
+        assert_eq!(receipt["minute_workflow"], true);
+        assert_eq!(receipt["projection_minutes"]["timed_operations"], until);
+        result.stdout
+    };
+    commit(&baseline, 0, 75);
+    let first = commit(&db, 0, 15);
+    assert!(!step(&db, 15, 75, "43", "1").status.success());
+    assert_eq!(first, commit(&db, 0, 15));
+    assert!(!step(&db, 15, 75, "44", "10000").status.success());
+    assert!(!step(&db, 14, 75, "43", "10000").status.success());
+    for sql in [
+        "UPDATE offline_preheat_segments SET events='[]'",
+        "UPDATE offline_preheat_segments SET points='[{}]'",
+        "UPDATE scenario_runs SET cursor=cursor+1",
+        "UPDATE scenario_definitions SET definition=json_set(definition,'$.manufacturing.initial_stock',30) WHERE id='offline-components'",
+        "UPDATE offline_preheat_checkpoint SET state=json_set(state,'$.timeline.clock',16)",
+        "UPDATE mes_runs SET state='{}'",
+    ] {
+        let damaged = folder.path().join("damaged.sqlite");
+        std::fs::copy(&db, &damaged).unwrap();
+        assert_eq!(
+            rusqlite::Connection::open(&damaged)
+                .unwrap()
+                .execute(sql, [])
+                .unwrap(),
+            1
+        );
+        assert!(
+            !step(&damaged, 15, 75, "43", "10000").status.success(),
+            "{sql}"
+        );
+        assert!(
+            !step(&damaged, 0, 15, "43", "10000").status.success(),
+            "{sql}"
+        );
+    }
+    commit(&db, 15, 59);
+    commit(&db, 59, 75);
+    let read = |path: &std::path::Path| {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut query = conn
+            .prepare("SELECT events FROM offline_preheat_segments ORDER BY start")
+            .unwrap();
+        let events: Vec<Value> = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .flat_map(|row| serde_json::from_str::<Vec<Value>>(&row.unwrap()).unwrap())
+            .collect();
+        let state: String = conn
+            .query_row("SELECT state FROM offline_preheat_checkpoint", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let mut state: Value = serde_json::from_str(&state).unwrap();
+        state.as_object_mut().unwrap().remove("run");
+        let snapshots: i64 = conn
+            .query_row("SELECT count(*) FROM scenario_run_snapshots", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(snapshots, 0);
+        (events, state)
+    };
+    let actual = read(&db);
+    assert_eq!(actual, read(&baseline));
+    for kind in [
+        "cnc_changeover_started",
+        "cnc_changeover_completed",
+        "cnc_equipment_stopped",
+        "cnc_repair_completed",
+        "equipment_planned_stop_boundaries",
+    ] {
+        assert!(actual.0.iter().any(|e| e["kind"] == kind), "{kind}");
+    }
+}
