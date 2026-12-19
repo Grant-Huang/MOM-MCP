@@ -317,3 +317,9 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 工作流合入默认分支后运行。关闭后自动写入或修复总控索引评论，缺交接或回填写入失败会重开并报告。撤回交接、修改回填和重开任务会触发复核。每 6 小时及手动运行可补查被跳过的事件。若 Actions 或 API 不可用，先按待验收处理，恢复后从默认分支手动运行 Issue handoff。检查只验证结构与关联，业务证据须人工复核。撤回工作流可停止自动处理，不删除历史评论。
 
 本地验证用 node --test scripts/issue-handoff.test.mjs。模拟 API 覆盖两个仓库，测试不写真实 Issue。
+
+### 自动终检抽样（隔离仿真）
+
+在场景 manufacturing.automatic_inspection.quality_facts 中加入
+`"sampling_v1":{"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false}`。
+启用后以每批一件的五项实测代替 reject_every 周期判退，沿用返工与报废规则。受信 inspect_run 可核对 measurement 和首次终检的 gauge_study。省略本字段沿用原行为。见 [设计](docs/DESIGN.md) 与 P25-66。
