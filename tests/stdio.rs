@@ -26330,6 +26330,191 @@ async fn p25_72_quality_measurements_keep_default_card_and_read_only_scope() {
 }
 
 #[tokio::test]
+async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("inventory-operations.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(3);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+        "cycle_counts":[{"count_id":"RAW-COUNT","key":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+            "minute":8,"counted":"9"}]
+    });
+    definition["event_rules"] = json!([
+        {"event":"work_order_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}},
+        {"event":"receipt_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}}
+    ]);
+    definition["scenario_id"] = json!("wa-inventory-operations");
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-inventory-operations").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.warehouse.read_inventory_operations","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let inventory = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.warehouse.read_inventory_operations")
+        .unwrap();
+    assert_eq!(inventory["status"], "enabled", "{inventory}");
+    assert_eq!(inventory["produces"], "inventory_operations@1");
+    assert_eq!(inventory["analysis"]["contract"], "analysis_read@1");
+
+    let first = query(&enabled, json!({"from_minute":0,"to_minute":8})).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 8);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["data"]["endpoint_policy"], "inclusive_end");
+    assert_eq!(
+        first["time_context"]["coverage"]["endpoint_policy"],
+        "inclusive_end"
+    );
+    assert!(first["data"]["amount_abc"].is_null());
+    assert!(
+        first["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["amount_turnover"].is_null()
+                && item["cost_status"] == "missing_cost_basis"
+                && item["confirmed_in_transit"].is_null())
+    );
+    let raw = first["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["item_id"] == "WA-RAW")
+        .unwrap();
+    assert_eq!(raw["ledger_complete"], true, "{raw}");
+    assert_eq!(raw["on_hand"], "10");
+    assert_eq!(raw["reserved"], "10");
+    assert_eq!(raw["quality_held"], "0");
+    assert_eq!(raw["available"], "0");
+    assert_eq!(raw["received"], "10");
+    assert_eq!(raw["consumption"], "0");
+    assert_eq!(raw["book_reconciled"], true, "{raw}");
+    assert!(raw["amount_turnover"].is_null());
+    assert_eq!(raw["xyz"]["status"], "insufficient_history");
+    assert_eq!(first["data"]["cycle_counts"][0]["count_id"], "RAW-COUNT");
+    assert!(
+        first["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["xyz"]["status"] != "classified"
+                || item["xyz"]["class"] != "X"
+                || item["xyz"]["coefficient_of_variation"].as_f64().unwrap() < 0.5)
+    );
+    let empty = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":8,"item_id":"NO-SUCH"}),
+    )
+    .await;
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert_eq!(empty["data"]["items"], json!([]));
+    let again = query(&enabled, json!({"from_minute":0,"to_minute":8})).await;
+    assert_eq!(again["data"], first["data"]);
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["committed_minute"], before["committed_minute"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+
+    let mut bare: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    bare["scenario_id"] = json!("wa-inventory-no-plan");
+    assert!(register_definition(&db, bare).status.success());
+    let bare_run = open(&host, "wa-inventory-no-plan").await;
+    let missing = connect_mes_world(
+        &db,
+        &bare_run,
+        &[
+            site.as_slice(),
+            &[
+                "--world-inventory-operations",
+                "--world-quality-measurements",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    let missing_card = call(&missing, "world.describe", json!({})).await;
+    assert!(
+        missing_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["id"] == "mes.quality.read_measurements")
+    );
+    let missing_op = missing_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["id"] == "mes.warehouse.read_inventory_operations")
+        .unwrap();
+    assert_eq!(missing_op["status"], "not_connected", "{missing_op}");
+    assert_eq!(
+        query(&missing, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
+
+#[tokio::test]
 async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-spc.sqlite");

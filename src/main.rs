@@ -9,6 +9,7 @@ mod fabrication;
 mod finished_output;
 mod genealogy;
 mod inventory;
+mod inventory_operations;
 mod items;
 mod lean_analysis;
 mod lean_value_stream;
@@ -105,6 +106,9 @@ struct DesktopArgs {
     /// Publish defect Pareto, DPU, DPMO and rolled throughput yield reads.
     #[arg(long = "world-quality-yield", requires = "db")]
     quality_yield: bool,
+    /// Publish inventory turnover, ABC/XYZ, idle stock and shortage reads.
+    #[arg(long = "world-inventory-operations", requires = "db")]
+    inventory_operations: bool,
     /// Publish continuous measurement series, specification segments and Gage R&R.
     #[arg(long = "world-quality-measurements", requires = "db")]
     quality_measurements: bool,
@@ -125,6 +129,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             shift_attainment: value.shift_attainment,
             equipment_losses: value.equipment_losses,
             quality_yield: value.quality_yield,
+            inventory_operations: value.inventory_operations,
             quality_measurements: value.quality_measurements,
             quality_spc: value.quality_spc,
         }

@@ -7,8 +7,9 @@
 use serde_json::{Value, json};
 
 use crate::{
-    archive_world, equipment_losses, lean_value_stream, planning_facts, quality_measurements,
-    quality_spc, quality_yield, shift_attainment, shift_capacity, world_analysis,
+    archive_world, equipment_losses, inventory_operations, lean_value_stream, planning_facts,
+    quality_measurements, quality_spc, quality_yield, shift_attainment, shift_capacity,
+    world_analysis,
 };
 
 pub(crate) const CATALOG_VERSION: &str = "1";
@@ -25,6 +26,7 @@ pub(crate) mod switches {
     pub const LEAN_VALUE_STREAM: &str = "world-lean-value-stream";
     pub const EQUIPMENT_LOSSES: &str = "world-equipment-losses";
     pub const QUALITY_YIELD: &str = "world-quality-yield";
+    pub const INVENTORY_OPERATIONS: &str = "world-inventory-operations";
     pub const QUALITY_MEASUREMENTS: &str = "world-quality-measurements";
     pub const QUALITY_SPC: &str = "world-quality-spc";
 
@@ -99,6 +101,12 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         long: switches::QUALITY_YIELD,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
+    },
+    Switch {
+        long: switches::INVENTORY_OPERATIONS,
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::MES_WORLD,
@@ -208,6 +216,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING],
     },
     Entry {
+        id: inventory_operations::OPERATION,
+        label: inventory_operations::LABEL,
+        kind: "query",
+        enable: Some(switches::INVENTORY_OPERATIONS),
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
         id: quality_measurements::OPERATION,
         label: quality_measurements::LABEL,
         kind: "query",
@@ -296,6 +311,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == quality_yield::OPERATION {
         row["produces"] = json!(quality_yield::CONTRACT);
+    }
+    if entry.id == inventory_operations::OPERATION {
+        row["produces"] = json!(inventory_operations::CONTRACT);
     }
     if entry.id == quality_measurements::OPERATION {
         row["produces"] = json!(quality_measurements::CONTRACT);
@@ -425,6 +443,7 @@ mod tests {
                 shift_attainment: true,
                 equipment_losses: true,
                 quality_yield: true,
+                inventory_operations: true,
                 quality_measurements: true,
                 quality_spc: true,
             },

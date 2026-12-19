@@ -22,6 +22,17 @@ pub(crate) const NAMES: [&str; 5] = [
 const MAX_WINDOW: u64 = 7 * 1440;
 const MINUTES_PER_DAY: f64 = 1440.0;
 
+fn parse_signed(value: &str) -> Option<i64> {
+    let negative = value.starts_with('-');
+    let raw = value.strip_prefix('-').unwrap_or(value);
+    let milli = if raw == "0" {
+        0
+    } else {
+        crate::inventory::parse_quantity(raw)?
+    };
+    Some(if negative { -milli } else { milli })
+}
+
 fn quantity(value: i64) -> String {
     if value >= 0 {
         crate::inventory::quantity(value)
@@ -295,7 +306,102 @@ pub(crate) struct Run<'a> {
     pub events: &'a [mom_des::Event],
 }
 
+/// Ledger slice used by inventory-operation reads. Quantities stay in thousandths.
+pub(crate) struct OperationFact {
+    pub item_id: String,
+    pub revision: i64,
+    pub unit: String,
+    pub location: String,
+    pub complete: bool,
+    pub opening: Option<i64>,
+    pub closing: Option<i64>,
+    pub on_hand: i64,
+    pub reserved: i64,
+    pub quality_held: i64,
+    pub available: Option<i64>,
+    pub received: i64,
+    pub issued: i64,
+    pub returned: i64,
+    pub transferred_in: i64,
+    pub transferred_out: i64,
+    pub adjustments: i64,
+    pub book_variance: Option<i64>,
+    pub movements: Vec<(Option<u64>, i64, &'static str)>,
+    pub last_consumption_minute: Option<u64>,
+}
+
 impl Run<'_> {
+    pub(crate) fn operation_facts(
+        &self,
+        tx: &Transaction<'_>,
+        from: u64,
+        to: u64,
+    ) -> anyhow::Result<Vec<OperationFact>> {
+        let positions = self.positions(tx)?;
+        let mut facts = Vec::new();
+        for (key, position) in positions {
+            let window = position.window(from, to, self.clock);
+            let parse = |name: &str| window[name].as_str().and_then(parse_signed);
+            let reserved = position.lots.iter().map(|lot| lot.reserved).sum::<i64>();
+            let held = position
+                .lots
+                .iter()
+                .map(|lot| lot.quality_held)
+                .sum::<i64>();
+            let on_hand = position.on_hand();
+            let mut last_consumption = None;
+            let movements = position
+                .movements
+                .iter()
+                .map(|movement| {
+                    let kind = match movement.kind {
+                        Kind::Receipt => "receipt",
+                        Kind::Issue => "issue",
+                        Kind::Return => "return",
+                        Kind::TransferIn => "transfer_in",
+                        Kind::TransferOut => "transfer_out",
+                        Kind::Adjustment => "adjustment",
+                        Kind::IssueReversal => "issue_reversal",
+                        Kind::ReturnReversal => "return_reversal",
+                    };
+                    if matches!(
+                        movement.kind,
+                        Kind::Issue | Kind::Return | Kind::IssueReversal | Kind::ReturnReversal
+                    ) && movement.minute.is_some_and(|minute| minute <= self.clock)
+                    {
+                        last_consumption = movement.minute.max(last_consumption);
+                    }
+                    (movement.minute, movement.amount, kind)
+                })
+                .collect();
+            facts.push(OperationFact {
+                item_id: key.item_id,
+                revision: key.revision,
+                unit: key.unit,
+                location: key.location,
+                complete: position.complete,
+                opening: position.book(from),
+                closing: window["closing"]
+                    .as_str()
+                    .and_then(|value| parse_signed(value)),
+                on_hand,
+                reserved,
+                quality_held: held,
+                available: position.complete.then_some(on_hand - reserved - held),
+                received: parse("received").unwrap_or(0),
+                issued: parse("issued").unwrap_or(0),
+                returned: parse("returned").unwrap_or(0),
+                transferred_in: parse("transferred_in").unwrap_or(0),
+                transferred_out: parse("transferred_out").unwrap_or(0),
+                adjustments: parse("adjustments").unwrap_or(0),
+                book_variance: window["book_variance"].as_str().and_then(parse_signed),
+                movements,
+                last_consumption_minute: last_consumption,
+            });
+        }
+        Ok(facts)
+    }
+
     fn positions(&self, tx: &Transaction<'_>) -> anyhow::Result<BTreeMap<StockKey, Position>> {
         let mut positions = BTreeMap::<StockKey, Position>::new();
         let mut stock = tx.prepare(include_str!("warehouse/lots.sql"))?;

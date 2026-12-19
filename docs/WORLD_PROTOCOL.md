@@ -169,6 +169,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品和班次若无对应事实，写入 `gaps`。查询不推进运行。
 
+部署方另开 `--world-inventory-operations` 时，卡片增加 `mes.warehouse.read_inventory_operations`，契约为 `inventory_operations@1`。该读取需要冻结的 `warehouse_plan`，窗口与仓库收发存相同，终点分钟计入。实物周转使用同单位消耗和时间内加权平均库存。缺同币种成本时金额周转与金额 ABC 为 null。预留和质检占用只在可发量中扣除一次。零均值、间歇需求、缺日或历史不足时 XYZ 不分类。确认在途和未来需求桶缺少证据时预计可用量为 null。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和仓库五项读取保持不变。查询不推进运行。
 部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@1`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
 
 部署方另开 `--world-quality-spc` 时，卡片增加 `mes.quality.read_spc`，契约为 `quality_spc@1`。默认 28 项卡片保持不变。该读取复用连续测量和缺陷口径。子组大小为 1 或未登记子组时使用 I-MR；等大小子组 2 至 8 使用 X̄-R，9 至 10 使用 X̄-S。属性图给出 p、np、c 和 u。规格限与控制限分列。提供 `baseline_from_minute` 与 `baseline_to_minute` 后，监控窗口变化不重估基线。Cp 与 Cpk 使用组内标准差，Pp 与 Ppk 使用总体标准差。单侧规格只返回适用指数。样本不足、零方差、监控或基线混合规格、跨窗规格变更、失稳、子组不足或测量系统不可信时能力指数为 null 或状态为 limited，且 `certified` 为 false。跨窗规格变更不重估已冻结的控制限。改善前后窗口若规格、单位或特性不一致，对比标记口径变更，不宣称改善。查询不推进运行。
