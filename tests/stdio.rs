@@ -20038,6 +20038,143 @@ async fn p25_39_warehouse_reconciles_replenishment_with_committed_output() {
 }
 
 #[tokio::test]
+async fn p25_67_split_purchase_posts_only_delivered_lots() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("split.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_site_a_with_receipt_policy(settings, &["SMT-1"], Some(false)).await;
+    let mut def: Value =
+        serde_json::from_str(include_str!("../fixtures/smt-lot-holds.json")).unwrap();
+    def["scenario_id"] = json!("smt-split");
+    def["version"] = json!(1);
+    def["warehouse_plan"] = json!({});
+    def["warehouse_calendar"] = json!({"receipts":{"STEEL":{"item_id":"COMPONENT","quantity":"1000","unit":"each","location":"RAW-01",
+        "first_day":0,"last_day":0,"minute_of_day":6,
+        "purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}}}});
+    let mut invalid = def.clone();
+    invalid["warehouse_calendar"]["receipts"]["STEEL"]["purchase"]["first_each"] = json!(999);
+    assert!(!register_definition(&db, invalid).status.success());
+    let registered = register_definition(&db, def);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let scope = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
+    let run = open(&host, "smt-split").await;
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    prepare_smt_shared_material(&host, &run, true).await;
+    let hold=call(&host,"call_tool",json!({"run_id":run,"name":"hold_stock_lot","authorization_ref":"warehouse-hold",
+        "arguments":{"lot_id":"REEL-C","hold_id":"H-1","reason":"Incoming inspection","idempotency_key":"hold",
+        "expected_cursor":call(&host,"get_run",json!({"run_id":run})).await["cursor"]}})).await;
+    assert_eq!(hold["ok"], true, "{hold}");
+    let readiness = async |run: &Value| {
+        let result = call(
+            &host,
+            "read_material_readiness",
+            json!({"run_id":run,"work_order":"WO-A"}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        result["items"][0]["requirements"][0].clone()
+    };
+    let held_only = readiness(&run).await;
+    assert_eq!(held_only["required"], "2");
+    assert_eq!(held_only["available"], "0");
+    assert_eq!(held_only["shortage"], "2");
+    let advance = async |run: &Value, minute| {
+        let result = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(result["committed_minute"], minute, "{result}");
+        result
+    };
+    advance(&run, 1).await;
+    advance(&run, 2).await;
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let checkpoint = call(&host, "save_snapshot", json!({
+        "run_id":run,"expected_committed_minute":2,"expected_event_cursor":status["event_cursor"],
+        "expected_business_cursor":status["cursor"],"idempotency_key":"before-calendar"
+    })).await;
+    assert_eq!(checkpoint["ok"], true, "{checkpoint}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({
+            "snapshot_id":checkpoint["snapshot_id"],"idempotency_key":"calendar-replay"
+        }),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+
+    for run in [&run, &fork["run_id"]] {
+        let id = run.as_str().unwrap();
+        for minute in [3, 4, 5, 6, 7, 8, 9, 10, 10] {
+            advance(run, minute).await;
+            let ready = readiness(run).await;
+            assert_eq!(
+                ready["shortage"],
+                match minute {
+                    0..=5 => "2",
+                    6..=9 => "1",
+                    _ => "0",
+                },
+                "{ready}"
+            );
+            let (received,held):(i64,i64)=sql.query_row("SELECT coalesce(sum(quantity),0)/1000,coalesce(sum(CASE WHEN requires_inspection AND lot='IN-STEEL-D0-H' THEN quantity ELSE 0 END),0)/1000 FROM stock_receipts WHERE run=?1 AND item='COMPONENT' AND lot LIKE 'IN-STEEL-%'",[id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!(
+                (received, held),
+                match minute {
+                    0..=5 => (0, 0),
+                    6..=9 => (1, 0),
+                    _ => (1000, 2),
+                }
+            );
+            if minute == 10 {
+                assert_eq!(held * 1_000_000 / received, 2000);
+            }
+        }
+    }
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
+    )
+    .await;
+    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(replay["replay_verified"], true);
+    let events = replay["replay"]["timeline"]["events"].as_array().unwrap();
+    let order = events
+        .iter()
+        .find(|e| e["payload"]["commitments"].is_array())
+        .unwrap();
+    assert_eq!(order["minute"], 2);
+    let po = &order["payload"]["commitments"][0];
+    assert_eq!(po["unit_cost_minor"], Value::Null);
+    let lots: Vec<_> = events
+        .iter()
+        .filter_map(|e| e["payload"]["receipts"].as_array())
+        .flatten()
+        .collect();
+    assert_eq!(lots.len(), 3);
+    assert!(
+        lots.iter()
+            .all(|r| r["source"]["supplier_lot"] == po["supplier_lot"])
+    );
+}
+
+#[tokio::test]
 async fn p25_40_warehouse_calendar_posts_and_issues_only_released_stock() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("warehouse-joint.sqlite");
@@ -24794,142 +24931,5 @@ async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
             .count(),
         1,
         "{orders}"
-    );
-}
-
-#[tokio::test]
-async fn p25_67_split_purchase_posts_only_delivered_lots() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("split.sqlite");
-    let settings = dir.path().join("settings.sqlite");
-    let settings = settings.to_str().unwrap();
-    configure_site_a_with_receipt_policy(settings, &["SMT-1"], Some(false)).await;
-    let mut def: Value =
-        serde_json::from_str(include_str!("../fixtures/smt-lot-holds.json")).unwrap();
-    def["scenario_id"] = json!("smt-split");
-    def["version"] = json!(1);
-    def["warehouse_plan"] = json!({});
-    def["warehouse_calendar"] = json!({"receipts":{"STEEL":{"item_id":"COMPONENT","quantity":"1000","unit":"each","location":"RAW-01",
-        "first_day":0,"last_day":0,"minute_of_day":6,
-        "purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}}}});
-    let mut invalid = def.clone();
-    invalid["warehouse_calendar"]["receipts"]["STEEL"]["purchase"]["first_each"] = json!(999);
-    assert!(!register_definition(&db, invalid).status.success());
-    let registered = register_definition(&db, def);
-    assert!(
-        registered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&registered.stderr)
-    );
-    let scope = [
-        "--production-site",
-        "SITE-A",
-        "--production-settings-db",
-        settings,
-    ];
-    let (host, _child) =
-        connect_with_flags(&db, "0", &[&["--world-execute"][..], &scope].concat()).await;
-    let run = open(&host, "smt-split").await;
-    let sql = rusqlite::Connection::open(&db).unwrap();
-    prepare_smt_shared_material(&host, &run, true).await;
-    let hold=call(&host,"call_tool",json!({"run_id":run,"name":"hold_stock_lot","authorization_ref":"warehouse-hold",
-        "arguments":{"lot_id":"REEL-C","hold_id":"H-1","reason":"Incoming inspection","idempotency_key":"hold",
-        "expected_cursor":call(&host,"get_run",json!({"run_id":run})).await["cursor"]}})).await;
-    assert_eq!(hold["ok"], true, "{hold}");
-    let readiness = async |run: &Value| {
-        let result = call(
-            &host,
-            "read_material_readiness",
-            json!({"run_id":run,"work_order":"WO-A"}),
-        )
-        .await;
-        assert_eq!(result["ok"], true, "{result}");
-        result["items"][0]["requirements"][0].clone()
-    };
-    let held_only = readiness(&run).await;
-    assert_eq!(held_only["required"], "2");
-    assert_eq!(held_only["available"], "0");
-    assert_eq!(held_only["shortage"], "2");
-    let advance = async |run: &Value, minute| {
-        let result = call(
-            &host,
-            "advance_to",
-            json!({"run_id":run,"target_minute":minute}),
-        )
-        .await;
-        assert_eq!(result["committed_minute"], minute, "{result}");
-        result
-    };
-    advance(&run, 1).await;
-    advance(&run, 2).await;
-    let status = call(&host, "get_run", json!({"run_id":run})).await;
-    let checkpoint = call(&host, "save_snapshot", json!({
-        "run_id":run,"expected_committed_minute":2,"expected_event_cursor":status["event_cursor"],
-        "expected_business_cursor":status["cursor"],"idempotency_key":"before-calendar"
-    })).await;
-    assert_eq!(checkpoint["ok"], true, "{checkpoint}");
-    let fork = call(
-        &host,
-        "open_from_snapshot",
-        json!({
-            "snapshot_id":checkpoint["snapshot_id"],"idempotency_key":"calendar-replay"
-        }),
-    )
-    .await;
-    assert_eq!(fork["ok"], true, "{fork}");
-
-    for run in [&run, &fork["run_id"]] {
-        let id = run.as_str().unwrap();
-        for minute in [3, 4, 5, 6, 7, 8, 9, 10, 10] {
-            advance(run, minute).await;
-            let ready = readiness(run).await;
-            assert_eq!(
-                ready["shortage"],
-                match minute {
-                    0..=5 => "2",
-                    6..=9 => "1",
-                    _ => "0",
-                },
-                "{ready}"
-            );
-            let (received,held):(i64,i64)=sql.query_row("SELECT coalesce(sum(quantity),0)/1000,coalesce(sum(CASE WHEN requires_inspection AND lot='IN-STEEL-D0-H' THEN quantity ELSE 0 END),0)/1000 FROM stock_receipts WHERE run=?1 AND item='COMPONENT' AND lot LIKE 'IN-STEEL-%'",[id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-            assert_eq!(
-                (received, held),
-                match minute {
-                    0..=5 => (0, 0),
-                    6..=9 => (1, 0),
-                    _ => (1000, 2),
-                }
-            );
-            if minute == 10 {
-                assert_eq!(held * 1_000_000 / received, 2000);
-            }
-        }
-    }
-    let (control, _control) = connect_with_flags(
-        &db,
-        "0",
-        &[&["--scenario-tools", "--control-tools"][..], &scope].concat(),
-    )
-    .await;
-    let replay = call(&control, "inspect_run", json!({"run_id":run})).await;
-    assert_eq!(replay["replay_verified"], true);
-    let events = replay["replay"]["timeline"]["events"].as_array().unwrap();
-    let order = events
-        .iter()
-        .find(|e| e["payload"]["commitments"].is_array())
-        .unwrap();
-    assert_eq!(order["minute"], 2);
-    let po = &order["payload"]["commitments"][0];
-    assert_eq!(po["unit_cost_minor"], Value::Null);
-    let lots: Vec<_> = events
-        .iter()
-        .filter_map(|e| e["payload"]["receipts"].as_array())
-        .flatten()
-        .collect();
-    assert_eq!(lots.len(), 3);
-    assert!(
-        lots.iter()
-            .all(|r| r["source"]["supplier_lot"] == po["supplier_lot"])
     );
 }
