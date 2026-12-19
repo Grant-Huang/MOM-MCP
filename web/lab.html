@@ -35,8 +35,29 @@
     <form id="lab-form" class="stack">
       <label>实验名称 <input name="name" required maxlength="100"></label>
       <label>工厂与设置版本 <select name="factory" required><option value="">请选择</option><option value="sample">W-A 独立样例</option></select></label>
-      <div class="field-group"><label for="lab-scenario">场景</label><select name="scenario" id="lab-scenario" required><option value="">请选择</option><option value="wa-weekly-analysis">W-A 机加工</option></select></div>
-      <p>工厂选择决定班次与工作中心。两组共用时间窗和种子，显式填写的期初库存只覆盖干预组。</p>
+      <div class="field-group"><label for="lab-scenario">场景</label><select name="scenario" id="lab-scenario" required><option value="">请选择</option><option value="wa-weekly-analysis">W-A 机加工</option><option value="wa-five-domain">W-A · 五域制造模板</option></select></div>
+      <fieldset class="stack"><legend>目标指标</legend>
+        <label><input type="checkbox" name="target" value="mes.equipment.read_overview"> 设备总览</label>
+        <label><input type="checkbox" name="target" value="mes.equipment.read_state_intervals"> 设备状态区间</label>
+        <label><input type="checkbox" name="target" value="mes.quality.read_overview"> 质量总览</label>
+        <label><input type="checkbox" name="target" value="mes.quality.read_cohort"> 质量队列</label>
+        <label><input type="checkbox" name="target" value="mes.quality.read_disposition_queue"> 处置队列</label>
+        <label><input type="checkbox" name="target" value="mes.quality.read_observation"> 质量观察</label>
+        <label><input type="checkbox" name="target" value="mes.quality.read_batch_impact"> 批次影响</label>
+        <label><input type="checkbox" name="target" value="mes.warehouse.read_overview"> 仓库总览</label>
+        <label><input type="checkbox" name="target" value="mes.warehouse.read_stock_position"> 库存余额</label>
+        <label><input type="checkbox" name="target" value="mes.warehouse.read_inventory_window"> 收发存</label>
+        <label><input type="checkbox" name="target" value="mes.warehouse.read_material_readiness"> 物料齐套</label>
+        <label><input type="checkbox" name="target" value="mes.warehouse.read_inventory_cycle_count"> 库存盘点</label>
+        <label><input type="checkbox" name="target" value="mes.planning.read_overview"> 计划总览</label>
+        <label><input type="checkbox" name="target" value="mes.planning.read_orders"> 计划工单</label>
+        <label><input type="checkbox" name="target" value="mes.planning.read_changes"> 计划变更</label>
+        <label><input type="checkbox" name="target" value="mes.production.read_trend"> 生产趋势</label>
+        <label><input type="checkbox" name="target" value="mes.lean.read_overview"> 精益总览</label>
+        <label><input type="checkbox" name="target" value="mes.lean.read_work_order_flow"> 工单流动</label>
+      </fieldset>
+      <label>覆盖方式 <select name="coverage"><option value="complete">完整方案</option><option value="partial">接受部分覆盖</option></select></label>
+      <p>工厂选择决定班次与工作中心。两组共用时间窗和种子，显式填写的期初库存只覆盖干预组。五域预检只判断生成条件，不代表已经授权或窗口内一定有事件。</p>
       <label>仿真分钟 <input name="minutes" type="number" min="1" max="19920" value="480" required></label>
       <label>随机种子 <input name="seed" type="number" min="0" max="4294967295" value="43" required></label>
       <label>干预组期初库存 <input name="initial_stock" type="number" min="0" max="1000000" required></label>

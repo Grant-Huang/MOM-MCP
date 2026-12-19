@@ -510,7 +510,7 @@ pub async fn serve(
         .route("/api/call", post(call))
         .with_state(state);
     let app = if let Some(workbench) = workbench {
-        app.merge(workbench.router(ui, settings_service))
+        app.merge(workbench.router(ui, settings_service, modeling_db.clone()))
     } else {
         app.route(
             "/",

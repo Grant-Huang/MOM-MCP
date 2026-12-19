@@ -30,6 +30,8 @@ jobs:
         run: python3 -B scripts/run_five_domain_template.py verify
       - name: Verify modeling rules and version registration
         run: node scripts/check-modeling-rules.mjs
+      - name: Verify laboratory five-domain preflight
+        run: node scripts/check-lab-preflight.mjs
       - name: Verify the World Workspace and source diagnostics
         run: node scripts/check-world-workspace.mjs
       - name: Verify preheat receipts and workbench evidence

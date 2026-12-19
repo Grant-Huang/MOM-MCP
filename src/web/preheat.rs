@@ -336,8 +336,9 @@ impl Workbench {
         self,
         ui: super::Ui,
         settings: Option<crate::settings::Settings>,
+        db: PathBuf,
     ) -> Router {
-        let experiments = lab::router(self.clone(), settings, ui);
+        let experiments = lab::router(self.clone(), settings, ui, db);
         Router::new()
             .route(
                 "/",
