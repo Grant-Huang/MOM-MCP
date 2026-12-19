@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     archive_world, equipment_losses, inventory_operations, lean_value_stream, planning_facts,
-    quality_yield,
-    shift_attainment, shift_capacity, world_analysis,
+    quality_yield, shift_attainment, shift_capacity, world_analysis,
 };
 
 pub(crate) const CATALOG_VERSION: &str = "1";
