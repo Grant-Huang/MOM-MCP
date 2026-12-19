@@ -4,12 +4,25 @@
 import argparse
 import json
 from pathlib import Path
+import resource
 import sqlite3
 import subprocess
 import tempfile
 import time
 
-from run_weekly_des import DAY, ROOT, SCENARIO, SEED, START, prepare_run, require, save_json, scenario
+from run_weekly_des import (
+    DAY,
+    ROOT,
+    SCENARIO,
+    SEED,
+    START,
+    mcp,
+    prepare_run,
+    require,
+    save_json,
+    scenario,
+    successful,
+)
 
 HOUR = 60
 
@@ -147,13 +160,42 @@ def main():
     parser.add_argument("--days", type=int, default=90)
     parser.add_argument("--fine-days", type=int, default=7)
     parser.add_argument("--resume", action="store_true", help="Continue from the last committed checkpoint")
+    parser.add_argument("--compare-minute", action="store_true",
+                        help="Compare a fully minute-sampled run with the mixed grain")
+    parser.add_argument("--continue-hours", type=int, default=0,
+                        help="After the mixed preheat, reopen it and advance this many hours")
+    parser.add_argument("--baseline", action="store_true",
+                        help="Compare the continued window with a continuous seeded run")
     args = parser.parse_args()
-    require(0 < args.fine_days < args.days <= 90, "require 0 < fine-days < days <= 90")
+    require(not scenario().get("equipment_facts"),
+            "equipment facts require the committed minute workflow; use advance_to")
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=args.resume)
+    binary = args.binary.resolve()
+    if args.compare_minute:
+        require(1 < args.days <= 90, "minute comparison needs 1 < days <= 90")
+        end = args.days * DAY
+        seam = end - DAY
+        minute = run(binary, root / "minute", end, 0, DAY, seam)
+        mixed = run(binary, root / "hourly-then-minute", end, seam, DAY, seam)
+        for key in ("events", "final", "timeline", "mes", "orders"):
+            require(minute[key] == mixed[key], f"minute and mixed profiles differ in {key}")
+        require(minute["points"][-1]["minute"] == end and mixed["points"][-1]["minute"] == end,
+                "comparison missed the final minute")
+        require([event for event in minute["events"] if event["minute"] >= seam] ==
+                [event for event in mixed["events"] if event["minute"] >= seam],
+                "seam events differ")
+        summary = {
+            "days": args.days, "seed": SEED, "seam": seam,
+            "minute": minute["summary"], "hourly_then_minute": mixed["summary"],
+            "events": len(minute["events"]),
+        }
+        save_json(root / "minute-reconciliation.json", summary)
+        print(json.dumps(summary, indent=2))
+        return
+    require(0 < args.fine_days < args.days <= 90, "require 0 < fine-days < days <= 90")
     end = args.days * DAY
     seam = end - args.fine_days * DAY
-    binary = args.binary.resolve()
     fork = root / "restored-at-seam"
     coarse = run(binary, root / "hourly", end, end, 7 * DAY, seam)
     mixed = run(binary, root / "hourly-then-minute", end, seam, 5 * DAY, seam, fork=fork)
@@ -183,8 +225,140 @@ def main():
             if (summary[mode]["advance_seconds_this_invocation"] == 0 and
                     summary[mode]["checkpoint_fingerprint"] == previous[mode]["checkpoint_fingerprint"]):
                 summary[mode] = previous[mode]
+    if args.continue_hours:
+        require(args.continue_hours > 0, "continue-hours must be positive")
+        summary["continuation"] = continue_preheat(
+            binary, root / "hourly-then-minute", end, args.continue_hours, root, args.baseline, seam
+        )
     save_json(report, summary)
     print(json.dumps(summary, indent=2))
+
+
+def read_from(call, run, after):
+    events = []
+    while True:
+        page = successful(call, "read_events", run_id=run, after=after, limit=100)
+        events.extend(page["events"])
+        if not page["has_more"]:
+            return events
+        after = page["event_cursor"]
+
+
+def advance_with_repairs(call, run, start, end, stop_on_limit=False):
+    after = successful(call, "get_run", run_id=run)["event_cursor"]
+    for minute in range(start, end + 1):
+        result = call("advance_to", run_id=run, target_minute=minute)
+        if stop_on_limit and result.get("code") == "COMMAND_LIMIT":
+            return successful(call, "get_run", run_id=run)["clock"], True
+        require(result.get("ok") is True, ("advance_to", result))
+        for event in read_from(call, run, after):
+            if event["kind"] == "cnc_equipment_stopped" and minute < end:
+                status = successful(call, "get_run", run_id=run)
+                successful(
+                    call, "call_tool", run_id=run, name="request_maintenance",
+                    authorization_ref=f"repair-{event['cursor']}",
+                    arguments={"asset": event["payload"]["asset"], "expected_cursor": status["cursor"],
+                               "idempotency_key": f"repair-{event['cursor']}"},
+                )
+        # Maintenance can append events after the advance receipt.
+        after = successful(call, "get_run", run_id=run)["event_cursor"]
+        if minute == end or minute % DAY == 0:
+            print(f"continued minute {minute}/{end}", flush=True)
+    return end, False
+
+
+def continue_preheat(binary, folder, end, hours, root, baseline, fine_after):
+    database = folder / "runs.sqlite"
+    scope = ["--production-site", "SITE-A", "--production-settings-db", str(folder / "settings.sqlite"),
+             "--production-start", START]
+    started = time.monotonic()
+    receipt = json.loads(subprocess.check_output(
+        [str(binary), "offline-preheat-continue", "--db", str(database),
+         "--scenario", SCENARIO, "--seed", str(SEED), *scope],
+        text=True,
+    ))
+    require(receipt["committed_minute"] == end and receipt["continued"] is True, receipt)
+    target = end + hours * 60
+    run_id = receipt["run_id"]
+    with mcp(binary, "stdio", "--db", str(database), "--world-execute", *scope) as (call, _):
+        status = successful(call, "get_run", run_id=run_id)
+        require(status["clock"] == end and status["event_cursor"] == receipt["event_cursor"], status)
+        query_started = time.monotonic()
+        page = successful(call, "read_events", run_id=run_id, after=0, limit=20)
+        query_seconds = time.monotonic() - query_started
+        require(page["events"], page)
+        advance_with_repairs(call, run_id, end + 1, target)
+        final = successful(call, "get_run", run_id=run_id)
+        require(final["clock"] == target, final)
+        events = read_from(call, run_id, 0)
+        snapshot = successful(
+            call, "save_snapshot", run_id=run_id, idempotency_key="continue-snapshot",
+            expected_committed_minute=target, expected_event_cursor=final["event_cursor"],
+            expected_business_cursor=final["cursor"],
+        )
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        snapshot_bytes = connection.execute(
+            "SELECT length(payload) FROM scenario_run_snapshots WHERE id=?",
+            (snapshot["snapshot_id"],),
+        ).fetchone()[0]
+    result = {
+        "hours": hours,
+        "committed_minute": final["clock"],
+        "event_cursor": final["event_cursor"],
+        "business_cursor": final["cursor"],
+        "events": final["event_cursor"],
+        "advance_seconds": round(time.monotonic() - started, 2),
+        "query_seconds": round(query_seconds, 4),
+        "database_bytes": database.stat().st_size,
+        "snapshot_bytes": snapshot_bytes,
+        "peak_rss_kb": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+        "event_stream": [(event["minute"], event["kind"], event["payload"]) for event in events],
+    }
+    if baseline:
+        uninterrupted = root / "uninterrupted-baseline"
+        uninterrupted.mkdir(exist_ok=True)
+        continuous = run(binary, uninterrupted, target, fine_after, 5 * DAY, target - DAY)
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            continued_orders = connection.execute(
+                "SELECT id,template,demand,serial FROM scenario_created_orders WHERE run=? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+            continued_mes = json.loads(
+                connection.execute("SELECT state FROM mes_runs WHERE run=?", (run_id,)).fetchone()[0]
+            )
+        require(
+            [(event["minute"], event["kind"], event["payload"]) for event in continuous["events"]]
+            == result["event_stream"],
+            "continued events differ from the uninterrupted baseline",
+        )
+        require(continuous["orders"] == continued_orders, "continued orders differ from the baseline")
+        require(continuous["mes"] == continued_mes, "continued business state differs from the baseline")
+        require(continuous["events"][-1]["cursor"] == final["event_cursor"], continuous["final"])
+        result["baseline_events"] = len(continuous["events"])
+        result["baseline_matched"] = True
+        result["baseline_seconds"] = continuous["summary"]["advance_seconds_this_invocation"]
+
+        online = root / "online-prefix"
+        online.mkdir(exist_ok=True)
+        base_db, base_scope = prepare_run(binary, online)
+        with mcp(binary, "stdio", "--db", str(base_db), "--world-execute", *base_scope) as (call, _):
+            opened = successful(call, "open_scenario", scenario_id=SCENARIO, version=1)["run_id"]
+            online_run = successful(
+                call, "open_from_base", run_id=opened, seed=SEED, idempotency_key="baseline-seed"
+            )["run_id"]
+            online_clock, limited = advance_with_repairs(call, online_run, 1, target, stop_on_limit=True)
+            online_events = read_from(call, online_run, 0)
+        prefix = [event for event in result["event_stream"] if event[0] <= online_clock]
+        require(
+            [(event["minute"], event["kind"], event["payload"]) for event in online_events] == prefix,
+            "continued prefix differs from the online baseline",
+        )
+        require(limited or online_clock == target, (online_clock, target))
+        result["online_prefix_minute"] = online_clock
+        result["online_command_limit"] = limited
+        result["online_prefix_matched"] = True
+    result.pop("event_stream")
+    return result
 
 
 if __name__ == "__main__":

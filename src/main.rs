@@ -223,6 +223,10 @@ enum Mode {
     },
     /// Advance and commit one checkpoint in an isolated offline Mock MES database.
     OfflinePreheat(scenario::offline_preheat::Args),
+    /// Reopen a completed offline checkpoint for trusted minute continuation.
+    OfflinePreheatContinue(scenario::offline_preheat::ContinueArgs),
+    /// Read archived offline events by cumulative cursor.
+    OfflinePreheatHistory(scenario::offline_preheat::HistoryArgs),
     /// Serve the local operations workbench and browser acceptance environment.
     Web {
         #[arg(long)]
@@ -404,6 +408,12 @@ async fn main() -> anyhow::Result<()> {
             world_catalog::print_json();
         }
         Mode::OfflinePreheat(args) => println!("{}", scenario::offline_preheat::advance(args)?),
+        Mode::OfflinePreheatContinue(args) => {
+            println!("{}", scenario::offline_preheat::continue_run(args)?)
+        }
+        Mode::OfflinePreheatHistory(args) => {
+            println!("{}", scenario::offline_preheat::history(args)?)
+        }
         Mode::Web {
             db,
             port,

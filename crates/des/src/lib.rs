@@ -135,7 +135,7 @@ struct Pending {
     rule: Option<usize>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Event {
     pub cursor: usize,
     pub minute: u64,
@@ -182,6 +182,34 @@ impl Timeline {
 
     pub fn event_cursor(&self) -> usize {
         self.archived_cursor + self.events.len()
+    }
+
+    /// Put a complete external archive back into the resident timeline.
+    /// Continuation needs the original cursors; the archive itself stays unchanged.
+    pub fn restore_archived_events(&mut self, events: Vec<Event>) -> Result<(), &'static str> {
+        if self.archived_cursor == 0 {
+            return if self.events == events {
+                Ok(())
+            } else {
+                Err("ARCHIVE_MISMATCH")
+            };
+        }
+        if !self.events.is_empty()
+            || events.len() != self.archived_cursor
+            || events
+                .iter()
+                .enumerate()
+                .any(|(index, event)| event.cursor != index + 1)
+        {
+            return Err("ARCHIVE_MISMATCH");
+        }
+        if events.len() > MAX_EVENTS {
+            return Err("EVENT_HISTORY_LIMIT");
+        }
+        self.events = events;
+        self.archived_cursor = 0;
+        self.archived_last_tick = None;
+        Ok(())
     }
 
     /// Move committed events to an external archive without resetting event identity.
@@ -389,6 +417,29 @@ mod tests {
             Ok("event_budget")
         );
         assert_eq!(restored.events[0].cursor, MAX_SAME_TICK + 1);
+    }
+
+    #[test]
+    fn restored_archive_keeps_cursors_and_rejects_a_gap() {
+        let mut timeline = Timeline::new(7, &[], &EmptyModel).unwrap();
+        for _ in 0..3 {
+            timeline
+                .record_observation("observation", Value::Null)
+                .unwrap();
+        }
+        let archived = timeline.archive_events();
+        assert_eq!(timeline.event_cursor(), 3);
+        assert!(timeline.events.is_empty());
+        let mut broken = archived.clone();
+        broken[1].cursor = 4;
+        assert_eq!(
+            timeline.restore_archived_events(broken),
+            Err("ARCHIVE_MISMATCH")
+        );
+        timeline.restore_archived_events(archived.clone()).unwrap();
+        assert_eq!(timeline.event_cursor(), 3);
+        assert_eq!(timeline.events, archived);
+        timeline.restore_archived_events(archived).unwrap();
     }
 
     #[test]

@@ -624,7 +624,7 @@ impl Simulation {
             .filter(|event| visible(event));
         let page: Vec<_> = events.by_ref().take(limit).collect();
         let next = events.next();
-        let cursor = next.map_or(self.timeline.events.len(), |event| event.cursor - 1);
+        let cursor = next.map_or(self.timeline.event_cursor(), |event| event.cursor - 1);
         let events: Vec<_> = page
             .into_iter()
             .map(|event| {
@@ -652,7 +652,7 @@ impl Simulation {
             })
             .collect();
         json!({"ok":true,"clock":self.timeline.clock,"events":events,"event_cursor":cursor,
-            "has_more":cursor < self.timeline.events.len()})
+            "has_more":cursor < self.timeline.event_cursor()})
     }
 }
 

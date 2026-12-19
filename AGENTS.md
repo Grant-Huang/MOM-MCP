@@ -55,6 +55,8 @@ Read-only verification classifies discovery and query outcomes with the existing
 
 Online minute advance and offline preheat share one projection order. Run cargo test --locked --test stdio p25_63_shared_minute_commit_keeps_replay_and_rolls_back -- --exact before delivery. A failed projection rolls the minute back with the clock and event cursor.
 
+A completed offline checkpoint can be reopened with offline-preheat-continue. Run cargo test --locked --test stdio p25_64_offline_checkpoint_continues_without_losing_history -- --exact before delivery. Intermediate checkpoints are not online snapshots, and continuation does not publish.
+
 ## Issue 验收交接
 
 完成每项任务后在原 Issue 新增成果评论，按总控 #491 的七字段模板逐项填写。标题用「## 交接｜#实际编号｜已验收｜负责人｜YYYY-MM-DD」。验收未通过先写阻塞记录，暂不以完成状态关单。关闭后确认 Issue handoff 已在总控回填永久链接，自动化不可用时手工回填并报告。详见 README 的 Issue 交接检查。
