@@ -67,6 +67,7 @@ pub struct World {
     shift_attainment_requested: bool,
     equipment_losses_requested: bool,
     quality_yield_requested: bool,
+    quality_measurements_requested: bool,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -346,6 +347,10 @@ impl World {
                 let (manufacturing, _) = scenarios.world_query_sources(&run)?;
                 manufacturing
             },
+            quality_measurements: analysis && desktops.quality_measurements && {
+                let (manufacturing, _) = scenarios.world_query_sources(&run)?;
+                manufacturing
+            },
         };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
@@ -375,6 +380,9 @@ impl World {
             if desktops.quality_yield && !query_access.quality_yield {
                 disconnected_queries.push(mom_mcp::mes_world::QUALITY_YIELD);
             }
+            if desktops.quality_measurements && !query_access.quality_measurements {
+                disconnected_queries.push(mom_mcp::mes_world::QUALITY_MEASUREMENTS);
+            }
         }
         // 事件游标绑定运行身份：别名取自单向哈希（稳定、跨运行可区分、不暴露内部路径或原始编号），
         // 跨运行的旧游标一律 CURSOR_EXPIRED（#412）。
@@ -402,6 +410,7 @@ impl World {
             shift_attainment_requested: desktops.shift_attainment,
             equipment_losses_requested: desktops.equipment_losses,
             quality_yield_requested: desktops.quality_yield,
+            quality_measurements_requested: desktops.quality_measurements,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -471,7 +480,9 @@ impl World {
                         || (operation == mom_mcp::mes_world::EQUIPMENT_LOSSES
                             && !self.query_access.equipment_losses)
                         || (operation == mom_mcp::mes_world::QUALITY_YIELD
-                            && !self.query_access.quality_yield))
+                            && !self.query_access.quality_yield)
+                        || (operation == mom_mcp::mes_world::QUALITY_MEASUREMENTS
+                            && !self.query_access.quality_measurements))
                 {
                     return Ok(fail(
                         "UNSUPPORTED_CAPABILITY",
@@ -666,6 +677,21 @@ impl World {
                         .all(|operation| operation["id"] != mom_mcp::mes_world::QUALITY_YIELD)
                     {
                         let mut unavailable = mom_mcp::mes_world::quality_yield_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
+                if self.quality_measurements_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations.iter().all(|operation| {
+                        operation["id"] != mom_mcp::mes_world::QUALITY_MEASUREMENTS
+                    }) {
+                        let mut unavailable = mom_mcp::mes_world::quality_measurements_card(site);
                         unavailable["status"] = json!("not_connected");
                         unavailable["reason"] = json!("source_lacks_capability");
                         operations.push(unavailable);
