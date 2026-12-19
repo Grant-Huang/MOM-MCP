@@ -1958,6 +1958,7 @@ impl Scenarios {
                 ScenarioAccess::ReadOnly,
                 None,
                 Some(planning_events),
+                None,
             )? {
                 Ok(value) => value,
                 Err(rejection) => rejection.json(),
@@ -2054,7 +2055,7 @@ impl Scenarios {
                     return Ok(Err(control_rejection(error)));
                 }
             }
-            crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+            crate::run_control::store(&tx, run, &mut state, Some(mono_now_ms), host_utc)?;
             crate::run_control::append_audit(
                 &tx,
                 run,
@@ -2074,7 +2075,7 @@ impl Scenarios {
             let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             if !enabled {
                 state.clear_to_independent(mono_now_ms);
-                crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+                crate::run_control::store(&tx, run, &mut state, Some(mono_now_ms), host_utc)?;
                 crate::run_control::append_audit(
                     &tx,
                     run,
@@ -2119,7 +2120,7 @@ impl Scenarios {
                 Ok(audit) => audit,
                 Err(error) => return Ok(Err(control_rejection(error))),
             };
-            crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+            crate::run_control::store(&tx, run, &mut state, Some(mono_now_ms), host_utc)?;
             crate::run_control::append_audit(
                 &tx,
                 run,
@@ -2130,7 +2131,7 @@ impl Scenarios {
                     "follow": state.follow,
                 }),
             )?;
-            if let Some(event) = audit {
+            for event in audit {
                 crate::run_control::append_audit(&tx, run, event)?;
             }
             let view = state.status_view(run, clock, None);
@@ -2139,24 +2140,34 @@ impl Scenarios {
         }
 
         // tick_run_control: schedule target, then bound advance_to commits.
-        if let Err(error) = state.schedule_tick(mono_now_ms, host_utc, clock) {
-            return Ok(Err(control_rejection(error)));
-        }
-        crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
-        let target = state.target_minute;
+        let ceiling = match state.schedule_tick(mono_now_ms, host_utc, clock) {
+            Ok(ceiling) => ceiling,
+            Err(error) => return Ok(Err(control_rejection(error))),
+        };
+        crate::run_control::store(&tx, run, &mut state, Some(mono_now_ms), host_utc)?;
         let budget = crate::run_control::tick_budget(args);
         let view_before = state.status_view(run, clock, None);
         tx.commit()?;
 
         let mut committed = clock;
         let mut last_advance = Value::Null;
-        let upper = target.min(clock.saturating_add(budget));
+        let upper = ceiling
+            .unwrap_or(clock)
+            .min(clock.saturating_add(budget))
+            .min(i64::MAX as u64);
         if upper > clock {
             for minute in (clock + 1)..=upper {
                 let mut advance_args = Map::new();
                 advance_args.insert("run_id".into(), json!(run));
                 advance_args.insert("target_minute".into(), json!(minute));
-                match self.dispatch("advance_to", &advance_args, access, None, None)? {
+                match self.dispatch(
+                    "advance_to",
+                    &advance_args,
+                    access,
+                    None,
+                    None,
+                    Some(state.revision),
+                )? {
                     Ok(receipt) => {
                         committed = minute;
                         last_advance = receipt;
@@ -2269,7 +2280,7 @@ impl Scenarios {
         } else {
             None
         };
-        match self.dispatch(name, &args, access, authorization, None)? {
+        match self.dispatch(name, &args, access, authorization, None, None)? {
             Ok(mut value) => {
                 if let Some(reference) = authorization
                     && value["ok"] == true
@@ -2289,6 +2300,7 @@ impl Scenarios {
         access: ScenarioAccess,
         authorization: Option<&str>,
         world_events: Option<bool>,
+        control_revision: Option<u64>,
     ) -> anyhow::Result<Result<Value, Rejection>> {
         let control = access.control();
         let mut conn = self.connect()?;
@@ -2710,6 +2722,11 @@ impl Scenarios {
             return Ok(Ok(receipt));
         }
         let target_minute = if name == "advance_to" {
+            if let Some(revision) = control_revision
+                && crate::run_control::load(&tx, run)?.revision != revision
+            {
+                return Ok(Err(reject("CONTROL_CHANGED", "run_id")));
+            }
             let target = args["target_minute"].as_i64().expect("validated minute");
             let receipt: Option<String> = tx
                 .query_row(

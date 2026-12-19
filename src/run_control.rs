@@ -1,12 +1,17 @@
 //! Trusted run pace / follow scheduling above DES `advance_to`.
 //! Reads, wall-clock, and playback never commit facts; only DES does.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+fn controller_instance() -> &'static str {
+    static INSTANCE: OnceLock<String> = OnceLock::new();
+    INSTANCE.get_or_init(|| format!("{}:{}", std::process::id(), Utc::now().to_rfc3339()))
+}
 
 #[derive(Debug)]
 pub(crate) enum ControlError {
@@ -67,6 +72,12 @@ pub(crate) struct FollowState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ControlState {
     pub mode: Mode,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    controller_instance: Option<String>,
+    #[serde(default)]
+    follow_watermark_high_water: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<PaceSegment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +97,9 @@ impl Default for ControlState {
     fn default() -> Self {
         Self {
             mode: Mode::Independent,
+            revision: 0,
+            controller_instance: None,
+            follow_watermark_high_water: BTreeMap::new(),
             pace: None,
             follow: None,
             target_minute: 0,
@@ -127,8 +141,10 @@ pub(crate) fn follow_safe_cutoff(
             return Err("missing_watermark");
         }
     }
-    let margin =
-        chrono::TimeDelta::try_seconds(safety_margin_seconds as i64).ok_or("invalid_margin")?;
+    let margin = i64::try_from(safety_margin_seconds)
+        .ok()
+        .and_then(chrono::TimeDelta::try_seconds)
+        .ok_or("invalid_margin")?;
     let mut cutoff = host_utc
         .checked_sub_signed(margin)
         .ok_or("invalid_host_utc")?;
@@ -179,10 +195,14 @@ pub(crate) fn load(tx: &Transaction<'_>, run: &str) -> anyhow::Result<ControlSta
 pub(crate) fn store(
     tx: &Transaction<'_>,
     run: &str,
-    state: &ControlState,
+    state: &mut ControlState,
     mono_now_ms: Option<u64>,
     host_utc: Option<&str>,
 ) -> anyhow::Result<()> {
+    state.revision = state
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("run control revision exhausted"))?;
     tx.execute(
         "INSERT INTO scenario_run_control (run,status_version,state,updated_mono_ms,updated_at_utc)
          VALUES (?1,?2,?3,?4,?5)
@@ -284,8 +304,14 @@ impl ControlState {
         if !(rate.is_finite() && rate > 0.0 && rate <= 10_000.0) {
             return Err(ControlError::Invalid("rate"));
         }
-        let base = self.target_minute.max(committed_minute);
-        // Continuous rate/pause changes: new segment from current high-water target.
+        let prior_target = self
+            .pace
+            .as_ref()
+            .filter(|_| self.valid_clock(mono_now_ms))
+            .map(|pace| paced_target_minute(pace, mono_now_ms));
+        let base = prior_target
+            .unwrap_or(committed_minute)
+            .max(committed_minute);
         self.mode = Mode::Pace;
         self.pace = Some(PaceSegment {
             minute_base: base,
@@ -293,9 +319,10 @@ impl ControlState {
             rate,
             paused,
         });
+        self.raise_target(base);
         self.follow = None;
-        self.last_mono_ms = Some(mono_now_ms);
-        self.connection_health = "ok".into();
+        self.follow_watermark_high_water.clear();
+        self.arm(mono_now_ms);
         Ok(())
     }
 
@@ -303,8 +330,20 @@ impl ControlState {
         self.mode = Mode::Independent;
         self.pace = None;
         self.follow = None;
+        self.follow_watermark_high_water.clear();
+        self.arm(mono_now_ms);
+    }
+
+    fn arm(&mut self, mono_now_ms: u64) {
+        self.controller_instance = Some(controller_instance().to_owned());
         self.last_mono_ms = Some(mono_now_ms);
         self.connection_health = "ok".into();
+        self.business_freshness = None;
+    }
+
+    fn valid_clock(&self, mono_now_ms: u64) -> bool {
+        self.controller_instance.as_deref() == Some(controller_instance())
+            && self.last_mono_ms.is_some_and(|last| mono_now_ms >= last)
     }
 
     pub(crate) fn apply_follow(
@@ -316,7 +355,7 @@ impl ControlState {
         watermarks: BTreeMap<String, String>,
         host_utc: Option<&str>,
         late_correction: Option<&Value>,
-    ) -> Result<Option<Value>, ControlError> {
+    ) -> Result<Vec<Value>, ControlError> {
         if parse_utc(utc_anchor).is_none() {
             return Err(ControlError::Invalid("utc_anchor"));
         }
@@ -337,22 +376,7 @@ impl ControlState {
             }
         }
 
-        let mut audit = None;
-        if let Some(previous) = self.follow.as_ref() {
-            for (source, mark) in &watermarks {
-                if let Some(old) = previous.watermarks.get(source)
-                    && let (Some(old_t), Some(new_t)) = (parse_utc(old), parse_utc(mark))
-                    && new_t < old_t
-                {
-                    audit = Some(json!({
-                        "kind": "watermark_rewound",
-                        "source": source,
-                        "previous": old,
-                        "observed": mark,
-                    }));
-                }
-            }
-        }
+        let mut audit = Vec::new();
         if let Some(correction) = late_correction {
             let action = correction
                 .get("action")
@@ -361,7 +385,7 @@ impl ControlState {
             if action != "correction" && action != "branch" {
                 return Err(ControlError::Invalid("late_correction"));
             }
-            audit = Some(json!({
+            audit.push(json!({
                 "kind": "late_data",
                 "action": action,
                 "source": correction.get("source"),
@@ -369,6 +393,24 @@ impl ControlState {
                 "observed": correction.get("observed"),
                 "note": "original run facts are not rewritten",
             }));
+        }
+        for source in &required_sources {
+            let Some(mark) = watermarks.get(source) else {
+                continue;
+            };
+            if let Some(old) = self.follow_watermark_high_water.get(source)
+                && parse_utc(mark) < parse_utc(old)
+            {
+                audit.push(json!({
+                    "kind": "watermark_rewound",
+                    "source": source,
+                    "previous": old,
+                    "observed": mark,
+                }));
+            } else {
+                self.follow_watermark_high_water
+                    .insert(source.clone(), mark.clone());
+            }
         }
 
         let mut follow = FollowState {
@@ -380,13 +422,16 @@ impl ControlState {
             safe_cutoff_utc: None,
             follow_lag_seconds: None,
         };
+        self.arm(mono_now_ms);
         if let Some(host) = host_utc {
             self.refresh_follow(&mut follow, host)?;
+        } else {
+            follow.wait_reason = Some("host_utc_missing".into());
+            self.connection_health = "waiting".into();
         }
         self.mode = Mode::Follow;
         self.pace = None;
         self.follow = Some(follow);
-        self.last_mono_ms = Some(mono_now_ms);
         Ok(audit)
     }
 
@@ -394,110 +439,105 @@ impl ControlState {
         &mut self,
         follow: &mut FollowState,
         host_utc: &str,
-    ) -> Result<(), ControlError> {
+    ) -> Result<Option<u64>, ControlError> {
         let host = parse_utc(host_utc).ok_or(ControlError::Invalid("host_utc"))?;
         let anchor = parse_utc(&follow.utc_anchor).ok_or(ControlError::Invalid("utc_anchor"))?;
-        match follow_safe_cutoff(
-            host,
-            follow.safety_margin_seconds,
-            &follow.required_sources,
-            &follow.watermarks,
-        ) {
-            Ok(cutoff) => {
-                follow.safe_cutoff_utc = Some(cutoff.to_rfc3339());
+        self.business_freshness = None;
+        follow.safe_cutoff_utc = None;
+        follow.follow_lag_seconds = None;
+
+        let rewound = follow.required_sources.iter().any(|source| {
+            follow
+                .watermarks
+                .get(source)
+                .zip(self.follow_watermark_high_water.get(source))
+                .is_some_and(|(now, high)| parse_utc(now) < parse_utc(high))
+        });
+        let safe_target = if rewound {
+            Err("watermark_rewound")
+        } else {
+            follow_safe_cutoff(
+                host,
+                follow.safety_margin_seconds,
+                &follow.required_sources,
+                &follow.watermarks,
+            )
+            .and_then(|cutoff| minutes_from_anchor(anchor, cutoff).map(|target| (cutoff, target)))
+        };
+        match safe_target {
+            Ok((cutoff, target)) => {
+                let cutoff_time = cutoff.to_rfc3339();
+                follow.wait_reason = None;
+                follow.safe_cutoff_utc = Some(cutoff_time.clone());
                 follow.follow_lag_seconds = Some(host.signed_duration_since(cutoff).num_seconds());
-                match minutes_from_anchor(anchor, cutoff) {
-                    Ok(candidate) => {
-                        follow.wait_reason = None;
-                        self.raise_target(candidate);
-                        self.connection_health = "ok".into();
-                        self.business_freshness = Some(json!({
-                            "kind": "follow_safe_cutoff",
-                            "safe_cutoff_utc": cutoff.to_rfc3339(),
-                        }));
-                    }
-                    Err("before_start") => {
-                        follow.wait_reason = Some("before_start".into());
-                        self.connection_health = "waiting".into();
-                    }
-                    Err(_) => {
-                        follow.wait_reason = Some("verify".into());
-                        self.connection_health = "degraded".into();
-                    }
+                self.raise_target(target);
+                self.connection_health = "ok".into();
+                self.business_freshness = Some(json!({
+                    "kind": "follow_safe_cutoff",
+                    "safe_cutoff_utc": cutoff_time,
+                }));
+                Ok(Some(target))
+            }
+            Err(reason) => {
+                follow.wait_reason = Some(reason.into());
+                self.connection_health = match reason {
+                    "watermark_rewound" | "missing_watermark" | "before_start" => "waiting",
+                    _ => "degraded",
                 }
-            }
-            Err("missing_watermark") => {
-                follow.wait_reason = Some("missing_watermark".into());
-                follow.safe_cutoff_utc = None;
-                follow.follow_lag_seconds = None;
-                self.connection_health = "waiting".into();
-            }
-            Err(_) => {
-                follow.wait_reason = Some("verify".into());
-                self.connection_health = "degraded".into();
+                .into();
+                Ok(None)
             }
         }
-        Ok(())
     }
 
-    /// Compute the next scheduled target without committing DES minutes.
+    /// Return the current advance ceiling separately from the reported high-water target.
     pub(crate) fn schedule_tick(
         &mut self,
         mono_now_ms: u64,
         host_utc: Option<&str>,
         committed_minute: u64,
-    ) -> Result<(), ControlError> {
-        // Skew / restart: monotonic going backwards must not rewind or auto-backfill.
-        if self
-            .last_mono_ms
-            .is_some_and(|previous| mono_now_ms < previous)
-        {
-            if let Some(pace) = &mut self.pace {
-                pace.minute_base = self.target_minute.max(committed_minute);
-                pace.mono_start_ms = mono_now_ms;
-            }
-            self.last_mono_ms = Some(mono_now_ms);
+    ) -> Result<Option<u64>, ControlError> {
+        self.raise_target(committed_minute);
+        if self.mode == Mode::Independent {
+            return Ok(None);
+        }
+        if !self.valid_clock(mono_now_ms) {
+            self.controller_instance = None;
             self.connection_health = "restart_guard".into();
-            return Ok(());
+            self.business_freshness = None;
+            if let Some(follow) = &mut self.follow {
+                follow.wait_reason = Some("restart_guard".into());
+                follow.safe_cutoff_utc = None;
+                follow.follow_lag_seconds = None;
+            }
+            return Ok(None);
         }
         self.last_mono_ms = Some(mono_now_ms);
 
-        match self.mode {
-            Mode::Independent => Ok(()),
-            Mode::Pace => {
-                let Some(segment) = &self.pace else {
-                    return Ok(());
-                };
-                let candidate = paced_target_minute(segment, mono_now_ms);
-                self.raise_target(candidate.max(committed_minute));
-                Ok(())
+        if let Some(segment) = &self.pace {
+            if segment.paused {
+                return Ok(None);
             }
-            Mode::Follow => {
-                let host =
-                    host_utc.ok_or(ControlError::Code("FOLLOW_HOST_UTC_REQUIRED", "host_utc"))?;
-                let mut follow = self
-                    .follow
-                    .clone()
-                    .ok_or(ControlError::Code("FOLLOW_NOT_CONFIGURED", "run_id"))?;
-                // Detect watermark going backward vs prior observation during tick.
-                if let Some(previous) = self.follow.as_ref() {
-                    for (source, mark) in &follow.watermarks {
-                        if let Some(old) = previous.watermarks.get(source)
-                            && let (Some(old_t), Some(new_t)) = (parse_utc(old), parse_utc(mark))
-                            && new_t < old_t
-                        {
-                            follow.wait_reason = Some("watermark_rewound".into());
-                            self.connection_health = "waiting".into();
-                            self.follow = Some(follow);
-                            return Ok(());
-                        }
-                    }
-                }
-                self.refresh_follow(&mut follow, host)?;
-                self.follow = Some(follow);
-                Ok(())
-            }
+            let candidate = paced_target_minute(segment, mono_now_ms);
+            self.raise_target(candidate);
+            return Ok(Some(candidate));
         }
+        let mut follow = self
+            .follow
+            .take()
+            .ok_or(ControlError::Code("FOLLOW_NOT_CONFIGURED", "run_id"))?;
+        let ceiling = if let Some(host) = host_utc {
+            self.refresh_follow(&mut follow, host)?
+        } else {
+            follow.wait_reason = Some("host_utc_missing".into());
+            follow.safe_cutoff_utc = None;
+            follow.follow_lag_seconds = None;
+            self.business_freshness = None;
+            self.connection_health = "waiting".into();
+            None
+        };
+        self.follow = Some(follow);
+        Ok(ceiling)
     }
 }
 
@@ -628,13 +668,23 @@ mod tests {
         state.apply_pace(0, 10.0, false, 0).unwrap();
         state.schedule_tick(120_000, None, 0).unwrap();
         assert_eq!(state.target_minute, 20);
-        // Process restart: mono clock resets lower than last observation.
-        state.schedule_tick(1_000, None, 5).unwrap();
+        assert_eq!(state.schedule_tick(1_000, None, 5).unwrap(), None);
         assert_eq!(state.target_minute, 20);
         assert_eq!(state.connection_health, "restart_guard");
-        // Without auto-backfill, short elapsed after re-arm stays at high water.
-        state.schedule_tick(2_000, None, 5).unwrap();
+        assert_eq!(state.schedule_tick(2_000, None, 5).unwrap(), None);
+        state.apply_pace(2_000, 10.0, false, 5).unwrap();
+        assert_eq!(state.schedule_tick(2_000, None, 5).unwrap(), Some(5));
         assert_eq!(state.target_minute, 20);
+    }
+
+    #[test]
+    fn rate_change_samples_previous_segment_between_ticks() {
+        let mut state = ControlState::default();
+        state.apply_pace(0, 10.0, false, 0).unwrap();
+        state.apply_pace(60_000, 5.0, false, 0).unwrap();
+        assert_eq!(state.schedule_tick(120_000, None, 0).unwrap(), Some(15));
+        state.clear_to_independent(120_000);
+        assert_eq!(state.schedule_tick(120_000, None, 0).unwrap(), None);
     }
 
     #[test]

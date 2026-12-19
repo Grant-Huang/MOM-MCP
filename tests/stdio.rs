@@ -23559,6 +23559,31 @@ async fn p25_59_pace_and_follow_control() {
             5
         );
 
+        let paused_with_backlog = call(
+            &host,
+            "set_run_pace",
+            json!({"run_id":run,"mono_now_ms":120_000,"rate":10.0,"paused":true}),
+        )
+        .await;
+        assert_eq!(paused_with_backlog["target_minute"], 20);
+        let held_with_backlog = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":120_000,"max_minutes":20}),
+        )
+        .await;
+        assert_eq!(
+            held_with_backlog["committed_minute"], 5,
+            "{held_with_backlog}"
+        );
+        let resumed = call(
+            &host,
+            "set_run_pace",
+            json!({"run_id":run,"mono_now_ms":120_000,"rate":10.0,"paused":false}),
+        )
+        .await;
+        assert_eq!(resumed["control"]["pace"]["minute_base"], 20, "{resumed}");
+
         let catch_up = call(
             &host,
             "tick_run_control",
@@ -23616,7 +23641,7 @@ async fn p25_59_pace_and_follow_control() {
         let after_restart = call(
             &restarted,
             "tick_run_control",
-            json!({"run_id":run,"mono_now_ms":500,"max_minutes":10}),
+            json!({"run_id":run,"mono_now_ms":900_000,"max_minutes":10}),
         )
         .await;
         assert_eq!(after_restart["target_minute"], 25, "{after_restart}");
@@ -23701,6 +23726,44 @@ async fn p25_59_pace_and_follow_control() {
         )
         .await;
         assert_eq!(audited["ok"], true, "{audited}");
+        let host_behind = call(
+            &restarted,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":1_400,"max_minutes":20,
+                   "host_utc":"2026-01-01T11:31:00Z"}),
+        )
+        .await;
+        assert_eq!(host_behind["committed_minute"], 30, "{host_behind}");
+        assert_eq!(host_behind["target_minute"], 40);
+
+        let rewound = call(
+            &restarted,
+            "set_run_follow",
+            json!({"run_id":run,"mono_now_ms":1_500,
+                   "utc_anchor":"2026-01-01T11:00:00Z","safety_margin_seconds":60,
+                   "required_sources":["mes","odoo"],
+                   "watermarks":{"mes":"2026-01-01T11:50:00Z","odoo":"2026-01-01T11:35:00Z"},
+                   "host_utc":"2026-01-01T12:00:00Z"}),
+        )
+        .await;
+        assert_eq!(
+            rewound["control"]["follow"]["wait_reason"], "watermark_rewound",
+            "{rewound}"
+        );
+        let blocked = call(
+            &restarted,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":1_600,"max_minutes":20,
+                   "host_utc":"2026-01-01T12:00:00Z"}),
+        )
+        .await;
+        assert_eq!(
+            blocked["control"]["follow"]["wait_reason"], "watermark_rewound",
+            "{blocked}"
+        );
+        assert_eq!(blocked["committed_minute"], 30);
+        assert!(blocked["business_freshness"].is_null(), "{blocked}");
+
         let with_audit = call(
             &reader,
             "read_run_control_status",
