@@ -26168,3 +26168,163 @@ async fn p25_71_quality_yield_keeps_default_card_and_read_only_scope() {
             .any(|gap| gap == "opportunities")
     );
 }
+
+#[tokio::test]
+async fn p25_72_quality_measurements_keep_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quality-measurements.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled = wa_automatic_rework_definition("wa-quality-measurements");
+    let inspection = &mut sampled["manufacturing"]["automatic_inspection"];
+    inspection["reject_every"] = Value::Null;
+    inspection["quality_facts"]["sampling_v1"] =
+        json!({"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false});
+    let registered = register_definition(&db, sampled);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let bare = wa_automatic_rework_definition("wa-quality-measurements-bare");
+    let registered = register_definition(&db, bare);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let sampled_run = open(&host, "wa-quality-measurements").await;
+    let bare_run = open(&host, "wa-quality-measurements-bare").await;
+    for minute in 1..=40 {
+        for run in [&sampled_run, &bare_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.quality.read_measurements","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &sampled_run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &sampled_run,
+        &[site.as_slice(), &["--world-quality-measurements"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let declared = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.quality.read_measurements")
+        .unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "quality_measurements@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+    assert_eq!(declared["analysis"]["pagination"], "next_offset");
+
+    let empty = query(&enabled, json!({"from_minute":0,"to_minute":1})).await;
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert_eq!(empty["data"]["measurement_count"], 0);
+    assert_eq!(empty["data"]["coverage"], "NO_MEASUREMENT_IN_WINDOW");
+
+    let first = query(
+        &enabled,
+        json!({"characteristic":"diameter","limit":50,"unit":"um"}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["committed_minute"], 40);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    let specs = first["data"]["specs"].as_array().unwrap();
+    assert!(
+        specs
+            .iter()
+            .any(|spec| spec["spec_revision"] == 1 && spec["upper"] == 10020.0)
+    );
+    let series = first["data"]["series"].as_array().unwrap();
+    assert!(!series.is_empty());
+    assert!(series.windows(2).all(|pair| {
+        pair[0]["minute"].as_u64() < pair[1]["minute"].as_u64()
+            || (pair[0]["minute"] == pair[1]["minute"]
+                && pair[0]["sample_id"].as_str() <= pair[1]["sample_id"].as_str())
+    }));
+    let converted = query(
+        &enabled,
+        json!({"characteristic":"diameter","limit":1,"unit":"mm"}),
+    )
+    .await;
+    let recorded = converted["data"]["series"][0]["recorded_value"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (converted["data"]["series"][0]["value"].as_f64().unwrap() - recorded / 1000.0).abs()
+            < 1e-12
+    );
+    assert_eq!(converted["data"]["merged"]["unit"], "mm");
+    let components = &first["data"]["msa"]["components"];
+    assert_eq!(first["data"]["msa"]["method"], "anova_crossed");
+    assert_eq!(first["data"]["msa"]["record_count"], 60);
+    assert!((components["repeatability_variance"].as_f64().unwrap() - 1.95).abs() < 1e-9);
+    let again = query(
+        &enabled,
+        json!({"characteristic":"diameter","limit":50,"unit":"um"}),
+    )
+    .await;
+    assert_eq!(again["data"], first["data"]);
+    assert_eq!(
+        query(&enabled, json!({"from_minute":10,"to_minute":10})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        query(&enabled, json!({"unit":"inch"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    let bare_enabled = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-quality-measurements"]].concat(),
+    )
+    .await;
+    let missing = query(&bare_enabled, json!({})).await;
+    assert_eq!(missing["ok"], true, "{missing}");
+    assert!(missing["data"]["measurement_count"].is_null());
+    assert_eq!(missing["data"]["coverage"], "BINARY_INSPECTION_ONLY");
+    assert!(missing["data"]["series"].as_array().unwrap().is_empty());
+}

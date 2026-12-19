@@ -25,6 +25,7 @@ mod production_settings;
 mod quality;
 mod quality_analysis;
 mod quality_facts;
+mod quality_measurements;
 mod quality_yield;
 mod receipt_reversals;
 mod reconciliation;
@@ -103,6 +104,9 @@ struct DesktopArgs {
     /// Publish defect Pareto, DPU, DPMO and rolled throughput yield reads.
     #[arg(long = "world-quality-yield", requires = "db")]
     quality_yield: bool,
+    /// Publish continuous measurement series, specification segments and Gage R&R.
+    #[arg(long = "world-quality-measurements", requires = "db")]
+    quality_measurements: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -117,6 +121,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             shift_attainment: value.shift_attainment,
             equipment_losses: value.equipment_losses,
             quality_yield: value.quality_yield,
+            quality_measurements: value.quality_measurements,
         }
     }
 }

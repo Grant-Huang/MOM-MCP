@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, QUALITY_YIELD, SHIFT_ATTAINMENT,
-    SHIFT_CAPACITY,
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, LEAN_VALUE_STREAM, QUALITY_MEASUREMENTS, QUALITY_YIELD,
+    SHIFT_ATTAINMENT, SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -19,6 +19,7 @@ pub fn attach(operation: &mut Value) {
         && id != SHIFT_ATTAINMENT
         && id != EQUIPMENT_LOSSES
         && id != QUALITY_YIELD
+        && id != QUALITY_MEASUREMENTS
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -84,6 +85,7 @@ fn question(id: &str) -> &'static str {
         SHIFT_ATTAINMENT => "该产线班次的计划达成、小时进度和交付偏差是什么",
         EQUIPMENT_LOSSES => "窗口内设备效率损失、故障恢复和未恢复事件是什么",
         QUALITY_YIELD => "窗口内缺陷分布、DPU、DPMO 和可比工序滚动良率是什么",
+        QUALITY_MEASUREMENTS => "窗口内连续测量、规格分段和量具研究是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -94,6 +96,7 @@ fn grain(id: &str) -> &'static str {
         LEAN_VALUE_STREAM => "站点与查询窗口",
         EQUIPMENT_LOSSES => "站点、设备和查询窗口",
         QUALITY_YIELD => "站点、工序、设备和查询窗口",
+        QUALITY_MEASUREMENTS => "站点、特性、工单和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"
@@ -130,6 +133,24 @@ fn evidence(id: &str) -> Value {
             "path": "personnel",
             "missing": "omitted_or_null",
             "null_means": "未登记班组人数或资格时不把产能当成已核实"
+        }));
+    }
+    if id == QUALITY_MEASUREMENTS {
+        rules.push(json!({
+            "path": "merged",
+            "missing": null,
+            "null_means": "缺少单位或单位不能追溯转换时不合并测量"
+        }));
+        rules.push(json!({
+            "path": "msa.components",
+            "missing": null,
+            "null_means": "研究不平衡，或缺少试次、评价人、校准信息时只保留原始记录"
+        }));
+        rules.push(json!({
+            "path": "measurement_count",
+            "missing": null,
+            "null_means": "只有二值检验、没有连续读数时不从合格标志反推",
+            "zero_is_measured": true
         }));
     }
     if id == QUALITY_YIELD {
