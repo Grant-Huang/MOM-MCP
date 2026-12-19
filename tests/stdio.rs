@@ -23782,3 +23782,365 @@ async fn p25_59_pace_and_follow_control() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn p25_60_five_domain_template_covers_desktop_reads() {
+    use mom_mcp::mes_world::DESKTOP_OPERATIONS;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("five-domain.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let mut without_stages = definition.clone();
+    without_stages["scenario_id"] = json!("wa-five-domain-no-stages");
+    without_stages["work_order_stages"] = json!(false);
+    let registered = register_definition(&db, without_stages);
+    assert!(registered.status.success(), "{registered:?}");
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-five-domain").await;
+    let sparse = open(&host, "wa-five-domain-no-stages").await;
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+        "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+            "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
+    for minute in 1..=36 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let flags = [
+        "--world-equipment-analysis",
+        "--world-quality-analysis",
+        "--world-warehouse-analysis",
+        "--world-planning-analysis",
+        "--world-lean-analysis",
+    ];
+    let full = connect_mes_world(&db, &run, &[site.as_slice(), &flags].concat()).await;
+    let card = call(&full, "world.describe", json!({})).await;
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    for entry in DESKTOP_OPERATIONS {
+        let op = ops.iter().find(|op| op["id"] == entry.id).unwrap();
+        assert_eq!(op["status"], "enabled", "{op}");
+    }
+    let wip = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.planning.read_orders","arguments":{"view":"work_in_process"}}),
+    )
+    .await;
+    let order = wip["data"]["items"][0]["work_order"].clone();
+    assert!(order.as_str().is_some(), "{wip}");
+    for (operation, arguments) in [
+        ("mes.equipment.read_overview", json!({"from_minute":0})),
+        (
+            "mes.equipment.read_state_intervals",
+            json!({"from_minute":0}),
+        ),
+        ("mes.quality.read_overview", json!({"from_minute":0})),
+        ("mes.quality.read_cohort", json!({"from_minute":0})),
+        ("mes.quality.read_disposition_queue", json!({})),
+        ("mes.quality.read_observation", json!({"work_order":order})),
+        ("mes.quality.read_batch_impact", json!({})),
+        ("mes.warehouse.read_overview", json!({})),
+        ("mes.warehouse.read_stock_position", json!({})),
+        (
+            "mes.warehouse.read_inventory_window",
+            json!({"from_minute":0}),
+        ),
+        (
+            "mes.warehouse.read_material_readiness",
+            json!({"work_order":order}),
+        ),
+        ("mes.warehouse.read_inventory_cycle_count", json!({})),
+        ("mes.planning.read_overview", json!({})),
+        (
+            "mes.planning.read_orders",
+            json!({"view":"work_in_process"}),
+        ),
+        ("mes.planning.read_changes", json!({"work_order":order})),
+        ("mes.production.read_trend", json!({"after_minute":0})),
+        ("mes.lean.read_overview", json!({})),
+        ("mes.lean.read_work_order_flow", json!({"work_order":order})),
+    ] {
+        let response = call(
+            &full,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await;
+        assert_eq!(response["ok"], true, "{operation}: {response}");
+        assert_eq!(response["data"]["time_base"], "run_virtual_minute");
+    }
+    let quality = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        quality["data"]["rework"]["coverage"],
+        "AUTOMATIC_FINAL_INSPECTION"
+    );
+    assert!(quality["data"]["rework"]["attempts"].as_u64().unwrap() > 0);
+    let counts = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{}}),
+    )
+    .await;
+    assert_eq!(counts["data"]["items"][0]["count_id"], "RAW-COUNT");
+    let window = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_window","arguments":{"from_minute":0}}),
+    )
+    .await;
+    let rows = window["data"]["items"].as_array().unwrap();
+    assert!(!rows.is_empty(), "{window}");
+    assert!(
+        rows.iter().all(|row| row["window"]["book_variance"] == "0"),
+        "{window}"
+    );
+    let flow = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.lean.read_work_order_flow","arguments":{"work_order":order}}),
+    )
+    .await;
+    assert!(
+        flow["data"]["flow"]["segments"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{flow}"
+    );
+    assert!(
+        flow["data"]["flow"]["by_activity_minutes"].is_object(),
+        "{flow}"
+    );
+    let capacity = call(
+        &full,
+        "world.query",
+        json!({"operation":"mes.production.read_shift_capacity_snapshot",
+            "arguments":{"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"}}),
+    )
+    .await;
+    assert_eq!(capacity["ok"], true, "{capacity}");
+    let listed = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"list_work_orders","arguments":{}}),
+    )
+    .await;
+    assert!(
+        listed["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|order| order["status"] == "complete"),
+        "{listed}"
+    );
+
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({"run_id":run,"expected_committed_minute":36,
+            "expected_event_cursor":status["event_cursor"],
+            "expected_business_cursor":status["cursor"],
+            "idempotency_key":"five-domain-save"}),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let fork = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":saved["snapshot_id"],"idempotency_key":"five-domain-fork"}),
+    )
+    .await;
+    assert_eq!(fork["ok"], true, "{fork}");
+    let restored =
+        connect_mes_world(&db, &fork["run_id"], &[site.as_slice(), &flags].concat()).await;
+    let restored_quality = call(
+        &restored,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        restored_quality["data"]["rework"]["attempts"],
+        quality["data"]["rework"]["attempts"]
+    );
+    let restored_counts = call(
+        &restored,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{}}),
+    )
+    .await;
+    assert_eq!(restored_counts["data"]["items"], counts["data"]["items"]);
+
+    let mut without_warehouse = definition.clone();
+    without_warehouse["scenario_id"] = json!("wa-five-domain-no-warehouse");
+    without_warehouse
+        .as_object_mut()
+        .unwrap()
+        .remove("warehouse_plan");
+    assert!(register_definition(&db, without_warehouse).status.success());
+    let mut without_rework = definition.clone();
+    without_rework["scenario_id"] = json!("wa-five-domain-no-rework");
+    without_rework["manufacturing"]["automatic_inspection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("quality_facts");
+    assert!(register_definition(&db, without_rework).status.success());
+
+    let warehouse_run = open(&host, "wa-five-domain-no-warehouse").await;
+    let warehouse_world =
+        connect_mes_world(&db, &warehouse_run, &[site.as_slice(), &flags].concat()).await;
+    let warehouse_card = call(&warehouse_world, "world.describe", json!({})).await;
+    let warehouse_op = warehouse_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "mes.warehouse.read_overview")
+        .unwrap();
+    assert_eq!(warehouse_op["status"], "not_connected", "{warehouse_op}");
+    let warehouse_denied = call(
+        &warehouse_world,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(
+        warehouse_denied["code"], "UNSUPPORTED_CAPABILITY",
+        "{warehouse_denied}"
+    );
+
+    let rework_run = open(&host, "wa-five-domain-no-rework").await;
+    let created = call(
+        &host,
+        "call_tool",
+        json!({"run_id":rework_run,"name":"create_item",
+            "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+                "expected_cursor":0,"idempotency_key":"rework-product"}}),
+    )
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    for minute in 1..=36 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":rework_run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let rework_world =
+        connect_mes_world(&db, &rework_run, &[site.as_slice(), &flags].concat()).await;
+    let missing_rework = call(
+        &rework_world,
+        "world.query",
+        json!({"operation":"mes.quality.read_overview","arguments":{"from_minute":0}}),
+    )
+    .await;
+    assert_eq!(
+        missing_rework["data"]["rework"]["coverage"], "REWORK_FACTS_UNAVAILABLE",
+        "{missing_rework}"
+    );
+    assert!(missing_rework["data"]["rework"]["quantity"].is_null());
+    assert!(missing_rework["data"]["rework"]["attempts"].is_null());
+
+    let lean_only = connect_mes_world(
+        &db,
+        &sparse,
+        &[site.as_slice(), &["--world-lean-analysis"]].concat(),
+    )
+    .await;
+    let lean_card = call(&lean_only, "world.describe", json!({})).await;
+    let lean_op = lean_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "mes.lean.read_overview")
+        .unwrap();
+    assert_eq!(lean_op["status"], "not_connected", "{lean_op}");
+    let denied = call(
+        &lean_only,
+        "world.query",
+        json!({"operation":"mes.lean.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(denied["code"], "UNSUPPORTED_CAPABILITY", "{denied}");
+
+    let unauthorized = connect_mes_world(
+        &db,
+        &run,
+        &[
+            site.as_slice(),
+            &[
+                "--world-equipment-analysis",
+                "--world-quality-analysis",
+                "--world-warehouse-analysis",
+                "--world-planning-analysis",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    let auth_card = call(&unauthorized, "world.describe", json!({})).await;
+    let auth_op = auth_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "mes.lean.read_overview")
+        .unwrap();
+    assert_eq!(auth_op["status"], "not_connected", "{auth_op}");
+    let auth_denied = call(
+        &unauthorized,
+        "world.query",
+        json!({"operation":"mes.lean.read_overview","arguments":{}}),
+    )
+    .await;
+    assert_eq!(
+        auth_denied["code"], "UNSUPPORTED_CAPABILITY",
+        "{auth_denied}"
+    );
+}

@@ -26,6 +26,8 @@ jobs:
       - run: npm run acceptance -- P25
       - name: Verify world binding isolation
         run: python3 -B scripts/check_world_adapter.py
+      - name: Verify the five-domain manufacturing template
+        run: python3 -B scripts/run_five_domain_template.py verify
       - name: Verify the World Workspace and source diagnostics
         run: node scripts/check-world-workspace.mjs
       - name: Verify preheat receipts and workbench evidence

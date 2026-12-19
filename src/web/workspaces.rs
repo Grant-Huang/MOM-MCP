@@ -3,6 +3,7 @@ use axum::{Json, Router, http::header, middleware, routing::get};
 use serde_json::{Value, json};
 
 const SCENARIO: &str = include_str!("../../fixtures/wa-cnc.json");
+const FIVE_DOMAIN: &str = include_str!("../../fixtures/wa-five-domain.json");
 
 pub(super) fn router(ui: super::Ui) -> Router {
     Router::new()
@@ -44,6 +45,21 @@ pub(super) fn router(ui: super::Ui) -> Router {
             }),
         )
         .route(
+            "/modeling/templates/wa-five-domain.json",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            "attachment; filename=wa-five-domain.json",
+                        ),
+                    ],
+                    FIVE_DOMAIN,
+                )
+            }),
+        )
+        .route(
             "/system",
             get(move || async move {
                 ui.page(
@@ -72,6 +88,8 @@ pub(super) fn router(ui: super::Ui) -> Router {
 
 fn capabilities(ui: super::Ui) -> Json<Value> {
     let scenario: Value = serde_json::from_str(SCENARIO).expect("registered W-A scenario");
+    let five_domain: Value =
+        serde_json::from_str(FIVE_DOMAIN).expect("registered five-domain W-A scenario");
     Json(json!({
         "workspace": {"world": true, "modeling": true, "lab": true},
         "settings": ui.settings,
@@ -84,5 +102,19 @@ fn capabilities(ui: super::Ui) -> Json<Value> {
             "flow": scenario["production_flow"],
             "rules": scenario["event_rules"],
         },
+        "templates": [
+            {
+                "scenario_id": scenario["scenario_id"],
+                "version": scenario["version"],
+                "title": scenario["title"],
+                "download": "/modeling/template.json",
+            },
+            {
+                "scenario_id": five_domain["scenario_id"],
+                "version": five_domain["version"],
+                "title": five_domain["title"],
+                "download": "/modeling/templates/wa-five-domain.json",
+            },
+        ],
     }))
 }
