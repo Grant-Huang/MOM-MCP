@@ -44,3 +44,5 @@ Use the current workspace routes in docs/ANALYSIS_WORKBENCH_DESIGN.md for naviga
 Use fixtures/wa-five-domain.json for the versioned five-domain W-A template. Run python3 -B scripts/run_five_domain_template.py verify before delivery. The command registers an isolated run and does not publish it.
 
 Configure five-domain generation rules on the modeling versions page. Run node scripts/check-modeling-rules.mjs before delivery. Registering a scenario version does not change the MCP publication.
+
+Preview five-domain readiness in the simulation laboratory before freezing an experiment. Run node scripts/check-lab-preflight.mjs before delivery. Preflight does not authorize desktops or advance a run.

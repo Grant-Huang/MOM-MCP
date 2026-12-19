@@ -16,12 +16,14 @@ use super::{Job, Membership, Plan, Workbench, internal, read_json, write_json};
 use crate::settings::Settings;
 
 const SCENARIO: &str = include_str!("../../fixtures/wa-weekly-analysis.json");
+const FIVE_DOMAIN: &str = include_str!("../../fixtures/wa-five-domain.json");
 const START: &str = "2030-01-01T06:00:00Z";
 
 #[derive(Clone)]
 struct Lab {
     workbench: Workbench,
     settings: Option<Settings>,
+    db: std::path::PathBuf,
 }
 
 #[derive(Debug)]
@@ -64,6 +66,16 @@ struct Definition {
     minutes: u32,
     seed: u32,
     initial_stock: u32,
+    #[serde(default)]
+    targets: Vec<String>,
+    #[serde(default = "complete_coverage")]
+    coverage: String,
+    #[serde(default)]
+    preview_fingerprint: Option<String>,
+}
+
+fn complete_coverage() -> String {
+    "complete".into()
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -72,6 +84,10 @@ struct Frozen {
     settings: Value,
     scenario: Value,
     model_version: String,
+    #[serde(default)]
+    preflight: Value,
+    #[serde(default)]
+    preview_fingerprint: String,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -102,6 +118,7 @@ pub(super) fn router(
     workbench: Workbench,
     settings: Option<Settings>,
     ui: crate::web::Ui,
+    db: std::path::PathBuf,
 ) -> Router {
     Router::new()
         .route(
@@ -126,6 +143,7 @@ pub(super) fn router(
         )
         .route("/api/experiments", get(list).post(create))
         .route("/api/experiments/versions", get(versions))
+        .route("/api/experiments/scenarios", get(scenarios))
         .route("/api/experiments/preview", post(preview))
         .route("/api/experiments/{id}", get(detail))
         .route("/api/experiments/{id}/archive", post(archive))
@@ -135,6 +153,7 @@ pub(super) fn router(
         .with_state(Lab {
             workbench,
             settings,
+            db,
         })
 }
 
@@ -177,10 +196,7 @@ impl Lab {
         if !(1..=super::MOCK_MINUTE_LIMIT).contains(&definition.minutes) {
             return Err(invalid("INVALID_TIME_WINDOW"));
         }
-        let scenario: Value = serde_json::from_str(SCENARIO).map_err(storage)?;
-        if scenario["scenario_id"] != definition.scenario {
-            return Err(invalid("SCENARIO_NOT_AVAILABLE"));
-        }
+        let scenario = resolve_scenario(&self.db, &definition.scenario)?;
         let opening = scenario["manufacturing"]["initial_stock"].as_u64().unwrap();
         if u64::from(definition.initial_stock) == opening || definition.initial_stock > 1_000_000 {
             return Err(invalid("INVALID_STOCK_INTERVENTION"));
@@ -225,11 +241,27 @@ impl Lab {
                 published
             }
         };
+        let preflight = preflight(
+            &scenario,
+            definition.minutes,
+            &definition.targets,
+            &definition.coverage,
+        );
+        let preview_fingerprint = fingerprint(&definition, &scenario, &preflight);
+        if definition
+            .preview_fingerprint
+            .as_ref()
+            .is_some_and(|expected| expected != &preview_fingerprint)
+        {
+            return Err(invalid("STALE_PREVIEW"));
+        }
         Ok(Frozen {
             start: START.into(),
             settings,
             scenario,
             model_version: self.model_version()?,
+            preflight,
+            preview_fingerprint,
         })
     }
 
@@ -329,6 +361,8 @@ async fn list(State(lab): State<Lab>) -> Reply<Vec<Value>> {
 
 async fn preview(State(lab): State<Lab>, Json(definition): Json<Definition>) -> Reply<Value> {
     let input = lab.freeze(&definition)?;
+    let preflight = input.preflight.clone();
+    let preview_fingerprint = input.preview_fingerprint.clone();
     let experiment = Experiment {
         definition,
         input,
@@ -338,7 +372,407 @@ async fn preview(State(lab): State<Lab>, Json(definition): Json<Definition>) -> 
     Ok(Json(json!({
         "baseline":frozen_run(&experiment, Group::Baseline).map_err(storage)?,
         "intervention":frozen_run(&experiment, Group::Intervention).map_err(storage)?,
+        "preflight": preflight,
+        "preview_fingerprint": preview_fingerprint,
     })))
+}
+
+async fn scenarios(State(lab): State<Lab>) -> Reply<Value> {
+    let mut items = vec![
+        json!({"id":"wa-weekly-analysis","title":"W-A 机加工","version":1}),
+        json!({"id":"wa-five-domain","title":"W-A · 五域制造模板","version":1}),
+    ];
+    let _ = crate::scenario::Scenarios::new(lab.db.clone(), None);
+    if let Ok(connection) = rusqlite::Connection::open(&lab.db)
+        && let Ok(mut statement) =
+            connection.prepare("SELECT id, version FROM scenario_definitions ORDER BY id, version")
+        && let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+        })
+    {
+        for row in rows.flatten() {
+            if row.0 != "wa-weekly-analysis" && row.0 != "wa-five-domain" {
+                items.push(
+                    json!({"id": format!("{}@{}", row.0, row.1), "title": row.0, "version": row.1}),
+                );
+            }
+        }
+    }
+    Ok(Json(json!({"scenarios": items})))
+}
+
+fn resolve_scenario(db: &std::path::Path, scenario: &str) -> Result<Value, Error> {
+    if scenario == "wa-weekly-analysis" {
+        return serde_json::from_str(SCENARIO).map_err(storage);
+    }
+    if scenario == "wa-five-domain" {
+        return serde_json::from_str(FIVE_DOMAIN).map_err(storage);
+    }
+    let _ = crate::scenario::Scenarios::new(db.to_path_buf(), None).map_err(storage)?;
+    let (id, version) = scenario
+        .rsplit_once('@')
+        .ok_or_else(|| invalid("SCENARIO_NOT_AVAILABLE"))?;
+    let version: u32 = version
+        .parse()
+        .map_err(|_| invalid("SCENARIO_NOT_AVAILABLE"))?;
+    let connection = rusqlite::Connection::open(db).map_err(storage)?;
+    let source: String = connection
+        .query_row(
+            "SELECT definition FROM scenario_definitions WHERE id=?1 AND version=?2",
+            rusqlite::params![id, version],
+            |row| row.get(0),
+        )
+        .map_err(|_| invalid("SCENARIO_NOT_AVAILABLE"))?;
+    serde_json::from_str(&source).map_err(storage)
+}
+
+fn fingerprint(definition: &Definition, scenario: &Value, preflight: &Value) -> String {
+    let mut input = json!({
+        "scenario": scenario,
+        "scenario_ref": definition.scenario,
+        "minutes": definition.minutes,
+        "seed": definition.seed,
+        "initial_stock": definition.initial_stock,
+        "targets": definition.targets,
+        "coverage": definition.coverage,
+        "preflight": preflight,
+    });
+    input.sort_all_objects();
+    hex(Sha256::digest(serde_json::to_vec(&input).unwrap_or_default()).as_slice())
+}
+
+fn item(id: &str, domain: &str, status: &str, reason: &str, repair: &str) -> Value {
+    json!({"id":id,"domain":domain,"status":status,"reason":reason,"repair":repair})
+}
+
+fn preflight(scenario: &Value, minutes: u32, targets: &[String], coverage: &str) -> Value {
+    let manufacturing = &scenario["manufacturing"];
+    let inspection = &manufacturing["automatic_inspection"];
+    let stages = scenario["work_order_stages"] == true;
+    let warehouse = scenario.get("warehouse_plan").is_some_and(Value::is_object);
+    let counts = scenario["warehouse_plan"]["cycle_counts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let due = scenario["analysis_plan"]["due"]
+        .as_object()
+        .is_some_and(|due| !due.is_empty());
+    let rework = inspection
+        .get("quality_facts")
+        .is_some_and(Value::is_object);
+    let inspection_ready = inspection.is_object();
+    let lead = manufacturing["machining_duration_minutes"]
+        .as_u64()
+        .unwrap_or(0)
+        + manufacturing["assembly_duration_minutes"]
+            .as_u64()
+            .unwrap_or(0)
+        + inspection["duration_minutes"].as_u64().unwrap_or(0);
+    let count_outside = counts
+        .iter()
+        .any(|count| count["minute"].as_u64().unwrap_or(0) >= u64::from(minutes));
+    let mut items = vec![
+        item(
+            "mes.equipment.read_overview",
+            "equipment",
+            "after_run",
+            "设备总览具备制造与工厂结构条件，事件需运行后确认。",
+            "保持工艺设备和班次。",
+        ),
+        item(
+            "mes.equipment.read_state_intervals",
+            "equipment",
+            "after_run",
+            "设备状态区间需运行后确认。",
+            "保持设备事件。",
+        ),
+        item(
+            "mes.quality.read_overview",
+            "quality",
+            if manufacturing.is_object() {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "质量总览依赖制造配置。",
+            "改选带制造流程的场景。",
+        ),
+        item(
+            "mes.quality.read_cohort",
+            "quality",
+            if manufacturing.is_object() {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "质量队列依赖制造配置。",
+            "改选带制造流程的场景。",
+        ),
+        item(
+            "mes.quality.read_disposition_queue",
+            "quality",
+            if manufacturing.is_object() {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "处置队列依赖制造配置。",
+            "改选带制造流程的场景。",
+        ),
+        item(
+            "mes.quality.read_observation",
+            "quality",
+            if manufacturing.is_object() {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "质量观察依赖制造配置。",
+            "改选带制造流程的场景。",
+        ),
+        item(
+            "mes.quality.read_batch_impact",
+            "quality",
+            if manufacturing.is_object() {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "批次影响依赖制造配置。",
+            "改选带制造流程的场景。",
+        ),
+        item(
+            "mes.warehouse.read_overview",
+            "warehouse",
+            if warehouse {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            if warehouse {
+                "仓库总览已配置，收发需运行后确认。"
+            } else {
+                "缺少仓库计划。"
+            },
+            "在建模中补仓库计划和库位。",
+        ),
+        item(
+            "mes.warehouse.read_stock_position",
+            "warehouse",
+            if warehouse { "ready" } else { "missing_config" },
+            if warehouse {
+                "库存余额可按仓库计划读取。"
+            } else {
+                "缺少仓库计划。"
+            },
+            "在建模中补仓库计划。",
+        ),
+        item(
+            "mes.warehouse.read_inventory_window",
+            "warehouse",
+            if warehouse {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            if warehouse {
+                "收发存需运行后确认。"
+            } else {
+                "缺少仓库计划。"
+            },
+            "在建模中补仓库计划。",
+        ),
+        item(
+            "mes.warehouse.read_material_readiness",
+            "warehouse",
+            if warehouse {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            if warehouse {
+                "齐套需运行后确认。"
+            } else {
+                "缺少仓库计划。"
+            },
+            "在建模中补仓库计划。",
+        ),
+        item(
+            "mes.warehouse.read_inventory_cycle_count",
+            "warehouse",
+            if !warehouse {
+                "missing_config"
+            } else if counts.is_empty() {
+                "partial"
+            } else if count_outside {
+                "partial"
+            } else {
+                "after_run"
+            },
+            if !warehouse {
+                "缺少仓库计划。"
+            } else if counts.is_empty() {
+                "仅有余额，没有盘点。"
+            } else if count_outside {
+                "盘点分钟超出模拟周期。"
+            } else {
+                "盘点已配置，结果需运行后确认。"
+            },
+            "补盘点时间和数量，或延长模拟周期。",
+        ),
+        item(
+            "mes.planning.read_overview",
+            "planning",
+            if due { "ready" } else { "missing_config" },
+            if due {
+                "计划总览已配置交期。"
+            } else {
+                "缺少交期。"
+            },
+            "在建模中补工单交期。",
+        ),
+        item(
+            "mes.planning.read_orders",
+            "planning",
+            if due { "after_run" } else { "missing_config" },
+            if due {
+                "在制工单需运行后确认。"
+            } else {
+                "缺少交期。"
+            },
+            "在建模中补工单到达与交期。",
+        ),
+        item(
+            "mes.planning.read_changes",
+            "planning",
+            if due { "after_run" } else { "missing_config" },
+            if due {
+                "计划变更需运行后确认。"
+            } else {
+                "缺少交期。"
+            },
+            "在建模中补交期。",
+        ),
+        item(
+            "mes.production.read_trend",
+            "planning",
+            if due && inspection_ready {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            "生产趋势需要交期和自动终检。",
+            "补交期和自动终检。",
+        ),
+        item(
+            "mes.lean.read_overview",
+            "lean",
+            if stages {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            if stages {
+                "精益总览已启用工单阶段。"
+            } else {
+                "缺少工单阶段。"
+            },
+            "在建模中启用工单阶段。",
+        ),
+        item(
+            "mes.lean.read_work_order_flow",
+            "lean",
+            if stages {
+                "after_run"
+            } else {
+                "missing_config"
+            },
+            if stages {
+                "工单流动需运行后用在制实例确认。"
+            } else {
+                "缺少工单阶段。"
+            },
+            "在建模中启用工单阶段。",
+        ),
+        item(
+            "quality.rework.coverage",
+            "quality",
+            if rework { "ready" } else { "partial" },
+            if rework {
+                "返工覆盖已配置自动终检事实。"
+            } else {
+                "未配置返工事实，质量域仍可读取，返工指标未知。"
+            },
+            "在建模中补返工时长。",
+        ),
+        item(
+            "quality.rework.quantity",
+            "quality",
+            if rework { "after_run" } else { "partial" },
+            if rework {
+                "返工数量需运行后确认。"
+            } else {
+                "缺少返工事实，数量保持未知。"
+            },
+            "补自动返工事实。",
+        ),
+        item(
+            "quality.rework.attempts",
+            "quality",
+            if rework { "after_run" } else { "partial" },
+            if rework {
+                "返工次数需运行后确认。"
+            } else {
+                "缺少返工事实，次数保持未知。"
+            },
+            "补自动返工事实。",
+        ),
+        item(
+            "quality.rework.occupation_minutes",
+            "quality",
+            if rework { "after_run" } else { "partial" },
+            if rework {
+                "返工占用需运行后确认。"
+            } else {
+                "缺少返工事实，占用保持未知。"
+            },
+            "补自动返工事实。",
+        ),
+        item(
+            "quality.first_pass_yield",
+            "quality",
+            if !inspection_ready {
+                "missing_config"
+            } else if u64::from(minutes) < lead {
+                "partial"
+            } else {
+                "after_run"
+            },
+            if !inspection_ready {
+                "缺少自动终检。"
+            } else if u64::from(minutes) < lead {
+                "模拟周期短于首检前置时间，首检分母将为 0。"
+            } else {
+                "首检通过率需运行后确认。"
+            },
+            "延长模拟周期或补自动终检。",
+        ),
+    ];
+    if !targets.is_empty() {
+        items.retain(|entry| {
+            targets.iter().any(|target| entry["id"] == *target)
+                || entry["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("quality."))
+        });
+    }
+    json!({
+        "coverage": coverage,
+        "minutes": minutes,
+        "authorization_unknown": true,
+        "items": items,
+        "note": "模型具备条件不代表已经授权，也不代表窗口内一定产生事件。",
+    })
 }
 
 async fn create(State(lab): State<Lab>, Json(definition): Json<Definition>) -> Reply<Value> {
@@ -350,6 +784,17 @@ async fn create(State(lab): State<Lab>, Json(definition): Json<Definition>) -> R
         }
     } else {
         let input = lab.freeze(&definition)?;
+        if definition.coverage == "complete"
+            && definition.targets.iter().any(|target| {
+                input.preflight["items"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item["id"] == *target && item["status"] == "missing_config")
+                })
+            })
+        {
+            return Err(invalid("PREFLIGHT_BLOCKED"));
+        }
         write_json(
             &path,
             &Experiment {
