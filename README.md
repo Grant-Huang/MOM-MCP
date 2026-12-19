@@ -216,7 +216,7 @@ python3 -B scripts/run_five_domain_template.py verify
 
 只读接入按发现、最小查询和既有错误码分类。服务端不自动重试。用 `python3 -B scripts/check_read_reliability.py` 复跑成功、空集、缺证据、拒绝、未授权、离线、超时和恢复。脱敏样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
 
-以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
+以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。在线 `advance_to` 与离线预热按同一分钟顺序投影仓库、到货、设备和工序事实；投影失败时该分钟整笔回滚。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 
 ```sh
 MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P1 --gate

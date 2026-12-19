@@ -24411,3 +24411,341 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
     .await;
     assert_eq!(rejected["code"], "UNSUPPORTED_CAPABILITY", "{rejected}");
 }
+
+#[tokio::test]
+async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("minute-commit.sqlite");
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-route-revisions.json")).unwrap();
+    definition["scenario_id"] = json!("minute-commit");
+    definition["version"] = json!(1);
+    definition["model_parameters"]["alarm_enabled"] = json!(false);
+    definition["production_flow"] = json!({
+        "workshops":["W-A"],"work_centers":[{"id":"MACH-01","workshop":"W-A"}],
+        "devices":[{"id":"MILL-1","work_center":"MACH-01"}]
+    });
+    definition["order_arrival_template"] = json!("WO-1");
+    definition["event_rules"] = json!([{
+        "event":"work_order_arrival",
+        "delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}
+    }]);
+    assert!(
+        register_definition(&db, definition.clone())
+            .status
+            .success(),
+        "register minute-commit"
+    );
+    let mut revised = definition.clone();
+    revised["version"] = json!(2);
+    revised["title"] = json!("Revised minute commit");
+    assert!(register_definition(&db, revised).status.success());
+    assert!(!register_definition(&db, definition).status.success());
+
+    let (host, mut host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    let open_frozen = json!({"scenario_id":"minute-commit","version":1});
+    let opened = call(&host, "open_scenario", open_frozen.clone()).await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let continuous = opened["run_id"].clone();
+    let observed = call(&host, "open_scenario", open_frozen.clone()).await["run_id"].clone();
+    let segmented = call(&host, "open_scenario", open_frozen.clone()).await["run_id"].clone();
+    let facts = |events: &Value, orders: &Value| {
+        json!({
+            "events": events["events"].as_array().unwrap().iter().map(|event| {
+                json!([event["kind"], event["minute"], event["cursor"]])
+            }).collect::<Vec<_>>(),
+            "orders": orders["orders"].as_array().unwrap().iter().map(|order| {
+                json!([order["work_order"], order["status"]])
+            }).collect::<Vec<_>>(),
+        })
+    };
+    let read_facts = async |run: &Value| {
+        let events = call(&reader, "read_events", json!({"run_id":run,"limit":100})).await;
+        let orders = business(&reader, run, "list_work_orders", json!({})).await;
+        facts(&events, &orders)
+    };
+    let advance = async |run: &Value, minute: i64| {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        receipt
+    };
+
+    let mut arrival_minute = None;
+    for minute in 1..=6 {
+        advance(&continuous, minute).await;
+        let _seen = business(&reader, &observed, "list_work_orders", json!({})).await;
+        assert_eq!(
+            call(&reader, "get_run", json!({"run_id":observed})).await["clock"],
+            minute - 1
+        );
+        advance(&observed, minute).await;
+        if arrival_minute.is_none()
+            && business(
+                &reader,
+                &continuous,
+                "get_work_order",
+                json!({"work_order":"ARRIVAL-1"}),
+            )
+            .await["ok"]
+                == true
+        {
+            arrival_minute = Some(minute);
+            let events = call(
+                &reader,
+                "read_events",
+                json!({"run_id":continuous,"limit":100}),
+            )
+            .await;
+            assert!(
+                events["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "work_order_arrival"
+                        && event["minute"] == minute),
+                "{events}"
+            );
+        }
+    }
+    let arrival_minute = arrival_minute.expect("seeded arrival");
+    assert_eq!(read_facts(&continuous).await, read_facts(&observed).await);
+
+    for minute in 1..=3 {
+        advance(&segmented, minute).await;
+    }
+    host_child.kill().await.unwrap();
+    let (host, _host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    for minute in 4..=6 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":segmented,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let continuous_events = call(
+        &reader,
+        "read_events",
+        json!({"run_id":continuous,"limit":100}),
+    )
+    .await;
+    let segmented_events = call(
+        &reader,
+        "read_events",
+        json!({"run_id":segmented,"limit":100}),
+    )
+    .await;
+    let continuous_orders = business(&reader, &continuous, "list_work_orders", json!({})).await;
+    let segmented_orders = business(&reader, &segmented, "list_work_orders", json!({})).await;
+    assert_eq!(
+        facts(&continuous_events, &continuous_orders),
+        facts(&segmented_events, &segmented_orders)
+    );
+
+    let before = call(&host, "get_run", json!({"run_id":continuous})).await;
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id": continuous,
+            "expected_committed_minute": before["clock"],
+            "expected_event_cursor": before["event_cursor"],
+            "expected_business_cursor": before["cursor"],
+            "idempotency_key": "minute-commit-preheat"
+        }),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let restored = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id": saved["snapshot_id"], "idempotency_key": "minute-commit-restore"}),
+    )
+    .await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let fork = restored["run_id"].clone();
+    for minute in 7..=8 {
+        for run in [&continuous, &fork] {
+            let receipt = call(
+                &host,
+                "advance_to",
+                json!({"run_id": run, "target_minute": minute}),
+            )
+            .await;
+            assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+        }
+    }
+    let continued = call(
+        &reader,
+        "read_events",
+        json!({"run_id":continuous,"after":before["event_cursor"],"limit":100}),
+    )
+    .await;
+    let resumed = call(
+        &reader,
+        "read_events",
+        json!({"run_id":fork,"after":before["event_cursor"],"limit":100}),
+    )
+    .await;
+    let strip = |page: &Value| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| json!([event["kind"], event["minute"]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&continued), strip(&resumed));
+    assert_eq!(
+        business(
+            &reader,
+            &continuous,
+            "get_work_order",
+            json!({"work_order":"ARRIVAL-1"})
+        )
+        .await["status"],
+        business(
+            &reader,
+            &fork,
+            "get_work_order",
+            json!({"work_order":"ARRIVAL-1"})
+        )
+        .await["status"]
+    );
+
+    let frozen = call(&reader, "get_run", json!({"run_id":continuous})).await;
+    assert_eq!(frozen["version"], 1, "{frozen}");
+    let store = rusqlite::Connection::open(&db).unwrap();
+    let original: String = store
+        .query_row(
+            "SELECT definition FROM scenario_definitions WHERE id='minute-commit' AND version=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE scenario_definitions SET definition=?1 WHERE id='minute-commit' AND version=1",
+            [original.replace("Revised", "Changed")],
+        )
+        .unwrap();
+    // The registered text must differ from the snapshot's frozen definition.
+    let mut changed: Value = serde_json::from_str(&original).unwrap();
+    changed["title"] = json!("Changed after freeze");
+    store
+        .execute(
+            "UPDATE scenario_definitions SET definition=?1 WHERE id='minute-commit' AND version=1",
+            [changed.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        call(
+            &host,
+            "open_from_snapshot",
+            json!({"snapshot_id": saved["snapshot_id"], "idempotency_key": "minute-commit-tamper"}),
+        )
+        .await["code"],
+        "SNAPSHOT_INCOMPATIBLE"
+    );
+    store
+        .execute(
+            "UPDATE scenario_definitions SET definition=?1 WHERE id='minute-commit' AND version=1",
+            [&original],
+        )
+        .unwrap();
+
+    let blocked = call(&host, "open_scenario", open_frozen).await["run_id"].clone();
+    for minute in 1..arrival_minute {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id": blocked, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(receipt["ok"], true, "{receipt}");
+    }
+    let held = call(&host, "get_run", json!({"run_id": blocked})).await;
+    store
+        .execute_batch(
+            "CREATE TRIGGER fail_minute_projection
+             BEFORE INSERT ON scenario_created_orders
+             BEGIN
+               SELECT RAISE(ABORT, 'injected projection failure');
+             END;",
+        )
+        .unwrap();
+    let request = CallToolRequestParams::new("advance_to".to_owned()).with_arguments(
+        json!({"run_id": blocked, "target_minute": arrival_minute})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let failed = timeout(WAIT, host.peer().call_tool(request)).await;
+    assert!(
+        failed.is_err()
+            || failed
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .map(|response| response.is_error == Some(true)
+                    || response
+                        .structured_content
+                        .as_ref()
+                        .is_some_and(|body| { body["ok"] == false }))
+                .unwrap_or(true),
+        "projection failure must not commit: {failed:?}"
+    );
+    let after_failure = call(&reader, "get_run", json!({"run_id": blocked})).await;
+    assert_eq!(after_failure["clock"], held["clock"], "{after_failure}");
+    assert_eq!(
+        after_failure["event_cursor"], held["event_cursor"],
+        "{after_failure}"
+    );
+    assert_eq!(after_failure["cursor"], held["cursor"], "{after_failure}");
+    assert_eq!(
+        business(
+            &reader,
+            &blocked,
+            "get_work_order",
+            json!({"work_order":"ARRIVAL-1"})
+        )
+        .await["code"],
+        "WORK_ORDER_NOT_FOUND"
+    );
+    store
+        .execute_batch("DROP TRIGGER fail_minute_projection")
+        .unwrap();
+    let committed = call(
+        &host,
+        "advance_to",
+        json!({"run_id": blocked, "target_minute": arrival_minute}),
+    )
+    .await;
+    assert_eq!(committed["ok"], true, "{committed}");
+    let replayed = call(
+        &host,
+        "advance_to",
+        json!({"run_id": blocked, "target_minute": arrival_minute}),
+    )
+    .await;
+    assert_eq!(replayed, committed);
+    let orders = business(&reader, &blocked, "list_work_orders", json!({})).await;
+    assert_eq!(
+        orders["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|order| order["work_order"] == "ARRIVAL-1")
+            .count(),
+        1,
+        "{orders}"
+    );
+}
