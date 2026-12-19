@@ -42,6 +42,9 @@ pub const QUALITY_MEASUREMENTS_CONTRACT: &str = "quality_measurements@1";
 pub const LOT_GENEALOGY_LABEL: &str = "读取批次谱系与来料绩效";
 pub const LOT_GENEALOGY: &str = "mes.quality.read_lot_genealogy";
 pub const LOT_GENEALOGY_CONTRACT: &str = "lot_genealogy@1";
+pub const QUALITY_SPC_LABEL: &str = "读取控制图、过程能力和同口径对比";
+pub const QUALITY_SPC: &str = "mes.quality.read_spc";
+pub const QUALITY_SPC_CONTRACT: &str = "quality_spc@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -69,6 +72,7 @@ pub struct DesktopDomains {
     pub inventory_operations: bool,
     pub quality_measurements: bool,
     pub lot_genealogy: bool,
+    pub quality_spc: bool,
 }
 
 impl DesktopDomains {
@@ -253,6 +257,7 @@ pub struct Access {
     pub inventory_operations: bool,
     pub quality_measurements: bool,
     pub lot_genealogy: bool,
+    pub quality_spc: bool,
 }
 
 impl Access {
@@ -613,7 +618,7 @@ pub fn extend_run_card(
             json!([
                 {"name":"lot_id","type":"string","required":false,"max_length":128},
                 {"name":"depth","type":"integer","required":false,"min_value":1},
-                {"name":"limit","type":"integer","required":false,"min_value":1},
+                {"name":"limit","type":"integer","required":false,"min_value":2},
                 {"name":"after_edge_id","type":"string","required":false,"max_length":128}
             ]),
             json!([
@@ -631,6 +636,61 @@ pub fn extend_run_card(
         genealogy["produces"] = json!(LOT_GENEALOGY_CONTRACT);
         analysis::attach(&mut genealogy);
         operations.push(genealogy);
+    }
+    if access.quality_spc {
+        let mut spc = operation(
+            site,
+            QUALITY_SPC,
+            QUALITY_SPC_LABEL,
+            "quality_spc",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"baseline_from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"baseline_to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"before_from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"before_to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"after_from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"after_to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"characteristic","type":"string","required":false,"max_length":128},
+                {"name":"operation","type":"string","required":false,"max_length":128},
+                {"name":"equipment_id","type":"string","required":false,"max_length":128},
+                {"name":"work_order","type":"string","required":false,"max_length":128},
+                {"name":"unit","type":"string","required":false,"max_length":16}
+            ]),
+            json!([
+                field(
+                    "chart",
+                    "object",
+                    "按样本结构选择的控制图、中心线、控制限和触发点",
+                    false
+                ),
+                field(
+                    "capability",
+                    "object",
+                    "组内与总体能力指数及限制；不发布合格认证",
+                    false
+                ),
+                field("specification", "object", "规格限；与控制限分列", false),
+                field(
+                    "control_limits",
+                    "object",
+                    "控制限；监控期不重估冻结基线",
+                    false
+                ),
+                field("attributes", "object", "p、np、c、u 属性图", false),
+                field(
+                    "comparison",
+                    "object",
+                    "改善前后同口径对比；口径变更不宣称改善",
+                    true
+                ),
+                field("gaps", "array", "当前回包缺少且未估算的证据", false)
+            ]),
+        );
+        spc["produces"] = json!(QUALITY_SPC_CONTRACT);
+        analysis::attach(&mut spc);
+        operations.push(spc);
     }
     if access.analysis {
         let mut find = operation(
@@ -884,6 +944,7 @@ pub fn inventory_operations_card(site: &str) -> Value {
             inventory_operations: true,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -916,6 +977,7 @@ pub fn lot_genealogy_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: true,
+            quality_spc: false,
         },
         &[],
     );
@@ -948,6 +1010,7 @@ pub fn equipment_losses_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -980,6 +1043,7 @@ pub fn lean_value_stream_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -1012,6 +1076,7 @@ pub fn shift_attainment_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -1044,6 +1109,7 @@ pub fn quality_yield_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -1076,6 +1142,7 @@ pub fn quality_measurements_card(site: &str) -> Value {
             inventory_operations: false,
             quality_measurements: true,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );
@@ -1086,6 +1153,39 @@ pub fn quality_measurements_card(site: &str) -> Value {
         .find(|operation| operation["id"] == QUALITY_MEASUREMENTS)
         .cloned()
         .expect("quality measurements card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
+pub fn quality_spc_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: false,
+            shift_attainment: false,
+            equipment_losses: false,
+            quality_yield: false,
+            inventory_operations: false,
+            quality_measurements: false,
+            quality_spc: true,
+            lot_genealogy: false,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == QUALITY_SPC)
+        .cloned()
+        .expect("quality spc card");
     fields::extend_run_query(&mut operation);
     analysis::attach(&mut operation);
     operation
@@ -1109,6 +1209,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             inventory_operations: false,
             quality_measurements: false,
             lot_genealogy: false,
+            quality_spc: false,
         },
         &[],
     );

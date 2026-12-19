@@ -1617,6 +1617,7 @@ impl Scenarios {
             inventory_operations: requested.inventory_operations,
             quality_measurements: requested.quality_measurements,
             lot_genealogy: requested.lot_genealogy,
+            quality_spc: requested.quality_spc,
         };
         let trend = domains.planning
             && definition
@@ -1889,6 +1890,42 @@ impl Scenarios {
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)
+                }
+            }
+            Read::QualitySpc(selection) => {
+                if definition.manufacturing.is_none() {
+                    return Ok(None);
+                }
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                let invalid_filter = [
+                    selection.characteristic.as_deref(),
+                    selection.operation.as_deref(),
+                    selection.equipment_id.as_deref(),
+                    selection.work_order.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|value| value.is_empty() || value.len() > 128);
+                let invalid_unit = selection
+                    .unit
+                    .as_deref()
+                    .is_some_and(|unit| !crate::quality_measurements::known_unit(unit));
+                if from >= to || to > clock + 1 || invalid_filter || invalid_unit {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let mut result =
+                        crate::quality_spc::compose(events, from, to, clock, &selection);
+                    if result["error"] == "INVALID_ARGUMENT" {
+                        Some(result)
+                    } else {
+                        result["site"] = json!(settings.site());
+                        result["committed_minute"] = json!(clock);
+                        Some(result)
+                    }
                 }
             }
             Read::QualityYield(selection) => {

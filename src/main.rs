@@ -28,6 +28,7 @@ mod quality;
 mod quality_analysis;
 mod quality_facts;
 mod quality_measurements;
+mod quality_spc;
 mod quality_yield;
 mod receipt_reversals;
 mod reconciliation;
@@ -115,6 +116,9 @@ struct DesktopArgs {
     /// Publish lot genealogy, affected scope and incoming quality reads.
     #[arg(long = "world-lot-genealogy", requires = "db")]
     lot_genealogy: bool,
+    /// Publish SPC charts, process capability and same-basis comparison reads.
+    #[arg(long = "world-quality-spc", requires = "db")]
+    quality_spc: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -132,6 +136,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             inventory_operations: value.inventory_operations,
             quality_measurements: value.quality_measurements,
             lot_genealogy: value.lot_genealogy,
+            quality_spc: value.quality_spc,
         }
     }
 }

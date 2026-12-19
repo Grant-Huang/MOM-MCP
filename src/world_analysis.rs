@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     equipment_losses, inventory_operations, lean_value_stream, lot_genealogy, quality_measurements,
-    quality_yield, scenario::Scenarios, shift_attainment, shift_capacity,
+    quality_spc, quality_yield, scenario::Scenarios, shift_attainment, shift_capacity,
 };
 
 pub(crate) const QUERY: &str = "world.query";
@@ -213,6 +213,7 @@ pub(crate) enum Read {
     InventoryOperations(inventory_operations::Selection),
     QualityMeasurements(quality_measurements::Selection),
     LotGenealogy(lot_genealogy::Selection),
+    QualitySpc(quality_spc::Selection),
     LeanValueStream(lean_value_stream::Selection),
     ShiftAttainment(shift_attainment::Selection),
     ShiftCapacity(shift_capacity::Selection),
@@ -320,6 +321,10 @@ fn read_for(
         lot_genealogy::OPERATION if access.lot_genealogy => {
             let args: lot_genealogy::Selection = parse(args)?;
             Some(Read::LotGenealogy(args))
+        }
+        quality_spc::OPERATION if access.quality_spc => {
+            let args: quality_spc::Selection = parse(args)?;
+            Some(Read::QualitySpc(args))
         }
         lean_value_stream::OPERATION if access.lean_value_stream => {
             let args: lean_value_stream::Selection = parse(args)?;

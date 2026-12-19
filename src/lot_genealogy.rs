@@ -110,7 +110,7 @@ pub(crate) fn compose(
 ) -> anyhow::Result<Value> {
     let depth = selection.depth.unwrap_or(4);
     let limit = selection.limit.unwrap_or(50);
-    if depth == 0 || depth > MAX_DEPTH || limit == 0 || limit > MAX_NODES as u64 {
+    if depth == 0 || depth > MAX_DEPTH || limit < 2 || limit > MAX_NODES as u64 {
         return Ok(json!({"error":"INVALID_ARGUMENT"}));
     }
     if selection
