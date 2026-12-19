@@ -1622,6 +1622,7 @@ impl Scenarios {
             quality_yield: requested.quality_yield,
             inventory_operations: requested.inventory_operations,
             quality_measurements: requested.quality_measurements,
+            process_series: requested.process_series,
             lot_genealogy: requested.lot_genealogy,
             quality_spc: requested.quality_spc,
         };
@@ -1662,6 +1663,19 @@ impl Scenarios {
                 ON d.id=r.scenario AND d.version=r.version
                 WHERE r.id=?1 AND NOT r.closed
                   AND json_extract(d.definition, '$.work_order_stages') = 1
+            )",
+            [run],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn has_process_sampling(&self, run: &str) -> anyhow::Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_type(d.definition, '$.process_sampling') = 'object'
             )",
             [run],
             |row| row.get(0),
@@ -1862,6 +1876,72 @@ impl Scenarios {
                     interventions: definition.planning_interventions,
                 }
                 .read(&tx, &selection)?
+            }
+            Read::ProcessSeries(selection) => {
+                let Some(config) = &definition.process_sampling else {
+                    return Ok(None);
+                };
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                let invalid_filter = [
+                    selection.point_id.as_deref(),
+                    selection.equipment_id.as_deref(),
+                    selection.work_order.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|value| value.is_empty() || value.len() > 128);
+                let invalid_page = selection
+                    .limit
+                    .is_some_and(|limit| !(1..=50).contains(&limit));
+                if !crate::process_series::window_ok(from, to, clock)
+                    || invalid_filter
+                    || invalid_page
+                {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    crate::process_sampling::ensure(&tx)?;
+                    let mut buckets = Vec::new();
+                    let mut query = tx.prepare(
+                        "SELECT point_id, minute, value, quality, peak
+                         FROM process_sample_buckets WHERE run=?1",
+                    )?;
+                    for row in query.query_map([run], |row| {
+                        Ok(crate::process_series::Bucket {
+                            point_id: row.get(0)?,
+                            minute: row.get::<_, i64>(1)? as u64,
+                            value: row.get(2)?,
+                            quality: row.get(3)?,
+                            peak: row.get(4)?,
+                        })
+                    })? {
+                        buckets.push(row?);
+                    }
+                    let mut alarms = Vec::new();
+                    let mut query = tx.prepare(
+                        "SELECT point_id, minute, kind FROM process_alarm_events WHERE run=?1",
+                    )?;
+                    for row in query.query_map([run], |row| {
+                        Ok(crate::process_series::Alarm {
+                            point_id: row.get(0)?,
+                            minute: row.get::<_, i64>(1)? as u64,
+                            kind: row.get(2)?,
+                        })
+                    })? {
+                        alarms.push(row?);
+                    }
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let mut result = crate::process_series::compose(
+                        config, &buckets, &alarms, events, from, to, &selection,
+                    );
+                    if result.get("error").is_none() {
+                        result["site"] = json!(settings.site());
+                        result["committed_minute"] = json!(clock);
+                    }
+                    Some(result)
+                }
             }
             Read::QualityMeasurements(selection) => {
                 if definition.manufacturing.is_none() {

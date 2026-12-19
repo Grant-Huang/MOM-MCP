@@ -26929,3 +26929,148 @@ async fn p25_76_process_sampling_keeps_trajectory_and_energy() {
     assert_eq!(after["clock"], before["clock"]);
     assert_eq!(after["cursor"], before["cursor"]);
 }
+
+#[tokio::test]
+async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("process-series.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    sampled["scenario_id"] = json!("wa-process-series");
+    sampled["process_sampling"] = json!({
+        "interval_minutes": 1,
+        "points": [{
+            "id": "LOAD",
+            "equipment_id": "VMC-01",
+            "unit": "kW",
+            "running_kw": 60.0,
+            "idle_kw": 5.0,
+            "fault_kw": 0.0,
+            "high_limit": 80.0,
+            "hysteresis": 2.0
+        }],
+        "meters": [{"id": "M-MAIN", "point_id": "LOAD", "parent": null}],
+        "interventions": [
+            {"minute": 2, "kind": "spike", "value": 95.0},
+            {"minute": 3, "kind": "missing", "value": null}
+        ]
+    });
+    assert!(register_definition(&db, sampled).status.success());
+    let mut bare: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    bare["scenario_id"] = json!("wa-process-series-bare");
+    assert!(register_definition(&db, bare).status.success());
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let sampled_run = open(&host, "wa-process-series").await;
+    let bare_run = open(&host, "wa-process-series-bare").await;
+    for minute in 1..=4 {
+        for run in [&sampled_run, &bare_run] {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id": run, "target_minute": minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.equipment.read_process_series","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &sampled_run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &sampled_run,
+        &[site.as_slice(), &["--world-process-series"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let declared = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.equipment.read_process_series")
+        .unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "process_series@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+    assert_eq!(declared["analysis"]["pagination"], "next_offset");
+
+    let before = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    let first = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":5,"point_id":"LOAD"}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["peak"], 95.0);
+    let missing = first["data"]["series"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["minute"] == 3)
+        .unwrap();
+    assert!(missing["value"].is_null());
+    assert_eq!(missing["interpolated"], false);
+    assert_eq!(
+        query(&enabled, json!({"point_id":"OTHER"})).await["code"],
+        "INVALID_ARGUMENT"
+    );
+    let again = query(
+        &enabled,
+        json!({"from_minute":0,"to_minute":5,"point_id":"LOAD"}),
+    )
+    .await;
+    assert_eq!(again["data"], first["data"]);
+    let after = call(&host, "get_run", json!({"run_id": sampled_run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+
+    let missing_source = connect_mes_world(
+        &db,
+        &bare_run,
+        &[site.as_slice(), &["--world-process-series"]].concat(),
+    )
+    .await;
+    let missing_card = call(&missing_source, "world.describe", json!({})).await;
+    let missing_op = missing_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["id"] == "mes.equipment.read_process_series")
+        .unwrap();
+    assert_eq!(missing_op["status"], "not_connected", "{missing_op}");
+    assert_eq!(
+        query(&missing_source, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}

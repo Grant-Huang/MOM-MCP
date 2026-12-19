@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::{
     archive_world, equipment_losses, inventory_operations, lean_value_stream, lot_genealogy,
-    planning_facts, quality_measurements, quality_spc, quality_yield, shift_attainment,
-    shift_capacity, world_analysis,
+    planning_facts, process_series, quality_measurements, quality_spc, quality_yield,
+    shift_attainment, shift_capacity, world_analysis,
 };
 
 pub(crate) const CATALOG_VERSION: &str = "1";
@@ -28,6 +28,7 @@ pub(crate) mod switches {
     pub const QUALITY_YIELD: &str = "world-quality-yield";
     pub const INVENTORY_OPERATIONS: &str = "world-inventory-operations";
     pub const QUALITY_MEASUREMENTS: &str = "world-quality-measurements";
+    pub const PROCESS_SERIES: &str = "world-process-series";
     pub const LOT_GENEALOGY: &str = "world-lot-genealogy";
     pub const QUALITY_SPC: &str = "world-quality-spc";
 
@@ -114,6 +115,12 @@ const SWITCHES: &[Switch] = &[
     },
     Switch {
         long: switches::QUALITY_MEASUREMENTS,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
+    },
+    Switch {
+        long: switches::PROCESS_SERIES,
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::MES_WORLD,
@@ -237,6 +244,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING],
     },
     Entry {
+        id: process_series::OPERATION,
+        label: process_series::LABEL,
+        kind: "query",
+        enable: Some(switches::PROCESS_SERIES),
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
         id: lot_genealogy::OPERATION,
         label: lot_genealogy::LABEL,
         kind: "query",
@@ -331,6 +345,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == quality_measurements::OPERATION {
         row["produces"] = json!(quality_measurements::CONTRACT);
+    }
+    if entry.id == process_series::OPERATION {
+        row["produces"] = json!(process_series::CONTRACT);
     }
     if entry.id == lot_genealogy::OPERATION {
         row["produces"] = json!(lot_genealogy::CONTRACT);
@@ -462,6 +479,7 @@ mod tests {
                 quality_yield: true,
                 inventory_operations: true,
                 quality_measurements: true,
+                process_series: true,
                 lot_genealogy: true,
                 quality_spc: true,
             },

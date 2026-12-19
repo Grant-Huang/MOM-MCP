@@ -15,7 +15,7 @@
 | 仿真时钟 | `crates/des/src/lib.rs` 维护 Timeline、规则、游标与事件归档。受信调度经 `src/run_control.rs` 和 `src/scenario.rs` 提交 | 已合入 #455 的定速和跟随路径。核对 #457 的实际部署证据。目标时间、已提交分钟和采集时间分开 |
 | 工厂与投影 | `src/simulation.rs`、`src/scenario.rs`、`src/mes.rs` 及各域事实模块实现制造操作、状态和过账 | #459–#462 对应 PR #463–#466，盘点时在审。覆盖模板、模型配置、创建前检查和缺口诊断，不能计入当前基线 |
 | 历史预热 | 工作台通过 `scripts/run_workbench_preheat.py` 和 `scripts/run_weekly_des.py` 推进并对账。离线分段路径为 `scripts/run_long_preheat.py` 与 `src/scenario/offline_preheat.rs` | 定时 CNC 离线预热对设备事实、工单阶段和仓库强制逐分钟投影。offline_resume@1 由独立 SQLite 归档库、冻结设置与校验值组成，仅供同一计划续跑。线上快照仍要求完整驻留事件，禁止直接导入离线检查点 |
-| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果。`--world-shift-attainment`、`--world-lean-value-stream`、`--world-equipment-losses`、`--world-quality-yield`、`--world-quality-measurements`、`--world-inventory-operations`、`--world-quality-spc` 与 `--world-lot-genealogy` 可另加班次达成、价值流、设备损失、缺陷良率、连续测量、库存运营和控制图及批次谱系读取，默认卡片仍为 28 项 |
+| 制造能力 | `src/mes_world.rs` 与 `src/mes_world/fields.rs` 定义运行卡片 28 项操作，其中基础 10 项包含班次产能，另有五域 18 项 | 设备 2、质量 5、仓库 5、计划及趋势 4、精益 2。18+1 是五域与班次产能的重点验收集。来源、登记、授权、样本覆盖仍会限制实际结果。`--world-shift-attainment`、`--world-lean-value-stream`、`--world-equipment-losses`、`--world-quality-yield`、`--world-quality-measurements`、`--world-inventory-operations`、`--world-quality-spc`、`--world-process-series` 与 `--world-lot-genealogy` 可另加班次达成、价值流、设备损失、缺陷良率、连续测量、库存运营和控制图、工艺时序及批次谱系读取，默认卡片仍为 28 项 |
 | 消费端 | AgentPod main 盘点基线 `ebb9495` 已有桌面数据确认流程 | 资产中心、可复用组件草稿和自动布局见对方总控。员工授权、历史推荐、Skill、工作流、访谈与桌面均由 AgentPod 管理 |
 
 ### 目标架构与职责
@@ -35,7 +35,7 @@
 | #486 生产与设备 | 订单、排程版本、换型、缺料等待、故障与修复，保留跨班队列 | #472–#474 验证计划偏差、精益流动和 OEE 损失。计划时间不重复扣减，缺签收不算 OTIF |
 | #487 量测与质量 | 完工触发抽样，规格按时点匹配，区分缺陷、待检、处置、返工和独立量具研究 | #475–#477 验证 DPMO、MSA、SPC 与过程能力。无连续值不算 Cpk，量具重复试次不进入良率。原质量桌面的非目标需增量评审 |
 | #488 供应与批次 | 采购承诺、分批到货、隔离、放行、拆并批和库存过账 | #478、#479 验证齐套、周转和影响范围。未到货不能领用，缺成本不算金额分类，断链处标记未知 |
-| #489 工艺与能源 | 场景冻结 `process_sampling` 后，按提交分钟写入有界采样桶、报警边界和电表积分。保存上次值、未闭合报警和累计电量 | #480、#481 验证工艺关联和能耗。保留短峰与缺采，父子表不重复累计，无产出不除零。公开卡片不增加采样操作 |
+| #489 工艺与能源 | 场景冻结 `process_sampling` 后，按提交分钟写入有界采样桶、报警边界和电表积分。保存上次值、未闭合报警和累计电量 | #480 另开 `mes.equipment.read_process_series` 读取已提交时序、缺采和报警关联。#481 验证能耗。保留短峰与缺采，父子表不重复累计，无产出不除零。默认公开卡片不增加采样操作 |
 
 ### 预热与运行时的设计不变量
 

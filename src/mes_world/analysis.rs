@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 use super::{
     DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, LOT_GENEALOGY,
-    QUALITY_MEASUREMENTS, QUALITY_SPC, QUALITY_YIELD, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
+    PROCESS_SERIES, QUALITY_MEASUREMENTS, QUALITY_SPC, QUALITY_YIELD, SHIFT_ATTAINMENT,
+    SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -21,6 +22,7 @@ pub fn attach(operation: &mut Value) {
         && id != QUALITY_YIELD
         && id != INVENTORY_OPERATIONS
         && id != QUALITY_MEASUREMENTS
+        && id != PROCESS_SERIES
         && id != LOT_GENEALOGY
         && id != QUALITY_SPC
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
