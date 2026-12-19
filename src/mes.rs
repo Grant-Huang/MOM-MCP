@@ -1590,6 +1590,16 @@ fn finish_automatic_inspection(
             .reject_every
             .is_some_and(|interval| state.automatic_inspections.is_multiple_of(interval))
     };
+    let plan = inspection
+        .quality_facts
+        .as_ref()
+        .and_then(|c| c.sampling_v1.as_ref());
+    let number = rework
+        .as_ref()
+        .and_then(|r| r.sample_number)
+        .unwrap_or(state.automatic_inspections);
+    let sample = plan.map(|p| p.measure(number, rework.as_ref().map(|r| r.scrap)));
+    let rejected = sample.as_ref().map_or(rejected, |s| !s.failures.is_empty());
     let result = if rejected { "fail" } else { "pass" };
     let args = json!({"work_order":id,"result":result});
     let response = apply(
@@ -1636,6 +1646,13 @@ fn finish_automatic_inspection(
             } else {
                 Value::Null
             };
+        if let (Some(plan), Some(sample)) = (plan, sample) {
+            evidence["measurement"] = sample.evidence;
+            evidence["failed_characteristics"] = json!(sample.failures);
+            if number == 1 && rework.is_none() {
+                evidence["gauge_study"] = plan.study();
+            }
+        }
         evidence["lot_id"] = json!(completion.lot_id);
         facts.push(Fact {
             kind: Kind::Inspection,
@@ -1678,6 +1695,7 @@ fn finish_automatic_inspection(
             state.automatic_rework.insert(
                 id.clone(),
                 PendingRework {
+                    sample_number: plan.map(|_| number),
                     first_inspection_id: inspection_id.clone(),
                     scrap: config
                         .scrap_every
