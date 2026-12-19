@@ -26,7 +26,7 @@ function phaseBadge(phase) {
 }
 
 const state = {loading: true, jobs: [], evidence: null, job: null, pending: false, request: null,
-  workspace: {}, publicationUnavailable: false, worldUnavailable: false, world: null, experiments: [],
+  workspace: {}, publicationUnavailable: false, worldUnavailable: false, world: null, diagnosis: null, experiments: [],
   targets: {}, draft: {days: "7", hours: "0", minutes: "0", seed: "43", target: sessionStorage.getItem("mom-preheat-target") ?? "mock"}};
 const externalTargets = {odoo: "Odoo", openmes: "OpenMES"};
 const targetLabel = target => externalTargets[target] ? `${externalTargets[target]} · 隔离模拟` : "Mock MES";
@@ -52,6 +52,7 @@ function route() {
     page: location.pathname === "/world" ? "world" : Object.hasOwn(titles, page) ? page : "overview",
     domain: params.get("domain"),
     view: params.get("view"),
+    operation: params.get("operation"),
     snapshot: params.has("snapshot") ? params.get("snapshot") : sessionStorage.getItem("mom-snapshot"),
     job: params.get("job"),
     back: params.get("back"),
@@ -330,6 +331,19 @@ function bindingSummary(page) {
 
 const worldViews = {domains:"业务域与来源", capabilities:"业务能力和映射", diagnostics:"诊断与审计"};
 
+const diagnosisCause = {
+  available: "可读取",
+  missing_config: "场景缺配置",
+  facts_not_generated: "运行尚未生成事实",
+  deployment_unauthorized: "部署未授权",
+  source_offline: "来源离线",
+  scope_filter: "范围过滤",
+  window_empty: "窗口无记录",
+  measured_zero: "实测零",
+  client_disabled: "客户端关闭",
+  unconfigured: "未配置绑定",
+};
+
 const worldStatus = {
   ready: ["已核验", "查看当前可用能力和发布范围。"],
   unconfigured: ["未配置", "请部署方配置绑定并以联合启动方式运行。独立端点的状态在此页未知。"],
@@ -339,6 +353,24 @@ const worldStatus = {
   unverified: ["未核实", "请检查联合启动诊断，确认来源已响应。"],
 };
 const worldEnvironment = {production:"正式", isolated:"隔离", simulated:"模拟", historical:"历史"};
+
+function diagnosisTable(operation) {
+  const report = state.diagnosis;
+  if (!report) return "<p>尚未取得受信诊断。页面不推测原因。</p>";
+  const items = (report.items ?? []).filter(item => !operation || item.id === operation);
+  if (!items.length) return "<p>没有对应的诊断记录。</p>";
+  return `<p>最近核验 ${escape(report.checked_at ?? "无记录")}。${escape(report.client_note ?? "")}</p>` +
+    table(["操作","字段","公开状态","原因","依据","责任方","建议动作","核验时间"], items.map(item => [
+      escape(item.label ?? item.id),
+      escape(item.field ?? "—"),
+      item.public_status === "enabled" ? "已接入" : item.public_status === "not_connected" ? "未接入" : "未核实",
+      escape(diagnosisCause[item.cause] ?? item.cause),
+      escape(item.evidence ?? ""),
+      escape(item.owner ?? ""),
+      escape(item.action ?? ""),
+      escape(item.checked_at ?? ""),
+    ]));
+}
 
 function world(page) {
   const rows = [["mes","MES",state.world?.mes], ["erp","ERP",state.world?.erp]];
@@ -355,7 +387,7 @@ function world(page) {
     const [status] = worldStatus[report?.status] ?? worldStatus.unconfigured;
     return [link(label,detailsLink(id),"plain"), escape(report?.source ?? "未知"),
       worldEnvironment[report?.environment] ?? "未知",
-      report?.status === "ready" ? report.operations.filter(op => op.status === "enabled").length : "未知",
+      report?.status === "ready" ? (report.operations ?? []).filter(op => op.status === "enabled").length : "未知",
       state.loading ? "核验中" : status, escape(report?.checked_at ?? "无记录")];
   }));
   const guide = link("部署与核验步骤", "/docs/WORLD_PROTOCOL.md");
@@ -366,13 +398,15 @@ function world(page) {
     const operations = report?.operations ?? [];
     const sections = {
       source: `<section class="card stack"><h2>${label} 数据源</h2><p>${escape(report?.source ?? "未知")} · ${worldEnvironment[report?.environment] ?? "未知"}</p><p>绑定标识 ${escape(report?.binding ?? "未知")}</p></section>`,
-      capabilities: `<section class="card stack"><h2>业务能力</h2>${table(["操作","调用入口","状态"], operations.map(op =>
-        [escape(op.id),escape(op.tool),op.status === "enabled" ? "已映射" : "缺少映射"]))}</section>
+      capabilities: `<section class="card stack"><h2>业务能力</h2>${table(["操作","调用入口","状态","诊断"], operations.map(op =>
+        [escape(op.id),escape(op.tool),op.status === "enabled" ? "已映射" : "缺少映射",
+          link("查看依据", `/world?domain=${encodeURIComponent(selected[0])}&view=diagnostics&operation=${encodeURIComponent(op.id)}`)]))}</section>
       <section class="card stack"><h2>字段映射</h2><p>版本 ${escape(report?.mapping_version ?? "未知")}</p>${table(["操作","能力卡声明字段"], operations.filter(op => op.fields.length).map(op =>
         [escape(op.id),op.fields.map(escape).join("、")]))}</section>`,
       publication: `<section class="card stack"><h2>MCP 发布</h2><p>${report?.published ? "本机授权监听已核验" : "发布绑定未知"}</p>
       <p>使用部署方核准的绑定和集成身份访问 <code>/MCP</code>。外部代理由部署方另行核验。</p>${guide}</section>`,
       diagnostics: `<section class="card stack"><h2>连接诊断</h2><p role="status">${status}</p><p>${next}</p></section>
+      <section class="card stack"><h2>操作诊断</h2>${diagnosisTable(page.operation)}</section>
       <section class="card stack"><h2>核验记录</h2>${table(["时间","状态"], (report?.audit ?? []).map(entry =>
         [escape(entry.checked_at),worldStatus[entry.status]?.[0] ?? "未核实"]))}</section>`,
     };
@@ -499,18 +533,20 @@ async function navigate() {
       return;
     }
     const inWorld = page.page === "world";
-    const [jobs, targets, publication, worldReport, experiments] = await Promise.all([
+    const [jobs, targets, publication, worldReport, experiments, diagnosis] = await Promise.all([
       inWorld ? api("/jobs").catch(() => []) : api("/jobs"),
       page.page === "des" ? api("/targets") : {},
       api("/publication").catch(() => undefined),
       json("/api/worlds").catch(() => undefined),
       page.page === "verify" ? json("/api/experiments") : [],
+      inWorld ? json("/api/worlds/diagnosis").catch(() => null) : null,
     ]);
     if (version !== routeVersion) return;
     state.publication = publication;
     state.publicationUnavailable = publication === undefined;
     state.world = worldReport;
     state.worldUnavailable = worldReport === undefined;
+    state.diagnosis = diagnosis;
     state.jobs = jobs;
     state.experiments = experiments;
     state.targets = targets;

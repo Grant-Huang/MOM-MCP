@@ -32,6 +32,8 @@ jobs:
         run: node scripts/check-modeling-rules.mjs
       - name: Verify laboratory five-domain preflight
         run: node scripts/check-lab-preflight.mjs
+      - name: Verify trusted desktop diagnosis
+        run: node scripts/check-world-diagnosis.mjs
       - name: Verify the World Workspace and source diagnostics
         run: node scripts/check-world-workspace.mjs
       - name: Verify preheat receipts and workbench evidence

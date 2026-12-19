@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::{net::TcpListener, process::Command};
 
+#[path = "web/diagnosis.rs"]
+mod diagnosis;
 #[path = "web/modeling.rs"]
 mod modeling;
 #[path = "web/preheat.rs"]
@@ -527,6 +529,7 @@ pub async fn serve(
     let app = if ui.workbench {
         app.merge(workspaces::router(ui))
             .merge(modeling::router(modeling_db))
+            .merge(diagnosis::router())
     } else {
         app
     };
