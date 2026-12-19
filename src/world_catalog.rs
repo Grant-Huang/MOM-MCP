@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{archive_world, planning_facts, shift_capacity, world_analysis};
+use crate::{archive_world, planning_facts, shift_attainment, shift_capacity, world_analysis};
 
 pub(crate) const CATALOG_VERSION: &str = "1";
 pub(crate) const REASON_NOT_ENABLED: &str = "not_enabled";
@@ -16,6 +16,7 @@ pub(crate) const MATURITY_PROTOTYPE: &str = "prototype";
 pub(crate) mod switches {
     pub const EQUIPMENT_LIST: &str = "world-equipment-list";
     pub const ARCHIVE_READS: &str = "world-archive-reads";
+    pub const SHIFT_ATTAINMENT: &str = "world-shift-attainment";
     /// Accepted only by `analysis_snapshot`; rejected by `mom-mcp stdio`.
     pub const WORLD_CARD_V1_2: &str = "world-card-v1-2";
 
@@ -69,6 +70,12 @@ const SWITCHES: &[Switch] = &[
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::ANALYSIS_SNAPSHOT,
+    },
+    Switch {
+        long: switches::SHIFT_ATTAINMENT,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
     },
 ];
 
@@ -135,6 +142,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
     },
     Entry {
+        id: shift_attainment::OPERATION,
+        label: shift_attainment::LABEL,
+        kind: "query",
+        enable: Some(switches::SHIFT_ATTAINMENT),
+        requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
+    },
+    Entry {
         id: "mes.events.subscribe_planning",
         label: PLANNING_EVENTS_LABEL,
         kind: "subscribe",
@@ -197,6 +211,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == shift_capacity::OPERATION {
         row["produces"] = json!(shift_capacity::CONTRACT);
+    }
+    if entry.id == shift_attainment::OPERATION {
+        row["produces"] = json!(shift_attainment::CONTRACT);
     }
     row
 }
@@ -316,6 +333,7 @@ mod tests {
                 equipment: true,
                 shift_capacity: true,
                 planning_events: true,
+                shift_attainment: true,
             },
         );
         let published: BTreeSet<_> = capabilities["operations"]

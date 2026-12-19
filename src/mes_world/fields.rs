@@ -1,7 +1,7 @@
 //! Business result metadata for the bound-run World Card.
 use serde_json::{Value, json};
 
-use super::{CALENDAR, DELAY, SHIFT_CAPACITY, field};
+use super::{CALENDAR, DELAY, SHIFT_ATTAINMENT, SHIFT_CAPACITY, field};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -1225,6 +1225,7 @@ pub(super) fn extend_run_query(operation: &mut Value) {
             );
         }
         Some(SHIFT_CAPACITY) => shift_capacity(&mut added),
+        Some(SHIFT_ATTAINMENT) => shift_attainment(&mut added),
         _ => {}
     }
     let entries = operation["fields"]
@@ -1266,6 +1267,32 @@ pub(super) fn extend_run_query(operation: &mut Value) {
         Some("committed_minute") => 1,
         _ => 2,
     });
+}
+
+fn shift_attainment(fields: &mut Fields) {
+    fields.add(
+        "",
+        &[
+            ("site", Text, "站点"),
+            ("line", Text, "产线"),
+            ("asOf", Timestamp, "已提交观测时点"),
+            ("shift", Object, "班次与本站开始日期"),
+            ("product", Object, "产品和工艺版本"),
+            ("scope", Object, "查询范围与计划版本"),
+            ("committed_minute", Int, "运行已提交水位"),
+            ("plan_as_of_minute", Int, "计划快照时点"),
+        ],
+    );
+    fields.nullable(
+        "buckets",
+        &[
+            ("planned_quantity", Number, "该小时计划量"),
+            ("available_minutes", Number, "该小时可用分钟"),
+            ("demand_standard_minutes", Number, "该小时需求标准分钟"),
+            ("gap_quantity", Number, "该小时计划与合格差额"),
+        ],
+        "整班计划未登记小时量，且未声明线性分摊假设",
+    );
 }
 
 fn shift_capacity(fields: &mut Fields) {

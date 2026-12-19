@@ -24796,3 +24796,250 @@ async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
         "{orders}"
     );
 }
+
+#[tokio::test]
+async fn p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("shift-attainment.sqlite");
+    let settings = temp.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-shift-attainment");
+    definition["production_flow"]["lines"] = json!([{"id":"LINE-A","workshop":"W-A"}]);
+    definition["production_flow"]["work_centers"][0]["line"] = json!("LINE-A");
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("create_item"));
+    definition["analysis_plan"] = json!({
+        "due":{"WO-1":[
+            {"effective_minute":0,"due_minute":8},
+            {"effective_minute":5,"due_minute":30}
+        ]},
+        "shift_capacity":[{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+            "product":"FRAME","routing_version":"route-1","demand_quantity":100,
+            "plan_version":"PLAN-100",
+            "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
+        }]
+    });
+    let mut zero = definition.clone();
+    zero["scenario_id"] = json!("wa-shift-attainment-zero");
+    zero["analysis_plan"]["shift_capacity"][0]["demand_quantity"] = json!(0);
+    let mut bare = definition.clone();
+    bare["scenario_id"] = json!("wa-shift-attainment-bare");
+    bare["analysis_plan"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shift_capacity");
+    for item in [&definition, &zero, &bare] {
+        let registered = register_definition(&db, item.clone());
+        assert!(
+            registered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registered.stderr)
+        );
+    }
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-shift-attainment").await;
+    let zero_run = open(&host, "wa-shift-attainment-zero").await;
+    let bare_run = open(&host, "wa-shift-attainment-bare").await;
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+        "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+            "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
+    for other in [&zero_run, &bare_run] {
+        let item = call(
+            &host,
+            "call_tool",
+            json!({"run_id":other,"name":"create_item",
+            "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+                "expected_cursor":0,"idempotency_key":"product"}}),
+        )
+        .await;
+        assert_eq!(item["ok"], true, "{item}");
+    }
+
+    let operation = "mes.production.read_shift_attainment";
+    let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
+    let closed = connect_mes_world(&db, &run, &site).await;
+    let closed_card = call(&closed, "world.describe", json!({})).await;
+    let closed_ops = closed_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(closed_ops.len(), 28);
+    assert!(closed_ops.iter().all(|op| op["id"] != operation));
+    assert_eq!(
+        call(
+            &closed,
+            "world.query",
+            json!({"operation":operation,"arguments":selection}),
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let flags = [site.as_slice(), &["--world-shift-attainment"]].concat();
+    let reader = connect_mes_world(&db, &run, &flags).await;
+    let card = call(&reader, "world.describe", json!({})).await;
+    let ops = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 29);
+    let declared = ops.iter().find(|op| op["id"] == operation).unwrap();
+    assert_eq!(declared["status"], "enabled", "{declared}");
+    assert_eq!(declared["produces"], "shift_attainment@1");
+    assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
+    assert_eq!(declared["analysis"]["complete_analysis"], false);
+
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let first = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["plan_quantity"], 100.0);
+    assert_eq!(first["data"]["qualified_quantity"], 0.0);
+    assert_eq!(first["data"]["pending_inspection_quantity"], 0.0);
+    assert_eq!(first["data"]["attainment_rate"], 0.0);
+    assert_eq!(first["data"]["gap_quantity"], 100.0);
+    assert_eq!(first["data"]["hourly_plan_basis"], "shift_total_only");
+    assert!(first["data"]["buckets"][0]["planned_quantity"].is_null());
+    assert!(first["data"]["otif"].is_null());
+    assert_eq!(first["data"]["otif_status"], "unavailable");
+    assert_eq!(first["data"]["plan_version"], "PLAN-100");
+    let again = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(
+        again["data"]["qualified_quantity"],
+        first["data"]["qualified_quantity"]
+    );
+    assert_eq!(
+        again["data"]["plan_quantity"],
+        first["data"]["plan_quantity"]
+    );
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["clock"], before["clock"], "{after}");
+    assert_eq!(after["event_cursor"], before["event_cursor"], "{after}");
+
+    let missing_shift = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09"
+        }}),
+    )
+    .await;
+    assert_eq!(missing_shift["code"], "NOT_VISIBLE", "{missing_shift}");
+
+    for minute in 1..=6 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let original = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08","plan_as_of_minute":0
+        }}),
+    )
+    .await;
+    let current = call(
+        &reader,
+        "world.query",
+        json!({"operation":operation,"arguments":{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08","plan_as_of_minute":6,
+            "limit":1,"offset":0
+        }}),
+    )
+    .await;
+    assert_eq!(original["ok"], true, "{original}");
+    assert_eq!(current["ok"], true, "{current}");
+    assert_eq!(original["data"]["plan_quantity"], 100.0);
+    assert_eq!(current["data"]["plan_quantity"], 100.0);
+    assert_eq!(original["data"]["plan_as_of_minute"], 0);
+    assert_eq!(current["data"]["plan_as_of_minute"], 6);
+    if current["data"]["orders"].as_array().unwrap().len() == 1
+        && current["data"]["next_offset"].is_number()
+    {
+        let page = call(
+            &reader,
+            "world.query",
+            json!({"operation":operation,"arguments":{
+                "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+                "limit":1,"offset":1
+            }}),
+        )
+        .await;
+        assert_ne!(
+            page["data"]["orders"][0]["work_order"],
+            current["data"]["orders"][0]["work_order"]
+        );
+    }
+
+    let zero_reader = connect_mes_world(&db, &zero_run, &flags).await;
+    let zero_read = call(
+        &zero_reader,
+        "world.query",
+        json!({"operation":operation,"arguments":selection}),
+    )
+    .await;
+    assert_eq!(zero_read["ok"], true, "{zero_read}");
+    assert_eq!(zero_read["data"]["plan_quantity"], 0.0);
+    assert!(zero_read["data"]["attainment_rate"].is_null());
+
+    let bare_reader = connect_mes_world(&db, &bare_run, &flags).await;
+    let bare_card = call(&bare_reader, "world.describe", json!({})).await;
+    let bare_op = bare_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == operation)
+        .unwrap();
+    assert_eq!(bare_op["status"], "not_connected");
+    assert_eq!(bare_op["reason"], "source_lacks_capability");
+    assert_eq!(
+        call(
+            &bare_reader,
+            "world.query",
+            json!({"operation":operation,"arguments":selection}),
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
