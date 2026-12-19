@@ -317,3 +317,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 工作流合入默认分支后运行。关闭后自动写入或修复总控索引评论，缺交接或回填写入失败会重开并报告。撤回交接、修改回填和重开任务会触发复核。每 6 小时及手动运行可补查被跳过的事件。若 Actions 或 API 不可用，先按待验收处理，恢复后从默认分支手动运行 Issue handoff。检查只验证结构与关联，业务证据须人工复核。撤回工作流可停止自动处理，不删除历史评论。
 
 本地验证用 node --test scripts/issue-handoff.test.mjs。模拟 API 覆盖两个仓库，测试不写真实 Issue。
+
+### 桌面绑定交接复验
+
+运行 `cargo build --locked` 后执行 `python3 -B scripts/check_desktop_handoff.py`。脚本新建两组临时仿真绑定，核对班次、返工、分页与切源恢复，退出时清理。仅输出脱敏统计。真实桌面及 HTTP 授权验收另见 #470。
