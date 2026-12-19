@@ -25,6 +25,9 @@ pub(crate) struct Args {
     /// Commit one segment of up to seven virtual days.
     #[arg(long)]
     until: u64,
+    /// Abort this transaction on overflow. Retry from the same minute with a shorter segment.
+    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..=10_000))]
+    max_segment_events: u64,
     #[command(flatten)]
     production: production_settings::ProductionArgs,
 }
@@ -45,6 +48,8 @@ struct Checkpoint {
     run: String,
     settings: RunSettings,
     timeline: mom_des::Timeline,
+    equipment: Option<Monitor>,
+    work_order_stages: Option<crate::work_order_stage_facts::Monitor>,
     last_repair: u64,
     good_parts: u64,
     business_cursor: i64,
@@ -91,6 +96,9 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         "CREATE TABLE IF NOT EXISTS offline_preheat_checkpoint (
             id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS offline_preheat_integrity (
+            id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS offline_preheat_segments (
             start INTEGER PRIMARY KEY, end INTEGER NOT NULL UNIQUE,
             events TEXT NOT NULL, points TEXT NOT NULL, receipt TEXT NOT NULL
@@ -109,10 +117,8 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         |row| row.get(0),
     )?;
     let mut definition: Definition = serde_json::from_str(&definition)?;
-    anyhow::ensure!(
-        definition.equipment_facts.is_none(),
-        "equipment facts require the committed minute workflow"
-    );
+    // Equipment monitors observe every minute, even when the material queue is idle.
+    let components = definition.equipment_facts.is_some();
     let setup = definition
         .manufacturing
         .as_mut()
@@ -160,10 +166,24 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
     };
     let mut current = if let Some(saved) = saved {
         let current: Checkpoint = serde_json::from_str(&saved)?;
+        let seal: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM offline_preheat_integrity WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        anyhow::ensure!(
+            seal.is_some() && seal == Some(integrity(&tx, &current.run, &saved)?),
+            "offline checkpoint or archive damaged or unsealed"
+        );
         anyhow::ensure!(
             current.format == FORMAT
                 && current.profile == profile
                 && current.settings.site() == source.site.id()
+                && current.equipment.is_some() == components
+                && current.timeline.events.is_empty()
+                && business_cursor(&tx, &current.run)? == current.business_cursor
                 && current.fingerprint == fingerprint(&current.settings)?,
             "offline checkpoint configuration mismatch"
         );
@@ -209,6 +229,8 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
             profile,
             run,
             settings,
+            equipment: None,
+            work_order_stages: None,
             last_repair: 0,
             good_parts: 0,
             business_cursor: 0,
@@ -238,6 +260,8 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         }
     }
     let mut state = Simulation::from_offline_checkpoint(current.timeline);
+    state.equipment = current.equipment;
+    state.work_order_stages = current.work_order_stages;
     let mut points = run_segment(
         &tx,
         &mut definition,
@@ -246,10 +270,13 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
         &current.run,
         &current.profile,
         args.until,
+        args.max_segment_events,
         &mut state,
         &mut current.last_repair,
         &mut current.good_parts,
     )?;
+    current.equipment = state.equipment;
+    current.work_order_stages = state.work_order_stages;
     current.timeline = state.timeline;
     let events = current.timeline.archive_events();
     current.business_cursor = business_cursor(&tx, &current.run)?;
@@ -257,7 +284,21 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
     if args.until < current.profile.fine_after && !args.until.is_multiple_of(HOUR) {
         points.pop();
     }
+    let mut projections = BTreeMap::new();
+    for stage in super::minute_commit::ORDER {
+        let enabled = match stage {
+            "warehouse_events" | "warehouse_finish" => definition.warehouse_plan.is_some(),
+            "assembly_receipt" => definition.assembly.is_some(),
+            _ => true,
+        };
+        if enabled {
+            projections.insert(stage, current.timeline.clock);
+        }
+    }
     let receipt = json!({
+        "checkpoint_contract": "offline_resume@1",
+        "projection_minutes": projections,
+        "minute_workflow": minute_only(&definition),
         "timeline_digest": digest(serde_json::to_vec(&current.timeline)?),
         "checkpoint_fingerprint": current.fingerprint,
         "committed_minute": current.timeline.clock,
@@ -278,13 +319,44 @@ pub(crate) fn advance(args: Args) -> anyhow::Result<String> {
             receipt
         ],
     )?;
+    let saved = serde_json::to_string(&current)?;
+    tx.execute(
+        "INSERT INTO offline_preheat_integrity VALUES (1,?1)
+         ON CONFLICT(id) DO UPDATE SET digest=excluded.digest",
+        [integrity(&tx, &current.run, &saved)?],
+    )?;
     tx.execute(
         "INSERT INTO offline_preheat_checkpoint VALUES (1,?1)
          ON CONFLICT(id) DO UPDATE SET state=excluded.state",
-        [serde_json::to_string(&current)?],
+        [saved],
     )?;
     tx.commit()?;
     Ok(receipt)
+}
+
+// Covers each segment and the mutable business projections in the same SQLite
+// transaction. This is corruption detection, not authentication of foreign files.
+fn integrity(tx: &Transaction<'_>, run: &str, saved: &str) -> anyhow::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(Sha256::digest(saved.as_bytes()));
+    let mut query = tx.prepare(
+        "SELECT start,end,events,points,receipt FROM offline_preheat_segments ORDER BY start",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        for index in 0..2 {
+            hash.update(row.get::<_, i64>(index)?.to_le_bytes());
+        }
+        for index in 2..5 {
+            hash.update(Sha256::digest(row.get_ref(index)?.as_bytes()?));
+        }
+    }
+    hash.update(run_snapshots::projection_digest(tx, run)?);
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn digest(content: Vec<u8>) -> String {
@@ -302,6 +374,13 @@ fn business_cursor(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<i64> {
     )
 }
 
+fn minute_only(definition: &Definition) -> bool {
+    definition.equipment_facts.is_some()
+        || definition.work_order_stages == Some(true)
+        || definition.warehouse_plan.is_some()
+        || definition.warehouse_calendar.is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_segment(
     tx: &Transaction<'_>,
@@ -311,6 +390,7 @@ fn run_segment(
     run: &str,
     profile: &Profile,
     end: u64,
+    max_segment_events: u64,
     state: &mut Simulation,
     last_repair: &mut u64,
     good_parts: &mut u64,
@@ -319,6 +399,8 @@ fn run_segment(
     let mut mes_state = mes::preheat_state(tx, run, &setup, &definition.work_orders)?;
     let mut cursor = business_cursor(tx, run)?;
     let mut points = Vec::new();
+    let components = definition.equipment_facts.is_some();
+    let minute_only = minute_only(definition);
     while state.timeline.clock < end {
         let clock = state.timeline.clock;
         let next_sample = if clock < profile.fine_after {
@@ -327,7 +409,7 @@ fn run_segment(
             clock + 1
         };
         // Without stock or active timers nothing can change until a queued event.
-        let minute = if mes_state.idle_without_material {
+        let minute = if !minute_only && mes_state.idle_without_material {
             next_sample.min(end).min(
                 state
                     .timeline
@@ -339,6 +421,40 @@ fn run_segment(
             clock + 1
         };
         let after = state.timeline.events.len();
+        let equipment = if let Some(config) = &definition.equipment_facts {
+            let previous = definition.equipment_calendar(Some(settings), clock)?;
+            let calendar = definition.equipment_calendar(Some(settings), minute)?;
+            let first = state.equipment.is_none();
+            let monitor = state
+                .equipment
+                .get_or_insert_with(|| Monitor::new(config.clone()));
+            let setup = definition.manufacturing.as_mut().expect("validated setup");
+            setup.unavailable_devices = monitor.unavailable(clock, &previous);
+            let initial = if first {
+                Some(Frame {
+                    calendar: previous,
+                    activity: mes::equipment_activity(
+                        tx,
+                        run,
+                        setup,
+                        &definition.work_orders,
+                        config,
+                    )?,
+                })
+            } else {
+                None
+            };
+            Some(Minute {
+                initial,
+                current: Frame {
+                    calendar,
+                    activity: BTreeMap::new(),
+                },
+                worked: BTreeSet::new(),
+            })
+        } else {
+            None
+        };
         let stop = state
             .execute(
                 Command::Advance {
@@ -351,7 +467,7 @@ fn run_segment(
                     inspection_completions: Vec::new(),
                     quality_facts: Vec::new(),
                     work_order_stages: Vec::new(),
-                    equipment: None,
+                    equipment,
                 },
                 &definition.event_rules,
                 model,
@@ -370,7 +486,8 @@ fn run_segment(
                 .iter()
                 .any(|event| event.kind == "cnc_repair_completed");
         // Deposits take effect before manufacturing for this minute.
-        let run_timed_operations = !mes_state.idle_without_material
+        let run_timed_operations = minute_only
+            || !mes_state.idle_without_material
             || state.timeline.events[after..]
                 .iter()
                 .any(|event| event.kind == "receipt_arrival");
@@ -385,7 +502,7 @@ fn run_segment(
                 receipt_inspection: settings.default_receipt_inspection(),
                 timed_minute: Some(minute as i64),
                 scan_retained_timeline: false,
-                project_equipment: equipment_changed,
+                project_equipment: components || equipment_changed,
                 run_timed_operations,
             },
             state,
@@ -402,8 +519,36 @@ fn run_segment(
         for event in state.timeline.events[after..].iter() {
             *good_parts += committed_good_quantity(event)?;
         }
+        anyhow::ensure!(
+            state.timeline.events.len() as u64 <= max_segment_events,
+            "SEGMENT_EVENT_BUDGET"
+        );
         state.compact_host_minute();
-        if repair && minute < profile.end {
+        if components && minute < profile.end {
+            let assets = state.timeline.events[after..]
+                .iter()
+                .filter(|event| event.kind == equipment_facts::STOPPED)
+                .map(|event| {
+                    event.payload["asset"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| anyhow::anyhow!("missing stopped asset"))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            for asset in assets {
+                state
+                    .execute(
+                        Command::RepairEquipment { asset },
+                        &definition.event_rules,
+                        model,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                tx.execute(
+                    "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
+                    [run],
+                )?;
+            }
+        } else if !components && repair && minute < profile.end {
             mes::request_maintenance(tx, run, &setup, &definition.work_orders)?
                 .map_err(anyhow::Error::msg)?;
             state
@@ -420,7 +565,7 @@ fn run_segment(
                 [run],
             )?;
         }
-        if !mes_state.idle_without_material || state.timeline.events.len() > after {
+        if minute_only || !mes_state.idle_without_material || state.timeline.events.len() > after {
             mes_state = mes::preheat_state(tx, run, &setup, &definition.work_orders)?;
             cursor = business_cursor(tx, run)?;
         }

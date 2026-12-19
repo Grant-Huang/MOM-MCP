@@ -2365,6 +2365,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_63_shared_minute_commit_keeps_replay_and_rolls_back" }
 
 [[case]]
+id = "P25-64"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F05", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_64_offline_resume_keeps_monitors_and_rejects_damage" }
+
+[[case]]
 id = "P25-66"
 phase = "P25"
 spec = "acceptance/P25.md"
