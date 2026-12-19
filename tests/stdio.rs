@@ -18955,8 +18955,17 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     );
     assert_eq!(
         snapshot["shift"],
-        json!({"id":"SHIFT-0","start":"2026-03-08T00:00:00-08:00",
-        "end":"2026-03-08T23:59:00-07:00","timezone":"America/Vancouver"})
+        json!({
+            "id":"SHIFT-0",
+            "start":"2026-03-08T00:00:00-08:00",
+            "end":"2026-03-08T23:59:00-07:00",
+            "scheduledMinutes":1379,
+            "intervals":[{
+                "start":"2026-03-08T00:00:00-08:00",
+                "end":"2026-03-08T23:59:00-07:00"
+            }],
+            "timezone":"America/Vancouver"
+        })
     );
     assert_eq!(
         snapshot["product"],
@@ -19065,11 +19074,12 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_eq!(flow["data"]["time_base"], "run_virtual_minute", "{flow}");
     let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
     assert!(!segments.is_empty(), "{flow}");
+    assert_eq!(flow["data"]["to_minute"], 11, "{flow}");
     assert!(
         segments.iter().all(|segment| {
             matches!(
                 (segment["from_minute"].as_u64(), segment["until_minute"].as_u64()),
-                (Some(from), Some(until)) if from < until && until <= 10
+                (Some(from), Some(until)) if from < until && until <= 11
             ) && segment["stage"].is_string()
         }),
         "{flow}"
@@ -22637,6 +22647,8 @@ where
     assert_eq!(events["next_cursor"], first["cursor"]);
     assert_eq!(events["time_context"]["watermark"], *watermark);
     assert_eq!(events["time_context"]["coverage"]["kind"], "event_page");
+    let same_commit = &events["time_context"]["coverage"]["consistency_token"];
+    assert!(same_commit.is_string(), "{events}");
     for (domain, args) in [
         ("equipment", json!({"from_minute":0,"limit":3})),
         ("quality", json!({"from_minute":0,"limit":3})),
@@ -22655,6 +22667,28 @@ where
         assert_eq!(response["time_context"]["watermark"], *watermark);
         assert_eq!(response["time_context"]["timeline_version"], *timeline);
         assert_eq!(response["time_context"]["business_as_of"], business_time);
+        let coverage = &response["time_context"]["coverage"];
+        assert_eq!(
+            &coverage["consistency_token"], same_commit,
+            "{domain}: {coverage}"
+        );
+        match domain {
+            "equipment" | "quality" | "lean" => {
+                assert_eq!(response["data"]["to_minute"], 21, "{domain}: {response}");
+                assert_eq!(
+                    coverage["endpoint_policy"], "half_open_exclusive_end",
+                    "{domain}: {coverage}"
+                );
+            }
+            "warehouse" => {
+                assert_eq!(response["data"]["to_minute"], 20, "{domain}: {response}");
+                assert_eq!(
+                    coverage["endpoint_policy"], "inclusive_end",
+                    "{domain}: {coverage}"
+                );
+            }
+            _ => {}
+        }
     }
     let historical = call_world(
         "world.query",

@@ -142,7 +142,7 @@ pub(crate) fn wrap_execute_read(
             } else {
                 "captured"
             });
-            context["coverage"] = crate::world_time::coverage(requested, &body, context);
+            context["coverage"] = crate::world_time::coverage(operation, requested, &body, context);
         }
         let mut result = json!({
             "ok": true,
@@ -458,6 +458,13 @@ impl World {
     fn identify_time_context(&self, result: &mut Value) {
         if let Some(context) = result.get_mut("time_context") {
             context["timeline_version"] = json!(self.cursor_scope);
+            let token = crate::world_time::consistency_token(context);
+            if let Some(coverage) = context
+                .get_mut("coverage")
+                .filter(|value| value.is_object())
+            {
+                coverage["consistency_token"] = json!(token);
+            }
         }
     }
 

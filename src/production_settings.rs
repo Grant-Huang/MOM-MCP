@@ -2,7 +2,7 @@ mod site_time;
 
 use std::{ops::Range, path::PathBuf, time::Duration};
 
-use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Timelike, Utc};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -360,11 +360,30 @@ impl RunSettings {
         Ok(self.local_time(clock)?.date_naive().to_string())
     }
 
-    pub(crate) fn capacity_shift(
+    #[allow(dead_code)] // readonly open-day helper for cross-domain window resolution
+    pub(crate) fn site_date(&self, clock: u64) -> anyhow::Result<NaiveDate> {
+        Ok(self.local_time(clock)?.date_naive())
+    }
+
+    /// Shift that was active on this center in the previous committed minute, if any.
+    #[allow(dead_code)] // readonly helper for previous-shift window resolution
+    pub(crate) fn previous_shift(&self, center: &str, clock: u64) -> anyhow::Result<Option<&str>> {
+        if clock == 0 {
+            return Ok(None);
+        }
+        Ok(self
+            .active_shift(center, &self.local_time(clock - 1)?)?
+            .map(|shift| shift.shift_id.as_str()))
+    }
+
+    /// Expand a shift into UTC intervals by walking civil minute boundaries in UTC and matching civil
+    /// time the same way as [`Self::active_shift`]. Fold days keep both civil occurrences;
+    /// gap days skip missing civil minutes. Night shifts belong to the open (start) date.
+    pub(crate) fn shift_intervals(
         &self,
         id: &str,
-        date: NaiveDate,
-    ) -> anyhow::Result<Option<(&str, DateTime<FixedOffset>, DateTime<FixedOffset>)>> {
+        open_date: NaiveDate,
+    ) -> anyhow::Result<Option<(&str, Vec<(DateTime<FixedOffset>, DateTime<FixedOffset>)>)>> {
         let Some(shift) = self
             .calendar
             .shifts
@@ -379,38 +398,83 @@ impl RunSettings {
         {
             return Ok(None);
         }
-        let (from, to) = minute(&shift.start_local)
-            .zip(minute(&shift.end_local))
-            .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
-        let end_date = if from < to {
-            Some(date)
-        } else {
-            date.succ_opt()
+        let (start_minute, end_minute) =
+            minute(&shift.start_local)
+                .zip(minute(&shift.end_local))
+                .ok_or_else(|| anyhow::anyhow!("invalid stored shift interval"))?;
+        // Cover the open date and the following civil morning for overnight shifts, plus
+        // DST fold/gap margins, without inventing missing civil offsets.
+        let midnight = open_date
+            .and_hms_opt(0, 0, 0)
+            .expect("valid midnight")
+            .and_utc()
+            .timestamp();
+        let scan_end = midnight + 3 * 86_400;
+        let project = |seconds| {
+            let instant = DateTime::<Utc>::from_timestamp(seconds, 0)
+                .ok_or_else(|| anyhow::anyhow!("production calendar time out of range"))?;
+            self.project_time(instant)
         };
-        let local = |date: NaiveDate, minute: u16| {
-            date.and_hms_opt(u32::from(minute / 60), u32::from(minute % 60), 0)
-        };
-        let resolve = |value, latest| {
-            if let Some(rules) = &self.time_rules {
-                site_time::resolve(rules.zone().ok()?, value, latest)
+        let mut intervals = Vec::new();
+        let mut interval_start = None;
+        for seconds in (midnight - 86_400..scan_end).step_by(60) {
+            let local = project(seconds)?;
+            let time = (local.hour() * 60 + local.minute()) as u16;
+            let belongs = if start_minute <= end_minute {
+                (start_minute..end_minute).contains(&time) && local.date_naive() == open_date
+            } else if time >= start_minute {
+                local.date_naive() == open_date
+            } else if time < end_minute {
+                local.date_naive().pred_opt() == Some(open_date)
             } else {
-                let date = self.legacy_zone().ok()?.from_local_datetime(&value);
-                (if latest {
-                    date.latest()
-                } else {
-                    date.earliest()
-                })
-                .map(|time| time.fixed_offset())
+                false
+            };
+            if belongs {
+                interval_start.get_or_insert(local);
+            } else if let Some(start) = interval_start.take() {
+                intervals.push((start, local));
             }
+        }
+        if let Some(start) = interval_start {
+            intervals.push((start, project(scan_end)?));
+        }
+        Ok(Some((shift.work_center.as_str(), intervals)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shift_scheduled_minutes(
+        &self,
+        id: &str,
+        open_date: NaiveDate,
+    ) -> anyhow::Result<Option<u64>> {
+        let Some((_, intervals)) = self.shift_intervals(id, open_date)? else {
+            return Ok(None);
         };
-        let start = local(date, from).and_then(|time| resolve(time, false));
-        let end = end_date
-            .and_then(|date| local(date, to))
-            .and_then(|time| resolve(time, true));
-        Ok(start
-            .zip(end)
-            .filter(|(start, end)| start < end)
-            .map(|(start, end)| (shift.work_center.as_str(), start, end)))
+        Ok(Some(
+            intervals
+                .iter()
+                .map(|(start, end)| u64::try_from((*end - *start).num_minutes()).unwrap_or(0))
+                .sum(),
+        ))
+    }
+
+    /// Outer envelope of [`Self::shift_intervals`] for callers that still need a single span.
+    #[allow(dead_code)] // compatibility envelope; snapshots prefer intervals + scheduled minutes
+    pub(crate) fn capacity_shift(
+        &self,
+        id: &str,
+        date: NaiveDate,
+    ) -> anyhow::Result<Option<(&str, DateTime<FixedOffset>, DateTime<FixedOffset>)>> {
+        let Some((center, intervals)) = self.shift_intervals(id, date)? else {
+            return Ok(None);
+        };
+        let Some((start, _)) = intervals.first() else {
+            return Ok(None);
+        };
+        let Some((_, end)) = intervals.last() else {
+            return Ok(None);
+        };
+        Ok(Some((center, *start, *end)))
     }
 
     pub(crate) fn minute_window(
@@ -707,5 +771,172 @@ mod time_tests {
             assert_eq!(run.local_time(0).unwrap().to_rfc3339(), first);
             assert_eq!(run.local_time(1).unwrap().to_rfc3339(), second);
         }
+    }
+
+    fn with_shift(
+        zone: &str,
+        start: &str,
+        shift_id: &str,
+        start_local: &str,
+        end_local: &str,
+    ) -> RunSettings {
+        let frozen = site_time::FrozenRules::load(zone, None, None, true).unwrap();
+        let mut run = settings(zone, start, Some(frozen));
+        run.calendar.shifts = vec![Shift {
+            shift_id: shift_id.into(),
+            work_center: "MACH-01".into(),
+            start_local: start_local.into(),
+            end_local: end_local.into(),
+        }];
+        run
+    }
+
+    #[test]
+    fn capacity_and_active_shift_agree_on_new_york_fold_60_minutes() {
+        let run = with_shift(
+            "America/New_York",
+            "2026-11-01T04:00:00Z",
+            "FOLD",
+            "01:15",
+            "01:45",
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let (_, intervals) = run.shift_intervals("FOLD", date).unwrap().unwrap();
+        assert_eq!(intervals.len(), 2);
+        assert_eq!(run.shift_scheduled_minutes("FOLD", date).unwrap(), Some(60));
+        let (_, start, end) = run.capacity_shift("FOLD", date).unwrap().unwrap();
+        assert_eq!((end - start).num_minutes(), 90);
+        let mut active = 0u64;
+        let window = run.minute_window(start, end).unwrap();
+        for clock in window {
+            let local = run.local_time(clock).unwrap();
+            if run
+                .active_shift("MACH-01", &local)
+                .unwrap()
+                .is_some_and(|shift| shift.shift_id == "FOLD")
+            {
+                active += 1;
+            }
+        }
+        assert_eq!(active, 60);
+    }
+
+    #[test]
+    fn shift_boundaries_do_not_depend_on_run_anchor() {
+        let run = with_shift(
+            "America/New_York",
+            "2026-11-01T06:30:17Z",
+            "FOLD",
+            "01:15",
+            "01:45",
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let (_, intervals) = run.shift_intervals("FOLD", date).unwrap().unwrap();
+        let actual: Vec<_> = intervals
+            .iter()
+            .map(|(from, to)| (from.to_rfc3339(), to.to_rfc3339()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (
+                    "2026-11-01T01:15:00-04:00".into(),
+                    "2026-11-01T01:45:00-04:00".into()
+                ),
+                (
+                    "2026-11-01T01:15:00-05:00".into(),
+                    "2026-11-01T01:45:00-05:00".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn capacity_shift_gap_day_skips_missing_0215() {
+        let run = with_shift(
+            "America/New_York",
+            "2026-03-08T04:00:00Z",
+            "GAP",
+            "02:15",
+            "02:45",
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        let (_, intervals) = run.shift_intervals("GAP", date).unwrap().unwrap();
+        assert!(intervals.is_empty());
+        assert_eq!(run.shift_scheduled_minutes("GAP", date).unwrap(), Some(0));
+        assert!(run.capacity_shift("GAP", date).unwrap().is_none());
+    }
+
+    #[test]
+    fn analysis_calendar_new_york_transition_day_bounds_1380_and_1500() {
+        let zone = "America/New_York";
+        for (start, date, minutes) in [
+            (
+                "2026-03-07T05:00:00Z",
+                NaiveDate::from_ymd_opt(2026, 3, 8).unwrap(),
+                1380u64,
+            ),
+            (
+                "2026-10-31T04:00:00Z",
+                NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                1500u64,
+            ),
+        ] {
+            let frozen = site_time::FrozenRules::load(zone, None, None, true).unwrap();
+            let run = settings(zone, start, Some(frozen));
+            let (_, day) = run
+                .analysis_calendar("EQ-1", "MACH-01", date, None)
+                .unwrap();
+            let day = day.expect("local day is reachable from the run anchor");
+            assert_eq!(day.end - day.start, minutes, "{date}");
+        }
+    }
+
+    #[test]
+    fn night_shift_after_midnight_still_open_day() {
+        let run = with_shift(
+            "America/New_York",
+            "2026-01-15T05:00:00Z",
+            "NIGHT",
+            "22:00",
+            "06:00",
+        );
+        let open = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let next = NaiveDate::from_ymd_opt(2026, 1, 16).unwrap();
+        let (_, intervals) = run.shift_intervals("NIGHT", open).unwrap().unwrap();
+        assert_eq!(
+            run.shift_scheduled_minutes("NIGHT", open).unwrap(),
+            Some(8 * 60)
+        );
+        let after_midnight = intervals.iter().any(|(start, end)| {
+            (start.date_naive() == next
+                && start.time() < chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap())
+                || (end.date_naive() == next
+                    && end.time() <= chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap())
+        });
+        assert!(after_midnight, "{intervals:?}");
+        let next_start = run
+            .shift_intervals("NIGHT", next)
+            .unwrap()
+            .unwrap()
+            .1
+            .first()
+            .map(|(start, _)| start.time())
+            .expect("next open date still has a night shift");
+        assert_eq!(
+            next_start,
+            chrono::NaiveTime::from_hms_opt(22, 0, 0).unwrap()
+        );
+        assert_eq!(run.site_date(0).unwrap(), open);
+        let morning = run
+            .minute_window(intervals[0].0, intervals[0].1)
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(
+            run.previous_shift("MACH-01", morning + 1).unwrap(),
+            Some("NIGHT")
+        );
+        assert_eq!(run.previous_shift("MACH-01", 0).unwrap(), None);
     }
 }

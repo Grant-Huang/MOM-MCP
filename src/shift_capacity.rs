@@ -245,12 +245,25 @@ impl Source<'_> {
             return Ok(None);
         };
         let unavailable = || Ok(Some(json!({"error":"WORLD_UNAVAILABLE"})));
-        let Some((center, start, end)) = self
+        let Some((center, intervals)) = self
             .settings
-            .capacity_shift(&entry.shift, entry.local_date)?
+            .shift_intervals(&entry.shift, entry.local_date)?
         else {
             return unavailable();
         };
+        let Some((start, end)) = intervals
+            .first()
+            .copied()
+            .zip(intervals.last().copied())
+            .map(|((start, _), (_, end))| (start, end))
+        else {
+            return unavailable();
+        };
+        let offsets: Vec<_> = intervals
+            .iter()
+            .map(|(from, to)| ((*from - start).num_minutes(), (*to - start).num_minutes()))
+            .collect();
+        let scheduled_minutes: i64 = offsets.iter().map(|(from, to)| to - from).sum();
         if self.topology.center_line(center) != Some(entry.line.as_str()) {
             return Ok(None);
         }
@@ -331,23 +344,42 @@ impl Source<'_> {
                 .topology
                 .device_center(id)
                 .expect("registered equipment");
-            let Some(available) = self.settings.capacity_availability(center, start, end)? else {
-                return unavailable();
-            };
+            let mut available = Vec::new();
             let mut deductions = Vec::new();
-            for stop in self.plan.stops(id).into_iter().flatten() {
-                self.add_deduction(
-                    &mut deductions,
-                    start,
-                    end,
-                    stop.start_minute,
-                    stop.end_minute,
-                    "planned_downtime",
-                );
-            }
-            for (from, to) in crate::equipment_analysis::fault_windows(self.events, id, self.clock)
-            {
-                self.add_deduction(&mut deductions, start, end, from, to, "breakdown");
+            let faults = crate::equipment_analysis::fault_windows(self.events, id, self.clock);
+            for ((interval_start, interval_end), (base, _)) in intervals.iter().zip(&offsets) {
+                let Some(blocks) =
+                    self.settings
+                        .capacity_availability(center, *interval_start, *interval_end)?
+                else {
+                    return unavailable();
+                };
+                for block in blocks {
+                    available.push(json!({
+                        "start": base + block["start"].as_i64().unwrap_or(0),
+                        "end": base + block["end"].as_i64().unwrap_or(0),
+                    }));
+                }
+                for stop in self.plan.stops(id).into_iter().flatten() {
+                    self.add_deduction(
+                        &mut deductions,
+                        *interval_start,
+                        *interval_end,
+                        stop.start_minute,
+                        stop.end_minute,
+                        "planned_downtime",
+                    );
+                }
+                for &(from, to) in &faults {
+                    self.add_deduction(
+                        &mut deductions,
+                        *interval_start,
+                        *interval_end,
+                        from,
+                        to,
+                        "breakdown",
+                    );
+                }
             }
             equipment
                 .push(json!({"id":id,"calendar":{"available":available,"deductions":deductions}}));
@@ -367,9 +399,20 @@ impl Source<'_> {
         };
         let window_committed = end <= as_of;
         let as_of = as_of.to_rfc3339();
+        let shift_intervals = intervals
+            .iter()
+            .map(|(from, to)| json!({"start":from.to_rfc3339(),"end":to.to_rfc3339()}))
+            .collect::<Vec<_>>();
         let mut result = json!({
             "site":self.settings.site(), "line":entry.line,"asOf":as_of,
-            "shift":{"id":entry.shift,"start":start.to_rfc3339(),"end":end.to_rfc3339(),"timezone":self.settings.timezone_name()},
+            "shift":{
+                "id":entry.shift,
+                "start":start.to_rfc3339(),
+                "end":end.to_rfc3339(),
+                "scheduledMinutes":scheduled_minutes,
+                "intervals":shift_intervals,
+                "timezone":self.settings.timezone_name()
+            },
             "product":{"id":entry.product,"routingVersion":entry.routing_version,"unit":unit},
             "demand":{"quantity":entry.demand_quantity,"unit":unit},
             "calendarVersion":self.settings.version().to_string(),
@@ -391,7 +434,7 @@ impl Source<'_> {
             result["demand"]["dueAt"] = json!(self.settings.local_time(due)?.to_rfc3339());
         }
         if let Some(pools) = &entry.personnel_pools {
-            let duration = (end - start).num_minutes() as u32;
+            let duration = u32::try_from((end - start).num_minutes()).unwrap_or(u32::MAX);
             if pools
                 .iter()
                 .any(|pool| pool.available.iter().any(|window| window.end > duration))
@@ -399,7 +442,14 @@ impl Source<'_> {
                 return unavailable();
             }
             let pools = pools.iter().map(|pool| {
-                let mut value = json!({"id":pool.id,"headcount":pool.headcount,"calendar":{"available":pool.available}});
+                let available = pool.available.iter().flat_map(|window| {
+                    offsets.iter().filter_map(move |(from, to)| {
+                        let start = (*from).max(i64::from(window.start));
+                        let end = (*to).min(i64::from(window.end));
+                        (start < end).then_some(json!({"start":start,"end":end}))
+                    })
+                }).collect::<Vec<_>>();
+                let mut value = json!({"id":pool.id,"headcount":pool.headcount,"calendar":{"available":available}});
                 if let Some(skills) = &pool.skills {
                     value["skills"] = json!(skills);
                 }
@@ -410,15 +460,31 @@ impl Source<'_> {
                 result["personnel"]["qualificationSource"] = json!(source);
             }
         }
+        if offsets.len() > 1 {
+            let available: Vec<_> = offsets
+                .iter()
+                .map(|(start, end)| json!({"start":start,"end":end}))
+                .collect();
+            result["personnel"]["defaultCalendar"] = json!({"available":available});
+        }
         if allocations.len() == entry.processes.len() {
             result["currentAllocation"] = json!({"processes":allocations});
         }
-        if request.report_empty_window
-            && window_committed
-            && let Some(window) = self.settings.minute_window(start, end)
-            && no_activity(window)?
-        {
-            return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
+        if request.report_empty_window && window_committed {
+            let mut empty = true;
+            for (from, to) in &intervals {
+                let Some(window) = self.settings.minute_window(*from, *to) else {
+                    empty = false;
+                    break;
+                };
+                if !no_activity(window)? {
+                    empty = false;
+                    break;
+                }
+            }
+            if empty {
+                return Ok(Some(json!({"error":"NO_DATA_IN_WINDOW"})));
+            }
         }
         let fingerprint = Sha256::digest(serde_json::to_vec(&(self.run, &result))?);
         let id: String = fingerprint

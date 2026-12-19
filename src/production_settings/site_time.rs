@@ -77,6 +77,7 @@ pub(super) fn at(zone: &TimeZone, instant: DateTime<Utc>) -> anyhow::Result<Date
     Ok(instant.with_timezone(&offset))
 }
 
+#[allow(dead_code)] // retained for earliest/latest civil resolution outside minute walks
 pub(super) fn resolve(
     zone: &TimeZone,
     local: NaiveDateTime,

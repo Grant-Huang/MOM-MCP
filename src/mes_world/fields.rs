@@ -1285,9 +1285,18 @@ fn shift_capacity(fields: &mut Fields) {
         "shift",
         &[
             ("id", Text, "班次编号"),
-            ("start", Timestamp, "班次起点"),
-            ("end", Timestamp, "班次终点"),
+            ("start", Timestamp, "班次外沿起点"),
+            ("end", Timestamp, "班次外沿终点"),
+            ("scheduledMinutes", Int, "按区间展开后的排班分钟数"),
+            ("intervals", Array, "UTC 班次区间集合"),
             ("timezone", Text, "班次时区"),
+        ],
+    );
+    fields.add(
+        "shift.intervals",
+        &[
+            ("start", Timestamp, "区间起点"),
+            ("end", Timestamp, "区间终点"),
         ],
     );
     fields.add(

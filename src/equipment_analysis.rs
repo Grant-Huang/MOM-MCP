@@ -573,8 +573,8 @@ impl Run<'_> {
             }
         };
         let clock = cursor.clock;
-        let to = requested_to.unwrap_or(clock).min(clock);
-        if from > clock || requested_to.is_some_and(|to| from >= to) || to - from > MAX_WINDOW {
+        let to = requested_to.unwrap_or(clock + 1);
+        if from >= to || to > clock + 1 || to - from > MAX_WINDOW {
             return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
         }
 
@@ -788,24 +788,26 @@ impl Run<'_> {
                 })
                 .collect();
             let backlog = self.plan.and_then(|p| p.preventive_tasks(id)).map(|tasks| {
-                // Read completion as of the analysis cutoff, even when querying an older shift.
+                // Age and completion follow the last included committed minute. Default
+                // half-open windows use to=clock+1, so as_of stays at clock.
+                let as_of = to.min(clock);
                 let completed = Maintenance::from_events(
                     by_device
                         .get(id)
                         .into_iter()
                         .flatten()
                         .copied()
-                        .filter(|event| event.minute <= to),
+                        .filter(|event| event.minute <= as_of),
                 )
                 .completed_tasks;
                 tasks
                     .iter()
                     .filter(|task| {
-                        task.due_minute <= to && !completed.contains(task.task_id.as_str())
+                        task.due_minute <= as_of && !completed.contains(task.task_id.as_str())
                     })
                     .map(|task| {
                         json!({"task_id":task.task_id,"due_minute":task.due_minute,
-                        "overdue_minutes":to-task.due_minute})
+                        "overdue_minutes":as_of-task.due_minute})
                     })
                     .collect::<Vec<_>>()
             });
