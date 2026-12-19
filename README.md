@@ -323,3 +323,9 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 在场景 manufacturing.automatic_inspection.quality_facts 中加入
 `"sampling_v1":{"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false}`。
 启用后以每批一件的五项实测代替 reject_every 周期判退，沿用返工与报废规则。受信 inspect_run 可核对 measurement 和首次终检的 gauge_study。省略本字段沿用原行为。见 [设计](docs/DESIGN.md) 与 P25-66。
+
+### 采购分批模拟
+
+在带 warehouse_plan 的隔离场景中，给 warehouse_calendar.receipts 的按件到货计划增加
+`"purchase":{"supplier":"SUP-A","lead_minutes":4,"first_each":1,"balance_delay":4,"defective_each":2}`。
+例如数量 1000、计划分钟 6 时，第 2 分钟记录采购承诺，第 6 分钟到 1 件，第 10 分钟另到 997 件及 2 件待检。模板参见 tests/stdio.rs 的 P25-67。未设置 purchase 时维持原日历行为。

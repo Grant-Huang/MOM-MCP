@@ -2379,3 +2379,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_66_sampled_rework_and_gauge_study_replay" }
+
+[[case]]
+id = "P25-67"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_67_split_purchase_posts_only_delivered_lots" }
