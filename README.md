@@ -198,7 +198,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P0 --gate
 cargo run --locked -- register-scenario --db scenarios.sqlite3 --file /path/to/my-scenario.json
 ```
 
-五域制造模板位于 [fixtures/wa-five-domain.json](fixtures/wa-five-domain.json)。生成、注册、推进、绑定和验证使用隔离目录，不改业务库，也不自动发布：
+五域制造模板位于 [fixtures/wa-five-domain.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/wa-five-domain.json)。生成、注册、推进、绑定和验证使用隔离目录，不改业务库，也不自动发布：
 
 ```sh
 python3 -B scripts/run_five_domain_template.py generate --output /tmp/wa-five-domain.json
