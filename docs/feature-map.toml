@@ -2412,3 +2412,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_67_split_purchase_posts_only_delivered_lots" }
+
+[[case]]
+id = "P25-71"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_71_quality_yield_keeps_default_card_and_read_only_scope" }
