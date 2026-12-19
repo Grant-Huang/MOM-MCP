@@ -71,7 +71,7 @@ python3 scripts/start_mom_mcp.py \
 
 绑定运行可另开 `--world-quality-yield`，只读查询缺陷 Pareto、DPU、DPMO、良率漏斗和可比工序 RTY。缺机会数不计算 DPMO，也不转换西格玛等级。默认 28 项卡片保持不变。 [质量良率验收 P25-71](docs/acceptance/P25.md#缺陷分布与过程良率)
 
-绑定运行可另开 `--world-inventory-operations`，只读查询库存周转、同单位消耗 ABC、需求波动、呆滞和当前缺料。缺成本时金额周转和金额 ABC 保持不可算，预留不二次扣减。默认 28 项卡片保持不变。 [库存运营验收 P25-73](docs/acceptance/P25.md#库存周转与缺料预警)
+绑定运行可另开 `--world-inventory-operations`，只读查询库存周转、同单位消耗 ABC、需求波动、呆滞和当前缺料。缺成本时金额周转和金额 ABC 保持不可算，预留不二次扣减。跨库调拨不计入消耗。仓库没有确认在途时，在途数量和预计可用量保持未知。默认 28 项卡片保持不变。 [库存运营验收 P25-73](docs/acceptance/P25.md#库存周转与缺料预警)
 绑定运行可另开 `--world-quality-measurements`，只读查询连续测量序列、按测量时点匹配的规格分段，以及平衡交叉 Gage R&R。缺单位不合并；缺试次、评价人或校准只保留原始记录和限制。默认 28 项卡片保持不变。 [连续测量验收 P25-72](docs/acceptance/P25.md#连续测量规格分段与量具研究)
 
 场景可冻结 `process_sampling`。提交分钟后按功率曲线积分电量，缺采不补成长时间超限，子表不计入站点合计。恒定 60 kW 运行 2 小时为 120 kWh。采样不改变工单和故障轨迹。默认公开卡片不增加采样操作。 [工艺采样验收 P25-76](docs/acceptance/P25.md#工艺采样报警与能耗积分)

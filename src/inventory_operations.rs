@@ -416,6 +416,86 @@ mod tests {
     }
 
     #[test]
+    fn cross_location_transfer_does_not_count_as_consumption() {
+        let origin = OperationFact {
+            item_id: "WA-RAW".into(),
+            revision: 1,
+            unit: "each".into(),
+            location: "RAW-01".into(),
+            complete: true,
+            opening: Some(20_000),
+            closing: Some(13_000),
+            on_hand: 13_000,
+            reserved: 0,
+            quality_held: 0,
+            available: Some(13_000),
+            received: 0,
+            issued: 0,
+            returned: 0,
+            transferred_in: 0,
+            transferred_out: 7_000,
+            adjustments: 0,
+            book_variance: Some(0),
+            movements: vec![(Some(4), -7_000, "transfer_out")],
+            last_consumption_minute: None,
+        };
+        let destination = OperationFact {
+            item_id: "WA-RAW".into(),
+            revision: 1,
+            unit: "each".into(),
+            location: "LINE-01".into(),
+            complete: true,
+            opening: Some(0),
+            closing: Some(3_000),
+            on_hand: 3_000,
+            reserved: 0,
+            quality_held: 0,
+            available: Some(3_000),
+            received: 0,
+            issued: 4_000,
+            returned: 0,
+            transferred_in: 7_000,
+            transferred_out: 0,
+            adjustments: 0,
+            book_variance: Some(0),
+            movements: vec![(Some(4), 7_000, "transfer_in"), (Some(6), -4_000, "issue")],
+            last_consumption_minute: Some(6),
+        };
+        let result = compose(
+            &[origin, destination],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            10,
+            10,
+            None,
+            None,
+        );
+        let rows = result["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["transferred_out"], "7");
+        assert_eq!(rows[1]["transferred_in"], "7");
+        assert_eq!(rows[0]["consumption"], "0");
+        assert_eq!(rows[1]["consumption"], "4");
+        assert_eq!(rows[0]["book_reconciled"], true);
+        assert_eq!(rows[1]["book_reconciled"], true);
+        assert_eq!(result["quantity_abc"]["rows"][0]["consumption"], 4.0);
+        assert!(result["amount_abc"].is_null());
+        assert!(rows.iter().all(|row| row["amount_turnover"].is_null()
+            && row["cost_status"] == "missing_cost_basis"
+            && row["confirmed_in_transit"].is_null()
+            && row["projected_available"].is_null()));
+        let gaps = result["gaps"].as_array().unwrap();
+        for gap in [
+            "amount_turnover_requires_same_currency_cost",
+            "confirmed_in_transit_not_recorded",
+            "future_demand_buckets_unavailable",
+        ] {
+            assert!(gaps.iter().any(|item| item == gap), "{gaps:?}");
+        }
+    }
+
+    #[test]
     fn incomplete_ledger_keeps_turnover_unknown() {
         let mut incomplete = fact();
         incomplete.complete = false;
