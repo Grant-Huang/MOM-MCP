@@ -23485,3 +23485,235 @@ async fn p25_57_frozen_vancouver_rules_survive_restart_and_transport_changes() {
         }
     }
 }
+
+#[tokio::test]
+async fn p25_59_pace_and_follow_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("pace-follow.sqlite3");
+    let (host, mut host_child) = connect_with_flags(&db, "0", &["--world-execute"]).await;
+    let (reader, _reader_child) = connect_with_flags(&db, "0", &["--world-read-only"]).await;
+    timeout(Duration::from_secs(60), async {
+        let run = open(&host, "cnc").await;
+        let tools = host
+            .list_all_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect::<Vec<_>>();
+        for name in [
+            "set_run_pace",
+            "set_run_follow",
+            "tick_run_control",
+            "read_run_control_status",
+        ] {
+            assert!(tools.iter().any(|tool| tool == name), "{name}");
+        }
+        let reader_tools = reader
+            .list_all_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            reader_tools
+                .iter()
+                .any(|tool| tool == "read_run_control_status")
+        );
+        for name in ["set_run_pace", "set_run_follow", "tick_run_control"] {
+            assert!(!reader_tools.iter().any(|tool| tool == name), "{name}");
+            assert_eq!(
+                call(&reader, name, json!({"run_id":run,"mono_now_ms":0})).await["code"],
+                "UNKNOWN_TOOL"
+            );
+        }
+
+        let paced = call(
+            &host,
+            "set_run_pace",
+            json!({"run_id":run,"mono_now_ms":0,"rate":10.0,"paused":false}),
+        )
+        .await;
+        assert_eq!(paced["ok"], true, "{paced}");
+        assert_eq!(paced["mode"], "pace");
+
+        // Budget below target: readers see target vs committed, never uncommitted facts.
+        let partial = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":120_000,"max_minutes":5}),
+        )
+        .await;
+        assert_eq!(partial["ok"], true, "{partial}");
+        assert_eq!(partial["target_minute"], 20);
+        assert_eq!(partial["committed_minute"], 5);
+        let early = call(&reader, "read_run_control_status", json!({"run_id":run})).await;
+        assert_eq!(early["protocol_version"], 1);
+        assert_eq!(early["target_minute"], 20);
+        assert_eq!(early["committed_minute"], 5);
+        assert_eq!(
+            call(&reader, "get_run", json!({"run_id":run})).await["clock"],
+            5
+        );
+
+        let catch_up = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":120_000,"max_minutes":20}),
+        )
+        .await;
+        assert_eq!(catch_up["target_minute"], 20);
+        assert_eq!(catch_up["committed_minute"], 20);
+
+        let paused = call(
+            &host,
+            "set_run_pace",
+            json!({"run_id":run,"mono_now_ms":120_000,"rate":10.0,"paused":true}),
+        )
+        .await;
+        assert_eq!(paused["control"]["pace"]["paused"], true, "{paused}");
+        let held = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":240_000,"max_minutes":20}),
+        )
+        .await;
+        assert_eq!(held["target_minute"], 20, "{held}");
+        assert_eq!(held["committed_minute"], 20);
+
+        let faster = call(
+            &host,
+            "set_run_pace",
+            json!({"run_id":run,"mono_now_ms":240_000,"rate":5.0,"paused":false}),
+        )
+        .await;
+        assert_eq!(faster["control"]["pace"]["minute_base"], 20, "{faster}");
+        let continuous = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":300_000,"max_minutes":10}),
+        )
+        .await;
+        assert_eq!(continuous["target_minute"], 25, "{continuous}");
+        assert_eq!(continuous["committed_minute"], 25);
+
+        let skew = call(
+            &host,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":1_000,"max_minutes":10}),
+        )
+        .await;
+        assert_eq!(skew["target_minute"], 25, "{skew}");
+        assert_eq!(skew["connection_health"], "restart_guard");
+        assert_eq!(skew["committed_minute"], 25);
+
+        host_child.kill().await.unwrap();
+        let (restarted, _restarted_child) =
+            connect_with_flags(&db, "0", &["--world-execute"]).await;
+        let after_restart = call(
+            &restarted,
+            "tick_run_control",
+            json!({"run_id":run,"mono_now_ms":500,"max_minutes":10}),
+        )
+        .await;
+        assert_eq!(after_restart["target_minute"], 25, "{after_restart}");
+        assert_eq!(after_restart["committed_minute"], 25);
+
+        let follow = call(
+            &restarted,
+            "set_run_follow",
+            json!({
+                "run_id":run,
+                "mono_now_ms":1_000,
+                "utc_anchor":"2026-01-01T11:00:00Z",
+                "safety_margin_seconds":60,
+                "required_sources":["mes","odoo"],
+                "watermarks":{"mes":"2026-01-01T11:50:00Z"},
+                "host_utc":"2026-01-01T12:00:00Z"
+            }),
+        )
+        .await;
+        assert_eq!(follow["mode"], "follow", "{follow}");
+        assert_eq!(
+            follow["control"]["follow"]["wait_reason"],
+            "missing_watermark"
+        );
+        let waiting = call(
+            &restarted,
+            "tick_run_control",
+            json!({
+                "run_id":run,
+                "mono_now_ms":1_100,
+                "max_minutes":10,
+                "host_utc":"2026-01-01T12:00:00Z"
+            }),
+        )
+        .await;
+        assert_eq!(
+            waiting["control"]["follow"]["wait_reason"], "missing_watermark",
+            "{waiting}"
+        );
+        assert_eq!(waiting["committed_minute"], 25);
+
+        let ready = call(
+            &restarted,
+            "set_run_follow",
+            json!({
+                "run_id":run,
+                "mono_now_ms":1_200,
+                "utc_anchor":"2026-01-01T11:00:00Z",
+                "safety_margin_seconds":60,
+                "required_sources":["mes","odoo"],
+                "watermarks":{
+                    "mes":"2026-01-01T11:50:00Z",
+                    "odoo":"2026-01-01T11:40:00Z"
+                },
+                "host_utc":"2026-01-01T12:00:00Z"
+            }),
+        )
+        .await;
+        // Floor is odoo 11:40 → 40 minutes from 11:00; high-water stays at least 25.
+        assert_eq!(ready["target_minute"], 40, "{ready}");
+        let audited = call(
+            &restarted,
+            "set_run_follow",
+            json!({
+                "run_id":run,
+                "mono_now_ms":1_300,
+                "utc_anchor":"2026-01-01T11:00:00Z",
+                "safety_margin_seconds":60,
+                "required_sources":["mes","odoo"],
+                "watermarks":{
+                    "mes":"2026-01-01T11:50:00Z",
+                    "odoo":"2026-01-01T11:40:00Z"
+                },
+                "host_utc":"2026-01-01T12:00:00Z",
+                "late_correction":{
+                    "action":"correction",
+                    "source":"odoo",
+                    "previous":"2026-01-01T11:40:00Z",
+                    "observed":"2026-01-01T11:42:00Z"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(audited["ok"], true, "{audited}");
+        let with_audit = call(
+            &reader,
+            "read_run_control_status",
+            json!({"run_id":run,"include_audit":true}),
+        )
+        .await;
+        assert!(
+            with_audit["audit"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["kind"] == "late_data"),
+            "{with_audit}"
+        );
+    })
+    .await
+    .unwrap();
+}

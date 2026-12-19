@@ -303,7 +303,7 @@ pub struct Rejection {
 }
 
 impl Rejection {
-    fn json(self) -> Value {
+    pub(crate) fn json(self) -> Value {
         json!({"ok":false,"code":self.code,"field":self.field})
     }
 }
@@ -312,6 +312,13 @@ pub(crate) fn reject(code: &'static str, field: &'static str) -> Rejection {
     Rejection {
         code,
         field: field.into(),
+    }
+}
+
+fn control_rejection(error: crate::run_control::ControlError) -> Rejection {
+    match error {
+        crate::run_control::ControlError::Invalid(field) => Rejection::invalid(field),
+        crate::run_control::ControlError::Code(code, field) => reject(code, field),
     }
 }
 
@@ -1375,6 +1382,7 @@ impl Scenarios {
                  PRIMARY KEY (run, minute)
              );"
         )?;
+        tx.execute_batch(crate::run_control::SCHEMA)?;
         tx.execute_batch(run_snapshots::SCHEMA)?;
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         tx.execute_batch(crate::planning::SCHEMA)?;
@@ -2000,6 +2008,175 @@ impl Scenarios {
             .map(|settings| settings.start_seconds())
     }
 
+    fn dispatch_run_control(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        access: ScenarioAccess,
+        tx: Transaction<'_>,
+        run: &str,
+        closed: bool,
+        clock: u64,
+    ) -> anyhow::Result<Result<Value, Rejection>> {
+        if name == "read_run_control_status" {
+            let state = crate::run_control::load(&tx, run)?;
+            let audit = if args
+                .get("include_audit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                Some(crate::run_control::audit_page(&tx, run, 32)?)
+            } else {
+                None
+            };
+            return Ok(Ok(state.status_view(run, clock, audit)));
+        }
+        if access != ScenarioAccess::Execute {
+            return Ok(Err(reject("ACCESS_DENIED", "name")));
+        }
+        if closed {
+            return Ok(Err(reject("RUN_CLOSED", "run_id")));
+        }
+        let mono_now_ms = args["mono_now_ms"].as_u64().expect("validated mono");
+        let mut state = crate::run_control::load(&tx, run)?;
+        let host_utc = args.get("host_utc").and_then(Value::as_str);
+
+        if name == "set_run_pace" {
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled {
+                state.clear_to_independent(mono_now_ms);
+            } else {
+                let Some(rate) = args.get("rate").and_then(Value::as_f64) else {
+                    return Ok(Err(Rejection::invalid("rate")));
+                };
+                let paused = args.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                if let Err(error) = state.apply_pace(mono_now_ms, rate, paused, clock) {
+                    return Ok(Err(control_rejection(error)));
+                }
+            }
+            crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+            crate::run_control::append_audit(
+                &tx,
+                run,
+                json!({
+                    "kind": "set_run_pace",
+                    "mode": state.mode,
+                    "target_minute": state.target_minute,
+                    "pace": state.pace,
+                }),
+            )?;
+            let view = state.status_view(run, clock, None);
+            tx.commit()?;
+            return Ok(Ok(view));
+        }
+
+        if name == "set_run_follow" {
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled {
+                state.clear_to_independent(mono_now_ms);
+                crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+                crate::run_control::append_audit(
+                    &tx,
+                    run,
+                    json!({"kind":"set_run_follow","mode":"independent"}),
+                )?;
+                let view = state.status_view(run, clock, None);
+                tx.commit()?;
+                return Ok(Ok(view));
+            }
+            let utc_anchor = match args.get("utc_anchor").and_then(Value::as_str) {
+                Some(value) => value,
+                None => return Ok(Err(Rejection::invalid("utc_anchor"))),
+            };
+            let safety_margin_seconds =
+                match args.get("safety_margin_seconds").and_then(Value::as_u64) {
+                    Some(value) => value,
+                    None => return Ok(Err(Rejection::invalid("safety_margin_seconds"))),
+                };
+            let required_sources = match args
+                .get("required_sources")
+                .ok_or(crate::run_control::ControlError::Invalid(
+                    "required_sources",
+                ))
+                .and_then(crate::run_control::parse_sources)
+            {
+                Ok(value) => value,
+                Err(error) => return Ok(Err(control_rejection(error))),
+            };
+            let watermarks = match crate::run_control::parse_string_map(args.get("watermarks")) {
+                Ok(value) => value,
+                Err(error) => return Ok(Err(control_rejection(error))),
+            };
+            let audit = match state.apply_follow(
+                mono_now_ms,
+                utc_anchor,
+                safety_margin_seconds,
+                required_sources,
+                watermarks,
+                host_utc,
+                args.get("late_correction"),
+            ) {
+                Ok(audit) => audit,
+                Err(error) => return Ok(Err(control_rejection(error))),
+            };
+            crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+            crate::run_control::append_audit(
+                &tx,
+                run,
+                json!({
+                    "kind": "set_run_follow",
+                    "mode": state.mode,
+                    "target_minute": state.target_minute,
+                    "follow": state.follow,
+                }),
+            )?;
+            if let Some(event) = audit {
+                crate::run_control::append_audit(&tx, run, event)?;
+            }
+            let view = state.status_view(run, clock, None);
+            tx.commit()?;
+            return Ok(Ok(view));
+        }
+
+        // tick_run_control: schedule target, then bound advance_to commits.
+        if let Err(error) = state.schedule_tick(mono_now_ms, host_utc, clock) {
+            return Ok(Err(control_rejection(error)));
+        }
+        crate::run_control::store(&tx, run, &state, Some(mono_now_ms), host_utc)?;
+        let target = state.target_minute;
+        let budget = crate::run_control::tick_budget(args);
+        let view_before = state.status_view(run, clock, None);
+        tx.commit()?;
+
+        let mut committed = clock;
+        let mut last_advance = Value::Null;
+        let upper = target.min(clock.saturating_add(budget));
+        if upper > clock {
+            for minute in (clock + 1)..=upper {
+                let mut advance_args = Map::new();
+                advance_args.insert("run_id".into(), json!(run));
+                advance_args.insert("target_minute".into(), json!(minute));
+                match self.dispatch("advance_to", &advance_args, access, None, None)? {
+                    Ok(receipt) => {
+                        committed = minute;
+                        last_advance = receipt;
+                    }
+                    Err(error) => {
+                        let mut view = view_before;
+                        view["committed_minute"] = committed.into();
+                        view["advance_error"] = error.json();
+                        view["last_advance"] = last_advance;
+                        return Ok(Ok(view));
+                    }
+                }
+            }
+        }
+        let mut view = view_before;
+        view["committed_minute"] = committed.into();
+        view["last_advance"] = last_advance;
+        Ok(Ok(view))
+    }
+
     fn invoke_raw(
         &self,
         name: &str,
@@ -2476,6 +2653,13 @@ impl Scenarios {
                 })
             })
         };
+
+        if matches!(
+            name,
+            "set_run_pace" | "set_run_follow" | "tick_run_control" | "read_run_control_status"
+        ) {
+            return self.dispatch_run_control(name, args, access, tx, run, closed, clock);
+        }
 
         if name == "save_snapshot" {
             let key = args["idempotency_key"].as_str().unwrap();

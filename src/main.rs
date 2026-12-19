@@ -27,6 +27,7 @@ mod receipt_reversals;
 mod reconciliation;
 mod reservations;
 mod routes;
+mod run_control;
 mod run_snapshots;
 mod scenario;
 mod settings;

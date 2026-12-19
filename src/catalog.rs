@@ -209,9 +209,18 @@ impl Gateway {
 
         if matches!(
             self.name,
-            "advance_to" | "save_snapshot" | "open_from_snapshot" | "open_from_base"
+            "advance_to"
+                | "save_snapshot"
+                | "open_from_snapshot"
+                | "open_from_base"
+                | "set_run_pace"
+                | "set_run_follow"
+                | "tick_run_control"
         ) {
             return access == ScenarioAccess::Execute;
+        }
+        if self.name == "read_run_control_status" {
+            return access == ScenarioAccess::Execute || access == ScenarioAccess::ReadOnly;
         }
         access.control() || !self.control
     }
@@ -1359,7 +1368,7 @@ pub fn search(
     results.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub const NAMES: [&str; 32] = [
+pub const NAMES: [&str; 36] = [
     "list_scenarios",
     "open_scenario",
     "get_run",
@@ -1385,6 +1394,10 @@ pub const NAMES: [&str; 32] = [
     "read_material_readiness",
     "read_inventory_cycle_count",
     "advance_to",
+    "set_run_pace",
+    "set_run_follow",
+    "tick_run_control",
+    "read_run_control_status",
     "save_snapshot",
     "open_from_snapshot",
     "open_from_base",
@@ -1523,6 +1536,66 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             object(
                 &["run_id", "target_minute"],
                 json!({"run_id":text(),"target_minute":{"type":"integer","minimum":1,"maximum":i64::MAX}}),
+            ),
+        ),
+        "set_run_pace" => (
+            "set_run_pace",
+            "Enable or clear paced demo scheduling on the trusted execution channel",
+            false,
+            object(
+                &["run_id", "mono_now_ms"],
+                json!({
+                    "run_id":text(),
+                    "mono_now_ms":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "enabled":{"type":"boolean"},
+                    "rate":{"type":"number"},
+                    "paused":{"type":"boolean"}
+                }),
+            ),
+        ),
+        "set_run_follow" => (
+            "set_run_follow",
+            "Enable or clear real-data follow scheduling on the trusted execution channel",
+            false,
+            object(
+                &["run_id", "mono_now_ms"],
+                json!({
+                    "run_id":text(),
+                    "mono_now_ms":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "enabled":{"type":"boolean"},
+                    "utc_anchor":{"type":"string","minLength":1,"maxLength":64},
+                    "safety_margin_seconds":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "required_sources":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":64}},
+                    "watermarks":{"type":"object"},
+                    "host_utc":{"type":"string","minLength":1,"maxLength":64},
+                    "late_correction":{"type":"object"}
+                }),
+            ),
+        ),
+        "tick_run_control" => (
+            "tick_run_control",
+            "Advance committed minutes toward the scheduled pace or follow target within a budget",
+            false,
+            object(
+                &["run_id", "mono_now_ms"],
+                json!({
+                    "run_id":text(),
+                    "mono_now_ms":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                    "max_minutes":{"type":"integer","minimum":1,"maximum":120},
+                    "host_utc":{"type":"string","minLength":1,"maxLength":64}
+                }),
+            ),
+        ),
+        "read_run_control_status" => (
+            "read_run_control_status",
+            "Read versioned pace and follow control status for a run",
+            true,
+            object(
+                &["run_id"],
+                json!({
+                    "run_id":text(),
+                    "include_audit":{"type":"boolean"}
+                }),
             ),
         ),
         "save_snapshot" => (
