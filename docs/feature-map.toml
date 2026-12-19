@@ -2317,6 +2317,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_57_frozen_vancouver_rules_survive_restart_and_transport_changes" }
 
 [[case]]
+id = "P25-69"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_69_lean_value_stream_keeps_default_card_and_read_only_scope" }
+
+[[case]]
 id = "P25-58"
 phase = "P25"
 spec = "acceptance/P25.md"

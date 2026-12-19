@@ -10,6 +10,7 @@ mod genealogy;
 mod inventory;
 mod items;
 mod lean_analysis;
+mod lean_value_stream;
 mod lot_quality;
 mod mes;
 mod odoo_world;
@@ -88,6 +89,9 @@ struct DesktopArgs {
     planning: bool,
     #[arg(long = "world-lean-analysis", requires = "db")]
     lean: bool,
+    /// Publish lean value-stream, takt and bottleneck reads.
+    #[arg(long = "world-lean-value-stream", requires = "db")]
+    lean_value_stream: bool,
     /// Publish shift attainment, capacity load and delivery deviation reads.
     #[arg(long = "world-shift-attainment", requires = "db")]
     shift_attainment: bool,
@@ -101,6 +105,7 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             warehouse: value.warehouse,
             planning: value.planning,
             lean: value.lean,
+            lean_value_stream: value.lean_value_stream,
             shift_attainment: value.shift_attainment,
         }
     }

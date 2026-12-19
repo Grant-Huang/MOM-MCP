@@ -165,6 +165,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
+部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
+
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
 
 查询沿用已授权的冻结站点和唯一运行，参数只接受卡片公布的业务字段。附带 `run_id` 或站点参数会被拒绝。成功回包在 `data` 中返回原业务数据和 `time_base: "run_virtual_minute"`，分页沿用回包中的游标和水位。精益总览的设备、质量、库存、交期与在制汇总仅使用同一连接已授权的域，未获得的证据在 `gaps` 中标明。阶段下钻使用计划 `work_in_process` 或 `backlog` 返回的实例工单号。
@@ -371,7 +373,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 ## 分析读取说明
 
-绑定运行的 v1.2 卡片在五域 18 项读取和 `mes.production.read_shift_capacity_snapshot` 上增加可选对象 `analysis`，契约名为 `analysis_read@1`。该对象复用同一操作的 `id`、`parameters` 和 `fields`。`outputs` 固定为 `fields`，表示输出路径、类型和单位以卡片字段为准。说明补充业务问题、统计粒度、必需参数、证据条件和分页终止。`evidence` 为 `fields` 时，缺证据语义以卡片字段的 `null_means` 为准。`pagination` 为分页字段名，该字段为 null 时已到末页；没有分页字段时 `pagination` 为 null。`complete_analysis` 固定为 false。`authorization` 固定为 `discovery_status`：只有发现状态为 `enabled` 时才能调用，说明本身不授予权限，也不能代替 AgentPod 的最终授权判断。
+绑定运行的 v1.2 卡片在五域 18 项读取、`mes.production.read_shift_capacity_snapshot` 以及开启后的 `mes.lean.read_value_stream` 上增加可选对象 `analysis`，契约名为 `analysis_read@1`。该对象复用同一操作的 `id`、`parameters` 和 `fields`。`outputs` 固定为 `fields`，表示输出路径、类型和单位以卡片字段为准。说明补充业务问题、统计粒度、必需参数、证据条件和分页终止。`evidence` 为 `fields` 时，缺证据语义以卡片字段的 `null_means` 为准。`pagination` 为分页字段名，该字段为 null 时已到末页；没有分页字段时 `pagination` 为 null。`complete_analysis` 固定为 false。`authorization` 固定为 `discovery_status`：只有发现状态为 `enabled` 时才能调用，说明本身不授予权限，也不能代替 AgentPod 的最终授权判断。
 
 质量总览可用时，返工仍可能缺证据。`rework.coverage` 为 `REWORK_FACTS_UNAVAILABLE` 时，件数、次数和占用分钟为 null，不能当成 0。覆盖为 `AUTOMATIC_FINAL_INSPECTION` 且次数为 0 时，0 是实测值。未接入操作保持 `not_connected` 和 `source_lacks_capability`，直接调用仍返回 `UNSUPPORTED_CAPABILITY`。说明中不含模板、种子、库路径或凭据。
 

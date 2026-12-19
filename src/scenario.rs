@@ -1610,6 +1610,7 @@ impl Scenarios {
                     .as_ref()
                     .is_some_and(|plan| plan.has_registered_due()),
             lean: requested.lean && manufacturing && definition.work_order_stages == Some(true),
+            lean_value_stream: requested.lean_value_stream,
             shift_attainment: requested.shift_attainment,
         };
         let trend = domains.planning
@@ -1640,6 +1641,19 @@ impl Scenarios {
         self.desktop_scope
             .as_ref()
             .is_none_or(|scope| scope.domains.enabled(domain))
+    }
+
+    pub(crate) fn has_work_order_stages(&self, run: &str) -> anyhow::Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scenario_runs r JOIN scenario_definitions d
+                ON d.id=r.scenario AND d.version=r.version
+                WHERE r.id=?1 AND NOT r.closed
+                  AND json_extract(d.definition, '$.work_order_stages') = 1
+            )",
+            [run],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn has_shift_capacity(&self, run: &str) -> anyhow::Result<bool> {
@@ -1747,6 +1761,59 @@ impl Scenarios {
                 .production_flow
                 .as_ref()
                 .map(|topology| json!({"run_id":run,"equipment":topology.equipment_list()})),
+            Read::LeanValueStream(selection) => {
+                if definition.work_order_stages != Some(true) || definition.manufacturing.is_none()
+                {
+                    return Ok(None);
+                }
+                let from = selection.from_minute.unwrap_or(0);
+                let to = selection.to_minute.unwrap_or(clock + 1);
+                if from >= to || to > clock + 1 {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else if selection.value_add_stages.as_ref().is_some_and(|stages| {
+                    stages.iter().any(|stage| {
+                        !crate::lean_value_stream::known_stages().contains(stage.as_str())
+                    })
+                }) {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else {
+                    let events = simulation
+                        .as_ref()
+                        .map_or(&[][..], |state| state.timeline.events.as_slice());
+                    let segments = crate::lean_value_stream::segments_from_events(events, clock);
+                    let mut changeovers =
+                        crate::lean_value_stream::changeovers_from_events(events, from, to);
+                    let mut equipment_centers = std::collections::BTreeMap::new();
+                    if let Some(topology) = &definition.production_flow {
+                        for device in topology.equipment_list() {
+                            if let (Some(id), Some(center)) = (
+                                device["equipment_id"].as_str(),
+                                device["work_center_id"].as_str(),
+                            ) {
+                                equipment_centers.insert(id.to_owned(), center.to_owned());
+                            }
+                        }
+                    }
+                    crate::lean_value_stream::pair_changeovers(
+                        &mut changeovers,
+                        &segments,
+                        &equipment_centers,
+                    );
+                    let mut result = crate::lean_value_stream::compose(
+                        &segments,
+                        &changeovers,
+                        from,
+                        to,
+                        selection.net_available_minutes,
+                        selection.demand_quantity,
+                        selection.value_add_stages.as_deref(),
+                        crate::lean_value_stream::has_stage_facts(events),
+                    );
+                    result["site"] = json!(settings.site());
+                    result["committed_minute"] = json!(clock);
+                    Some(result)
+                }
+            }
             Read::ShiftAttainment(selection) => {
                 let (Some(topology), Some(plan), Some(setup)) = (
                     &definition.production_flow,
