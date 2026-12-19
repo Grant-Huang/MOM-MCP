@@ -1,0 +1,140 @@
+{
+  "contract": "read_reliability@1",
+  "local_simulation": true,
+  "deployment_verified": false,
+  "logical_requests": 15,
+  "first_success": 6,
+  "rejected": 5,
+  "empty": 1,
+  "missing_evidence": 1,
+  "timeout": 1,
+  "p95_ms": 8002,
+  "cursor_unchanged": true,
+  "automatic_retry": false,
+  "cases": [
+    {
+      "case": "discover",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 61
+    },
+    {
+      "case": "quality_success",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 9
+    },
+    {
+      "case": "invalid_window",
+      "outcome": "invalid_argument",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 0
+    },
+    {
+      "case": "unknown_shift_date",
+      "outcome": "not_visible",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 4
+    },
+    {
+      "case": "quality_denied",
+      "outcome": "not_connected",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 0
+    },
+    {
+      "case": "missing_rework",
+      "outcome": "missing_evidence",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 7
+    },
+    {
+      "case": "empty_quality",
+      "outcome": "empty",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 5
+    },
+    {
+      "case": "bad_token",
+      "outcome": "unauthorized",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 20
+    },
+    {
+      "case": "http_discover",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 60
+    },
+    {
+      "case": "source_success",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 2
+    },
+    {
+      "case": "source_denied",
+      "outcome": "access_denied",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 1
+    },
+    {
+      "case": "source_timeout",
+      "outcome": "timeout",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 8002
+    },
+    {
+      "case": "source_offline",
+      "outcome": "offline",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 1
+    },
+    {
+      "case": "other_source_after_offline",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 1
+    },
+    {
+      "case": "source_recovered",
+      "outcome": "success",
+      "retry": false,
+      "calls": 1,
+      "elapsed_ms": 2
+    },
+    {
+      "case": "rate_limit_fixture",
+      "outcome": "rate_limited",
+      "retry": false,
+      "calls": 0,
+      "elapsed_ms": 0
+    },
+    {
+      "case": "structure_fixture",
+      "outcome": "structure",
+      "retry": false,
+      "calls": 0,
+      "elapsed_ms": 0
+    }
+  ],
+  "unverified": [
+    "部署入口",
+    "AgentPod 重试预算",
+    "真实限流响应"
+  ]
+}

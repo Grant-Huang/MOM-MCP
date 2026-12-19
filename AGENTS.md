@@ -51,6 +51,8 @@ Use the world diagnostics page to separate missing scenario configuration, runs 
 
 Desktop reads and the shift capacity snapshot publish an optional `analysis_read@1` descriptor on the v1.2 card. Run python3 -B scripts/check_analysis_read_contract.py before delivery. The descriptor does not authorize a read or turn one operation into a complete analysis.
 
+Read-only verification classifies discovery and query outcomes with the existing error codes. Run python3 -B scripts/check_read_reliability.py before delivery. The server does not retry a read, and a verification read does not advance a run or change the binding.
+
 ## Issue 验收交接
 
 完成每项任务后在原 Issue 新增成果评论，按总控 #491 的七字段模板逐项填写。标题用「## 交接｜#实际编号｜已验收｜负责人｜YYYY-MM-DD」。验收未通过先写阻塞记录，暂不以完成状态关单。关闭后确认 Issue handoff 已在总控回填永久链接，自动化不可用时手工回填并报告。详见 README 的 Issue 交接检查。

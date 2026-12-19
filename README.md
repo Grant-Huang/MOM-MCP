@@ -214,6 +214,8 @@ python3 -B scripts/run_five_domain_template.py verify
 
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 
+只读接入按发现、最小查询和既有错误码分类。服务端不自动重试。用 `python3 -B scripts/check_read_reliability.py` 复跑成功、空集、缺证据、拒绝、未授权、离线、超时和恢复。脱敏样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
+
 以 [CNC 夹具](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/cnc.json) 为起点，选用新的场景 ID 或版本。同名同版本一旦注册就保留原定义。可选的 `event_rules` 使用分布参数描述相对延迟，P1 只校验和存储规则。
 
 ```sh

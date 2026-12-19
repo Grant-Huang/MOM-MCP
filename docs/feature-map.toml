@@ -50,6 +50,15 @@ workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check-workspaces.mjs", "scripts/check-default-start.mjs", "scripts/check-workbench-preheat.mjs"]
 
 [[workbench_case]]
+id = "WORLD-READ-01"
+spec = "acceptance/P25.md"
+features = ["F01", "F02", "F12"]
+workflow = ".github/workflows/acceptance.yml"
+# Read-only verification classifies success, empty, missing evidence, rejection,
+# unauthorized, offline, timeout and recovery without retrying or advancing a run.
+tests = ["scripts/check_read_reliability.py"]
+
+[[workbench_case]]
 id = "WORLD-DIAGNOSIS-01"
 spec = "acceptance/P25.md"
 features = ["F02", "F05", "F12", "F15"]
