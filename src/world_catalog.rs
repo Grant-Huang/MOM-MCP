@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{archive_world, planning_facts, shift_capacity, world_analysis};
+use crate::{archive_world, lean_value_stream, planning_facts, shift_capacity, world_analysis};
 
 pub(crate) const CATALOG_VERSION: &str = "1";
 pub(crate) const REASON_NOT_ENABLED: &str = "not_enabled";
@@ -18,6 +18,7 @@ pub(crate) mod switches {
     pub const ARCHIVE_READS: &str = "world-archive-reads";
     /// Accepted only by `analysis_snapshot`; rejected by `mom-mcp stdio`.
     pub const WORLD_CARD_V1_2: &str = "world-card-v1-2";
+    pub const LEAN_VALUE_STREAM: &str = "world-lean-value-stream";
 
     pub const STDIO_ENABLE: &[&str] = &[EQUIPMENT_LIST, ARCHIVE_READS];
 }
@@ -69,6 +70,12 @@ const SWITCHES: &[Switch] = &[
         conflicts: &[],
         separate_connection: false,
         accepted_by: launchers::ANALYSIS_SNAPSHOT,
+    },
+    Switch {
+        long: switches::LEAN_VALUE_STREAM,
+        conflicts: &[],
+        separate_connection: false,
+        accepted_by: launchers::MES_WORLD,
     },
 ];
 
@@ -135,6 +142,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
     },
     Entry {
+        id: lean_value_stream::OPERATION,
+        label: lean_value_stream::LABEL,
+        kind: "query",
+        enable: Some(switches::LEAN_VALUE_STREAM),
+        requires: &[requires::SITE_BINDING],
+    },
+    Entry {
         id: "mes.events.subscribe_planning",
         label: PLANNING_EVENTS_LABEL,
         kind: "subscribe",
@@ -197,6 +211,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == shift_capacity::OPERATION {
         row["produces"] = json!(shift_capacity::CONTRACT);
+    }
+    if entry.id == lean_value_stream::OPERATION {
+        row["produces"] = json!(lean_value_stream::CONTRACT);
     }
     row
 }
@@ -316,6 +333,7 @@ mod tests {
                 equipment: true,
                 shift_capacity: true,
                 planning_events: true,
+                lean_value_stream: true,
             },
         );
         let published: BTreeSet<_> = capabilities["operations"]

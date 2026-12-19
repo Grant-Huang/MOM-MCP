@@ -63,6 +63,7 @@ pub struct World {
     query_access: world_analysis::Access,
     reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
     disconnected_queries: Vec<&'static str>,
+    lean_value_stream_requested: bool,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -328,6 +329,9 @@ impl World {
             equipment,
             shift_capacity: analysis && scenarios.has_shift_capacity(&run)?,
             planning_events: analysis && scenarios.has_planning_interventions(&run)?,
+            lean_value_stream: analysis
+                && desktops.lean_value_stream
+                && scenarios.has_work_order_stages(&run)?,
         };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
@@ -344,6 +348,9 @@ impl World {
             }
             if !query_access.shift_capacity {
                 disconnected_queries.push(SHIFT_CAPACITY);
+            }
+            if desktops.lean_value_stream && !query_access.lean_value_stream {
+                disconnected_queries.push(mom_mcp::mes_world::LEAN_VALUE_STREAM);
             }
         }
         // 事件游标绑定运行身份：别名取自单向哈希（稳定、跨运行可区分、不暴露内部路径或原始编号），
@@ -368,6 +375,7 @@ impl World {
             query_access,
             reference_scope,
             disconnected_queries,
+            lean_value_stream_requested: desktops.lean_value_stream,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -429,7 +437,9 @@ impl World {
                 if args.len() == 2
                     && args.get("arguments").is_some_and(Value::is_object)
                     && let Some(operation) = args.get("operation").and_then(Value::as_str)
-                    && self.disconnected_queries.contains(&operation)
+                    && (self.disconnected_queries.contains(&operation)
+                        || (operation == mom_mcp::mes_world::LEAN_VALUE_STREAM
+                            && !self.query_access.lean_value_stream))
                 {
                     return Ok(fail(
                         "UNSUPPORTED_CAPABILITY",
@@ -567,6 +577,22 @@ impl World {
                         .map(|entry| entry.card(site, desktop_parameters(entry.tool))),
                 );
                 mom_mcp::mes_world::complete_run_card(&mut result["capabilities"], site);
+                if self.lean_value_stream_requested {
+                    let operations = result["capabilities"]["operations"]
+                        .as_array_mut()
+                        .expect("operations array");
+                    if operations
+                        .iter()
+                        .all(|operation| operation["id"] != mom_mcp::mes_world::LEAN_VALUE_STREAM)
+                    {
+                        let mut unavailable = mom_mcp::mes_world::lean_value_stream_card(site);
+                        unavailable["status"] = json!("not_connected");
+                        unavailable["reason"] = json!("source_lacks_capability");
+                        operations.push(unavailable);
+                        operations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    }
+                    mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
+                }
             }
         }
         // 公开的来源实例别名：同一绑定稳定、不同运行可区分，不暴露内部路径或原始运行编号（#412）。

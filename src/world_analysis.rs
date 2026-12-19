@@ -7,7 +7,7 @@ use rmcp::model::{Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::{scenario::Scenarios, shift_capacity};
+use crate::{lean_value_stream, scenario::Scenarios, shift_capacity};
 
 pub(crate) const QUERY: &str = "world.query";
 pub(crate) use mom_mcp::mes_world::{
@@ -205,6 +205,7 @@ pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route:
 }
 
 pub(crate) enum Read {
+    LeanValueStream(lean_value_stream::Selection),
     ShiftCapacity(shift_capacity::Selection),
     Equipment,
     Order {
@@ -291,6 +292,10 @@ fn read_for(
     scope: Option<&ReferenceScope>,
 ) -> Option<Read> {
     match operation {
+        lean_value_stream::OPERATION if access.lean_value_stream => {
+            let args: lean_value_stream::Selection = parse(args)?;
+            Some(Read::LeanValueStream(args))
+        }
         shift_capacity::OPERATION if access.shift_capacity => {
             let args: shift_capacity::Selection = parse(args)?;
             (identifier(&args.line) && identifier(&args.shift)).then_some(Read::ShiftCapacity(args))

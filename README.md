@@ -65,6 +65,8 @@ python3 scripts/start_mom_mcp.py \
 
 同一场景下，受信执行连接可读取 `read_work_order_flow` 与 `read_lean_overview`：等待结构来自阶段证据，准交复用计划交付口径；设备域就绪时拼装 OEE，缺仓库/质量域以缺口标明，并附 WIP/瓶颈旁注。计划列表可带当前阶段归因。到达模板壳（未下达的 `WO-1`）不进入到期/超期与分桶；`view=work_in_process` 分页给出可 flow 下钻的 `ARRIVAL-*` 实例。 [精益流动验收 P25-48/49](docs/acceptance/P25.md#精益流动准交与总览拼装) · [计划实例下钻 P25-51](docs/acceptance/P25.md#计划管理者看板)
 
+绑定运行可另开 `--world-lean-value-stream`，只读查询窗口内加工、排队、返工、换型和未分类时间，以及需求节拍、增值比和瓶颈证据。缺阶段事实不报零，零需求不计算节拍。默认 28 项卡片保持不变。 [价值流验收 P25-69](docs/acceptance/P25.md#价值流时间与需求节拍)
+
 外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从 `world-adapter` 的运行绑定读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
 ## 外部系统接入

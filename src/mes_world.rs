@@ -21,6 +21,9 @@ pub const EQUIPMENT_LABEL: &str = "列出设备";
 pub const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
 pub const SHIFT_CAPACITY: &str = "mes.production.read_shift_capacity_snapshot";
 pub const SHIFT_CAPACITY_CONTRACT: &str = "shift_capacity_snapshot@1";
+pub const LEAN_VALUE_STREAM_LABEL: &str = "读取价值流时间与需求节拍";
+pub const LEAN_VALUE_STREAM: &str = "mes.lean.read_value_stream";
+pub const LEAN_VALUE_STREAM_CONTRACT: &str = "lean_value_stream@1";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -41,6 +44,7 @@ pub struct DesktopDomains {
     pub warehouse: bool,
     pub planning: bool,
     pub lean: bool,
+    pub lean_value_stream: bool,
 }
 
 impl DesktopDomains {
@@ -218,6 +222,7 @@ pub struct Access {
     pub equipment: bool,
     pub shift_capacity: bool,
     pub planning_events: bool,
+    pub lean_value_stream: bool,
 }
 
 impl Access {
@@ -308,6 +313,60 @@ pub fn extend_run_card(
         capacity["produces"] = json!(SHIFT_CAPACITY_CONTRACT);
         analysis::attach(&mut capacity);
         operations.push(capacity);
+    }
+    if access.lean_value_stream {
+        let mut stream = operation(
+            site,
+            LEAN_VALUE_STREAM,
+            LEAN_VALUE_STREAM_LABEL,
+            "lean_value_stream",
+            json!([
+                {"name":"from_minute","type":"integer","required":false,"min_value":0},
+                {"name":"to_minute","type":"integer","required":false,"min_value":1},
+                {"name":"net_available_minutes","type":"number","required":false},
+                {"name":"demand_quantity","type":"number","required":false},
+                {"name":"value_add_stages","type":"array","required":false}
+            ]),
+            json!([
+                field(
+                    "processing_minutes",
+                    "integer",
+                    "加工分钟；缺工序事实时为 null",
+                    true
+                ),
+                field(
+                    "queue_minutes",
+                    "integer",
+                    "排队等待分钟；缺工序事实时为 null",
+                    true
+                ),
+                field("flow_minutes", "integer", "墙钟流动分钟", true),
+                field("work_minutes", "integer", "工序工时之和", true),
+                field(
+                    "value_add_ratio",
+                    "number",
+                    "完整分类且有增值规则时的增值比",
+                    true
+                ),
+                field(
+                    "takt_minutes",
+                    "number",
+                    "净可用分钟除以需求；零需求时为 null",
+                    true
+                ),
+                field(
+                    "bottleneck",
+                    "object",
+                    "窗口内等待证据指向的工序或工位",
+                    true
+                ),
+                field("changeovers", "array", "换型时长及前后零件", false),
+                field("gaps", "array", "缺少且未估算的证据", false)
+            ]),
+        );
+        stream["produces"] = json!(LEAN_VALUE_STREAM_CONTRACT);
+        analysis::attach(&mut stream);
+        operations.push(stream);
     }
     if access.analysis {
         let mut find = operation(
@@ -544,6 +603,32 @@ pub fn revise_card(capabilities: &mut Value) {
     capabilities["card_revision"] = json!(revision);
 }
 
+pub fn lean_value_stream_card(site: &str) -> Value {
+    let mut capabilities = json!({});
+    extend_run_card(
+        &mut capabilities,
+        site,
+        Access {
+            analysis: false,
+            equipment: false,
+            shift_capacity: false,
+            planning_events: false,
+            lean_value_stream: true,
+        },
+        &[],
+    );
+    let mut operation = capabilities["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["id"] == LEAN_VALUE_STREAM)
+        .cloned()
+        .expect("lean value stream card");
+    fields::extend_run_query(&mut operation);
+    analysis::attach(&mut operation);
+    operation
+}
+
 /// Append unavailable operations from the same manifest the run uses for discovery.
 pub fn complete_run_card(capabilities: &mut Value, site: &str) {
     let mut manifest = json!({});
@@ -555,6 +640,7 @@ pub fn complete_run_card(capabilities: &mut Value, site: &str) {
             equipment: true,
             shift_capacity: true,
             planning_events: false,
+            lean_value_stream: false,
         },
         &[],
     );

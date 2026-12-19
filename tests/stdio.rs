@@ -24796,3 +24796,185 @@ async fn p25_63_shared_minute_commit_keeps_replay_and_rolls_back() {
         "{orders}"
     );
 }
+
+#[tokio::test]
+async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lean-value-stream.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_device_fault_definition("wa-lean-value-stream");
+    definition["model_parameters"] = json!({"alarm_enabled":false});
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(0);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(4);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{},
+        "VMC-02":{},
+        "VMC-03":{"changeovers":[{"from_minute":3,"to_minute":5,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":1}]}});
+    let mut disabled = definition.clone();
+    disabled["scenario_id"] = json!("wa-lean-value-stream-disabled");
+    disabled["work_order_stages"] = json!(false);
+    assert!(register_definition(&db, disabled).status.success());
+    assert!(register_definition(&db, definition).status.success());
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2026-01-16T07:00:00Z",
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-lean-value-stream").await;
+    let disabled = open(&host, "wa-lean-value-stream-disabled").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":disabled,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let query = async |client: &RunningService<RoleClient, ()>, arguments| {
+        call(
+            client,
+            "world.query",
+            json!({"operation":"mes.lean.read_value_stream","arguments":arguments}),
+        )
+        .await
+    };
+    let default = connect_mes_world(&db, &run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
+    assert_eq!(
+        query(&default, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lean-value-stream"]].concat(),
+    )
+    .await;
+    let card = call(&enabled, "world.describe", json!({})).await;
+    let operations = card["capabilities"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 29, "{card}");
+    let stream = operations
+        .iter()
+        .find(|operation| operation["id"] == "mes.lean.read_value_stream")
+        .unwrap();
+    assert_eq!(stream["status"], "enabled", "{stream}");
+    assert_eq!(stream["produces"], "lean_value_stream@1");
+    assert_eq!(stream["analysis"]["contract"], "analysis_read@1");
+    assert_eq!(stream["analysis"]["complete_analysis"], false);
+
+    let first = query(
+        &enabled,
+        json!({
+            "from_minute":0,
+            "to_minute":9,
+            "net_available_minutes":420,
+            "demand_quantity":210,
+            "value_add_stages":["processing"]
+        }),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["takt_minutes"], 2.0);
+    assert_eq!(first["data"]["takt_status"], "computed");
+    assert_eq!(first["data"]["stage_facts"], "available");
+    assert!(first["data"]["processing_minutes"].as_u64().is_some());
+    assert!(first["data"]["queue_minutes"].as_u64().is_some());
+    assert!(first["data"]["handling_minutes"].is_null());
+    assert_eq!(first["data"]["little_law"]["status"], "not_used");
+    assert_eq!(first["data"]["committed_minute"], 8);
+    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert!(
+        first["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "handling_minutes")
+    );
+    if first["data"]["coverage_ratio"] == 1.0 {
+        assert_eq!(
+            first["data"]["value_add_ratio"],
+            first["data"]["processing_minutes"].as_u64().unwrap() as f64
+                / first["data"]["flow_minutes"].as_u64().unwrap() as f64
+        );
+    }
+    let again = query(
+        &enabled,
+        json!({
+            "from_minute":0,
+            "to_minute":9,
+            "net_available_minutes":420,
+            "demand_quantity":210,
+            "value_add_stages":["processing"]
+        }),
+    )
+    .await;
+    assert_eq!(again["data"], first["data"]);
+
+    let zero = query(
+        &enabled,
+        json!({"net_available_minutes":420,"demand_quantity":0}),
+    )
+    .await;
+    assert_eq!(zero["ok"], true, "{zero}");
+    assert!(zero["data"]["takt_minutes"].is_null());
+    assert_eq!(zero["data"]["takt_status"], "undefined_zero_demand");
+    assert_eq!(zero["data"]["committed_minute"], 8);
+
+    let invalid = query(&enabled, json!({"from_minute":4,"to_minute":4})).await;
+    assert_eq!(invalid["code"], "INVALID_ARGUMENT", "{invalid}");
+
+    let missing = connect_mes_world(
+        &db,
+        &disabled,
+        &[site.as_slice(), &["--world-lean-value-stream"]].concat(),
+    )
+    .await;
+    let missing_card = call(&missing, "world.describe", json!({})).await;
+    let missing_ops = missing_card["capabilities"]["operations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(missing_ops.len(), 29, "{missing_card}");
+    let missing_stream = missing_ops
+        .iter()
+        .find(|operation| operation["id"] == "mes.lean.read_value_stream")
+        .unwrap();
+    assert_eq!(missing_stream["status"], "not_connected");
+    assert_eq!(missing_stream["reason"], "source_lacks_capability");
+    assert_eq!(
+        query(&missing, json!({})).await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
