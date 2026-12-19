@@ -23,6 +23,7 @@ pub(crate) struct Selection {
     pub lot_id: Option<String>,
     pub depth: Option<u64>,
     pub limit: Option<u64>,
+    pub after_edge_id: Option<String>,
 }
 
 pub(crate) struct IncomingLot {
@@ -116,18 +117,29 @@ pub(crate) fn compose(
         .lot_id
         .as_deref()
         .is_some_and(|lot| lot.is_empty() || lot.len() > 128)
+        || selection
+            .after_edge_id
+            .as_deref()
+            .is_some_and(|edge| edge.is_empty() || edge.len() > 128)
     {
         return Ok(json!({"error":"INVALID_ARGUMENT"}));
     }
-    let listed = list_edges(tx, run, reports, limit)?;
+    let listed = list_all_edges(tx, run, reports)?;
     if listed["code"] == "INVALID_ARGUMENT" {
         return Ok(json!({"error":"INVALID_ARGUMENT"}));
     }
-    let mut edges = dedup_edges(public_edges(&listed));
+    let mut visible = dedup_edges(public_edges(&listed));
     if let Some(lot) = selection.lot_id.as_deref() {
-        edges = within_depth(&edges, lot, depth);
+        visible = within_depth(&visible, lot, depth);
     }
-    edges.truncate(limit as usize);
+    visible.sort_by(|left, right| {
+        left["edge_id"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(right["edge_id"].as_str().unwrap_or(""))
+    });
+    let (edges, next_after_edge_id) =
+        page_by_nodes(&visible, selection.after_edge_id.as_deref(), limit as usize);
     let unique_quantities = dedup_quantity(&edges);
     let mut nodes = BTreeSet::new();
     let mut affected = BTreeSet::new();
@@ -151,6 +163,7 @@ pub(crate) fn compose(
             })
         })
         .collect();
+    let visible_nodes = node_ids(&visible);
     let incoming: Vec<_> = if selected.is_some() {
         matched
             .iter()
@@ -207,10 +220,10 @@ pub(crate) fn compose(
         "supplier_master_unmapped",
         "on_time_delivery_baseline_unavailable",
     ];
-    if selection.lot_id.is_some() && matched.is_empty() && edges.is_empty() {
+    if selection.lot_id.is_some() && matched.is_empty() && visible.is_empty() {
         gaps.push("lot_not_visible");
     }
-    if nodes.len() as u64 >= limit {
+    if !next_after_edge_id.is_null() || visible_nodes.len() as u64 > limit {
         gaps.push("node_limit_reached");
     }
     Ok(json!({
@@ -219,7 +232,7 @@ pub(crate) fn compose(
         "depth": depth,
         "lots": lot_rows,
         "edges": edges,
-        "next_after_edge_id": listed.get("next_after_edge_id").cloned().unwrap_or(Value::Null),
+        "next_after_edge_id": next_after_edge_id,
         "affected_work_orders": affected.into_iter().collect::<Vec<_>>(),
         "node_count": nodes.len(),
         "deduplicated_quantities": unique_quantities
@@ -261,22 +274,78 @@ pub(crate) fn load_incoming(tx: &Transaction<'_>, run: &str) -> anyhow::Result<V
         .map_err(Into::into)
 }
 
-fn list_edges(
-    tx: &Transaction<'_>,
-    run: &str,
-    reports: &[Report],
-    limit: u64,
-) -> anyhow::Result<Value> {
-    let mut args = Map::new();
-    args.insert("limit".into(), json!(limit.min(MAX_NODES as u64)));
-    crate::genealogy::read(
-        tx,
-        run,
-        Action::ListGenealogyEdges,
-        reports,
-        &args,
-        crate::genealogy::Detail::MaterialSplits,
-    )
+fn list_all_edges(tx: &Transaction<'_>, run: &str, reports: &[Report]) -> anyhow::Result<Value> {
+    let mut edges = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut args = Map::new();
+        args.insert("limit".into(), json!(MAX_NODES as u64));
+        if let Some(cursor) = after.as_deref() {
+            args.insert("after_edge_id".into(), json!(cursor));
+        }
+        let listed = crate::genealogy::read(
+            tx,
+            run,
+            Action::ListGenealogyEdges,
+            reports,
+            &args,
+            crate::genealogy::Detail::MaterialSplits,
+        )?;
+        if listed["code"] == "INVALID_ARGUMENT" {
+            return Ok(listed);
+        }
+        edges.extend(public_edges(&listed));
+        let next = listed["next_after_edge_id"].as_str().map(str::to_owned);
+        if next.is_none() || next == after {
+            break;
+        }
+        after = next;
+        if edges.len() > 10_000 {
+            break;
+        }
+    }
+    Ok(json!({"edges": edges, "next_after_edge_id": null}))
+}
+
+fn node_ids(edges: &[Value]) -> BTreeSet<String> {
+    let mut nodes = BTreeSet::new();
+    for edge in edges {
+        for side in ["source", "target"] {
+            if let Some(id) = edge[side]["id"].as_str() {
+                nodes.insert(id.to_owned());
+            }
+        }
+    }
+    nodes
+}
+
+fn page_by_nodes(edges: &[Value], after: Option<&str>, budget: usize) -> (Vec<Value>, Value) {
+    let mut page = Vec::new();
+    let mut nodes = BTreeSet::new();
+    for edge in edges {
+        let Some(edge_id) = edge["edge_id"].as_str() else {
+            continue;
+        };
+        if after.is_some_and(|cursor| edge_id <= cursor) {
+            continue;
+        }
+        let mut trial = nodes.clone();
+        for side in ["source", "target"] {
+            if let Some(id) = edge[side]["id"].as_str() {
+                trial.insert(id.to_owned());
+            }
+        }
+        if !page.is_empty() && trial.len() > budget {
+            let cursor = page
+                .last()
+                .and_then(|item: &Value| item["edge_id"].as_str())
+                .map(str::to_owned);
+            return (page, json!(cursor));
+        }
+        nodes = trial;
+        page.push(edge.clone());
+    }
+    (page, Value::Null)
 }
 
 fn dedup_edges(edges: Vec<Value>) -> Vec<Value> {
@@ -417,5 +486,80 @@ mod tests {
             .map(|edge| edge["edge_id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["e1", "e2"]);
+    }
+
+    fn edge(id: &str, source: &str, target: &str) -> Value {
+        json!({
+            "edge_id": id,
+            "kind": "material_split",
+            "quantity": "1",
+            "source": {"id": source},
+            "target": {"id": target}
+        })
+    }
+
+    #[test]
+    fn target_lot_is_found_before_node_budget_pages() {
+        let edges = vec![
+            edge("e1", "OTHER", "FAR"),
+            edge("e2", "RAW", "WIP"),
+            edge("e3", "WIP", "FG"),
+        ];
+        let visible = within_depth(&dedup_edges(edges), "WIP", 1);
+        let ids: Vec<_> = visible
+            .iter()
+            .map(|item| item["edge_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["e2", "e3"]);
+        let (first, next) = page_by_nodes(&visible, None, 2);
+        assert_eq!(first[0]["edge_id"], "e2");
+        assert_eq!(next, "e2");
+        let (second, done) = page_by_nodes(&visible, Some("e2"), 2);
+        assert_eq!(second[0]["edge_id"], "e3");
+        assert!(done.is_null());
+    }
+
+    #[test]
+    fn pages_do_not_repeat_edges_or_double_count() {
+        let edges = vec![
+            edge("e1", "RAW", "WIP"),
+            edge("e1", "RAW", "WIP"),
+            edge("e2", "WIP", "FG"),
+            edge("e3", "FG", "SHIP"),
+        ];
+        let unique = dedup_edges(edges);
+        let mut combined = Vec::new();
+        let mut cursor = None;
+        let mut seen = BTreeSet::new();
+        loop {
+            let (page, next) = page_by_nodes(&unique, cursor.as_deref(), 2);
+            for item in &page {
+                assert!(seen.insert(item["edge_id"].as_str().unwrap().to_owned()));
+            }
+            combined.extend(page);
+            match next.as_str() {
+                Some(value) => cursor = Some(value.to_owned()),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 3);
+        assert_eq!(dedup_quantity(&combined)["material_split"], 3000);
+        assert_eq!(dedup_quantity(&unique)["material_split"], 3000);
+    }
+
+    #[test]
+    fn node_budget_stops_before_unrelated_truncation_looks_empty() {
+        let edges = vec![
+            edge("e1", "RAW", "WIP"),
+            edge("e2", "WIP", "FG"),
+            edge("e3", "FG", "SHIP"),
+        ];
+        let (page, next) = page_by_nodes(&edges, None, 2);
+        assert_eq!(page.len(), 1);
+        assert_eq!(node_ids(&page).len(), 2);
+        assert_eq!(next, "e1");
+        let (rest, done) = page_by_nodes(&edges, Some("e1"), 2);
+        assert!(!rest.is_empty());
+        assert!(done.is_null() || rest[0]["edge_id"] == "e2");
     }
 }

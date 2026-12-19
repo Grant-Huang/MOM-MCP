@@ -613,7 +613,8 @@ pub fn extend_run_card(
             json!([
                 {"name":"lot_id","type":"string","required":false,"max_length":128},
                 {"name":"depth","type":"integer","required":false,"min_value":1},
-                {"name":"limit","type":"integer","required":false,"min_value":1}
+                {"name":"limit","type":"integer","required":false,"min_value":1},
+                {"name":"after_edge_id","type":"string","required":false,"max_length":128}
             ]),
             json!([
                 field("lots", "array", "可见批次、供应商批和检验占用", false),
