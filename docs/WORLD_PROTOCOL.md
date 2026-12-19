@@ -480,3 +480,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 ## 受信计划运行查询
 
 对具有冻结站点设置，并配置 `analysis_plan` 或启用 `planning_interventions` 的制造运行，受信执行连接提供 `read_planning_overview`、`read_planning_orders` 和 `read_planning_changes`。工具支持发现、描述、直调和 `call_tool`。计划列表续页保留原筛选，并提供上一页的业务游标和提交分钟作为 `at_business_cursor` 和 `at_committed_minute`。历史交期按 `at_minute` 查询冻结版本和已提交的干预。同分钟先应用冻结版本，再按事件提交顺序应用干预。启用计划干预时，历史项目以 `event_cursor` 标识业务事件，包含 `urgent_inserted`、`due_revision` 或 `priority_change`。影响明细按 `impact.affected_orders` 返回已确认变化的邻居及前后顺位。事件未记录的原优先级、工位或顺位为 `null`。绑定只读连接沿用已有字段范围。 [计划看板验收](acceptance/P25.md#计划管理者看板)
+
+### 桌面分页与换源
+
+mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻结窗口内有效。续页回传首读 data.business_cursor 为 at_business_cursor、data.committed_minute 为 at_committed_minute。INVALID_CURSOR 时丢弃已拼接页面并重新发现。比较 time_context.timeline_version、coverage.consistency_token、business_as_of 和水位类型，任一缺失或不符均停止拼接。offset 本身不标识来源，换源必须清空分页缓存。订阅 cursor 绑定运行，不可当业务游标使用。历史证据仍属于原绑定。captured_at 记录每次采集，不能替代业务截止。live 表示可重读，run_virtual_minute 仍按模拟时间推进。

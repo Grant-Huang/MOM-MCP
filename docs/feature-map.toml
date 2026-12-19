@@ -2365,6 +2365,7 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_61_registered_model_version_keeps_prior_runs" }
 
 [[case]]
+# WORLD-DESKTOP-01 extends P25-62 in CI via scripts/check_desktop_handoff.py (see acceptance/P25.md).
 id = "P25-62"
 phase = "P25"
 spec = "acceptance/P25.md"
@@ -2395,3 +2396,11 @@ spec = "acceptance/P25.md"
 features = ["F01", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_66_sampled_rework_and_gauge_study_replay" }
+
+[[case]]
+id = "P25-67"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_67_split_purchase_posts_only_delivered_lots" }

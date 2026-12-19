@@ -27,6 +27,8 @@ pub(crate) struct Calendar {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    purchase: Option<Purchase>,
     item_id: String,
     quantity: String,
     unit: String,
@@ -38,6 +40,27 @@ struct Receipt {
     minute_of_day: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exceptions: BTreeMap<u32, Exception>,
+}
+
+/// A supplier commits the full quantity before either delivery. The second
+/// delivery closes the order and carries any segregated nonconforming pieces.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Purchase {
+    supplier: String,
+    lead_minutes: u64,
+    first_each: u32,
+    balance_delay: u64,
+    defective_each: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit_cost_minor: Option<u32>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Source {
+    supplier: String,
+    supplier_lot: String,
+    nonconforming: bool,
 }
 
 const fn daily() -> u32 {
@@ -67,6 +90,8 @@ struct Replenishment {
 #[derive(Default, Serialize)]
 struct Tick {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    commitments: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     receipt_adjustments: Vec<Adjustment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     receipts: Vec<Arrival>,
@@ -84,6 +109,8 @@ struct Adjustment {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Arrival {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     pub(crate) schedule_id: String,
     pub(crate) item_id: String,
     pub(crate) lot_id: String,
@@ -102,6 +129,12 @@ pub(crate) struct Transfer {
     pub(crate) unit: String,
     pub(crate) from_location: String,
     pub(crate) to_location: String,
+}
+
+impl Arrival {
+    pub fn quarantine(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.nonconforming)
+    }
 }
 
 fn minute(day: u32, minute_of_day: u16) -> u64 {
@@ -143,7 +176,27 @@ impl Calendar {
                     && u64::from(receipt.minute_of_day) < DAY_MINUTES,
                 "invalid receipt schedule {id}"
             );
-            total += u64::from((receipt.last_day - receipt.first_day) / receipt.every_days) + 1;
+            let count = u64::from((receipt.last_day - receipt.first_day) / receipt.every_days) + 1;
+            total += count;
+            if let Some(p) = &receipt.purchase {
+                let pieces = inventory::parse_quantity(&receipt.quantity).unwrap()
+                    / inventory::QUANTITY_SCALE;
+                ensure!(
+                    receipt.unit == "each"
+                        && identifier(&p.supplier)
+                        && identifier(&format!("{}-H", lot_id(id, receipt.last_day)))
+                        && p.first_each > 0
+                        && i64::from(p.first_each) + i64::from(p.defective_each) < pieces
+                        && p.lead_minutes > 0
+                        && p.lead_minutes < minute(receipt.first_day, receipt.minute_of_day)
+                        && p.balance_delay > 0
+                        && p.balance_delay
+                            <= i64::MAX as u64 - minute(receipt.last_day, receipt.minute_of_day)
+                        && receipt.exceptions.is_empty(),
+                    "invalid split purchase {id}"
+                );
+                total += count * (2 + u64::from(p.defective_each > 0));
+            }
             for (&day, exception) in &receipt.exceptions {
                 ensure!(
                     day >= receipt.first_day
@@ -187,6 +240,7 @@ impl Calendar {
             for day in (receipt.first_day..=receipt.last_day).step_by(receipt.every_days as usize) {
                 let planned = minute(day, receipt.minute_of_day);
                 let arrival = Arrival {
+                    source: None,
                     schedule_id: id.clone(),
                     item_id: receipt.item_id.clone(),
                     lot_id: lot_id(id, day),
@@ -195,6 +249,38 @@ impl Calendar {
                     location: receipt.location.clone(),
                     planned_minute: planned,
                 };
+                if let Some(p) = &receipt.purchase {
+                    let balance = planned + p.balance_delay;
+                    let pieces = inventory::parse_quantity(&arrival.quantity).unwrap()
+                        / inventory::QUANTITY_SCALE;
+                    ticks.entry(planned-p.lead_minutes).or_default().commitments.push(serde_json::json!({
+                        "supplier":p.supplier,"supplier_lot":arrival.lot_id,"item_id":arrival.item_id,
+                        "quantity":arrival.quantity,"unit":arrival.unit,"due_minute":planned,
+                        "unit_cost_minor":p.unit_cost_minor
+                    }));
+                    let first = i64::from(p.first_each);
+                    let held = i64::from(p.defective_each);
+                    for (at, suffix, qty, nonconforming) in [
+                        (planned, "", first, false),
+                        (balance, "-B", pieces - first - held, false),
+                        (balance, "-H", held, true),
+                    ] {
+                        if qty == 0 {
+                            continue;
+                        }
+                        ticks.entry(at).or_default().receipts.push(Arrival {
+                            source: Some(Source {
+                                supplier: p.supplier.clone(),
+                                supplier_lot: arrival.lot_id.clone(),
+                                nonconforming,
+                            }),
+                            lot_id: format!("{}{suffix}", arrival.lot_id),
+                            quantity: qty.to_string(),
+                            ..arrival.clone()
+                        });
+                    }
+                    continue;
+                }
                 let at =
                     match receipt.exceptions.get(&day) {
                         Some(Exception::Cancel) => {
