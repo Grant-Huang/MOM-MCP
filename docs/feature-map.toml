@@ -2423,6 +2423,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_73_inventory_operations_keep_default_card_and_read_only_scope" }
 
 [[case]]
+id = "P25-74"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_74_lot_genealogy_keeps_default_card_and_read_only_scope" }
+
+[[case]]
 id = "P25-67"
 phase = "P25"
 spec = "acceptance/P25.md"
@@ -2453,6 +2461,14 @@ spec = "acceptance/P25.md"
 features = ["F01", "F10", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_76_process_sampling_keeps_trajectory_and_energy" }
+
+[[case]]
+id = "P25-75"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_75_quality_spc_keep_default_card_and_read_only_scope" }
 
 [[case]]
 id = "P25-77"

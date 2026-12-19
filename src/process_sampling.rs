@@ -118,9 +118,30 @@ impl Config {
                 anyhow::ensure!(meters.contains(parent), "unknown parent meter");
             }
         }
+        let parents: std::collections::BTreeMap<_, _> = self
+            .meters
+            .iter()
+            .filter_map(|m| Some((m.id.as_str(), m.parent.as_deref()?)))
+            .collect();
+        let mut checked = std::collections::BTreeSet::new();
+        for &id in parents.keys() {
+            let mut path = std::collections::BTreeSet::new();
+            let mut current = id;
+            while let Some(&parent) = parents.get(current) {
+                if checked.contains(current) {
+                    break;
+                }
+                anyhow::ensure!(path.insert(current), "cyclic meter hierarchy");
+                current = parent;
+            }
+            checked.extend(path);
+        }
+        let mut minutes = std::collections::BTreeSet::new();
         for intervention in &self.interventions {
             anyhow::ensure!(
                 intervention.minute > 0
+                    && intervention.minute % self.interval_minutes == 0
+                    && minutes.insert(intervention.minute)
                     && matches!(
                         intervention.kind.as_str(),
                         "missing" | "spike" | "reset" | "repair"
@@ -409,6 +430,21 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn rejects_cyclic_meters_and_unreachable_interventions() {
+        let mut c = config();
+        assert!(c.validate().is_ok());
+        c.meters[0].parent = Some("M-SUB".into());
+        assert!(c.validate().is_err());
+        let mut c = config();
+        c.interval_minutes = 5;
+        assert!(c.validate().is_err());
+        c.interventions[1].minute = 30;
+        assert!(c.validate().is_err());
+        c.interventions[1].minute = 35;
+        assert!(c.validate().is_ok());
     }
 
     fn advance(tx: &Transaction<'_>, from: u64, to: u64) {

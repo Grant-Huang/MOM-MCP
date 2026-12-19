@@ -4,8 +4,9 @@
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, PROCESS_SERIES,
-    QUALITY_MEASUREMENTS, QUALITY_YIELD, SHIFT_ATTAINMENT, SHIFT_CAPACITY,
+    DESKTOP_OPERATIONS, EQUIPMENT_LOSSES, INVENTORY_OPERATIONS, LEAN_VALUE_STREAM, LOT_GENEALOGY,
+    PROCESS_SERIES, QUALITY_MEASUREMENTS, QUALITY_SPC, QUALITY_YIELD, SHIFT_ATTAINMENT,
+    SHIFT_CAPACITY,
 };
 
 pub const CONTRACT: &str = "analysis_read@1";
@@ -22,6 +23,8 @@ pub fn attach(operation: &mut Value) {
         && id != INVENTORY_OPERATIONS
         && id != QUALITY_MEASUREMENTS
         && id != PROCESS_SERIES
+        && id != LOT_GENEALOGY
+        && id != QUALITY_SPC
         && !DESKTOP_OPERATIONS.iter().any(|entry| entry.id == id)
     {
         return;
@@ -89,6 +92,8 @@ fn question(id: &str) -> &'static str {
         QUALITY_YIELD => "窗口内缺陷分布、DPU、DPMO 和可比工序滚动良率是什么",
         INVENTORY_OPERATIONS => "窗口内库存周转、消耗分类、呆滞和缺料是什么",
         QUALITY_MEASUREMENTS => "窗口内连续测量、规格分段和量具研究是什么",
+        LOT_GENEALOGY => "批次上下游、受影响工单和来料不合格件是什么",
+        QUALITY_SPC => "窗口内控制图、过程能力和同口径对比是什么",
         _ => "读取已授权的制造事实",
     }
 }
@@ -101,6 +106,8 @@ fn grain(id: &str) -> &'static str {
         QUALITY_YIELD => "站点、工序、设备和查询窗口",
         INVENTORY_OPERATIONS => "站点、物料、库位与查询窗口",
         QUALITY_MEASUREMENTS => "站点、特性、工单和查询窗口",
+        LOT_GENEALOGY => "站点、批次与当前已提交水位",
+        QUALITY_SPC => "站点、特性、工单和查询窗口",
         "mes.quality.read_observation"
         | "mes.warehouse.read_material_readiness"
         | "mes.planning.read_changes"
@@ -149,6 +156,24 @@ fn evidence(id: &str) -> Value {
             "path": "msa.components",
             "missing": null,
             "null_means": "研究不平衡，或缺少试次、评价人、校准信息时只保留原始记录"
+        }));
+        rules.push(json!({
+            "path": "measurement_count",
+            "missing": null,
+            "null_means": "只有二值检验、没有连续读数时不从合格标志反推",
+            "zero_is_measured": true
+        }));
+    }
+    if id == QUALITY_SPC {
+        rules.push(json!({
+            "path": "capability.cp",
+            "missing": null,
+            "null_means": "样本不足、零方差、混合规格、缺规格或组内波动不可得时不计算能力指数"
+        }));
+        rules.push(json!({
+            "path": "capability.certified",
+            "missing": false,
+            "null_means": "本读取不发布过程合格认证"
         }));
         rules.push(json!({
             "path": "measurement_count",

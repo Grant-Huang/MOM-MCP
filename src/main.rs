@@ -13,6 +13,7 @@ mod inventory_operations;
 mod items;
 mod lean_analysis;
 mod lean_value_stream;
+mod lot_genealogy;
 mod lot_quality;
 mod mes;
 mod odoo_world;
@@ -29,6 +30,7 @@ mod quality;
 mod quality_analysis;
 mod quality_facts;
 mod quality_measurements;
+mod quality_spc;
 mod quality_yield;
 mod receipt_reversals;
 mod reconciliation;
@@ -116,6 +118,12 @@ struct DesktopArgs {
     /// Publish process series, alarm intervals and inspection association.
     #[arg(long = "world-process-series", requires = "db")]
     process_series: bool,
+    /// Publish lot genealogy, affected scope and incoming quality reads.
+    #[arg(long = "world-lot-genealogy", requires = "db")]
+    lot_genealogy: bool,
+    /// Publish SPC charts, process capability and same-basis comparison reads.
+    #[arg(long = "world-quality-spc", requires = "db")]
+    quality_spc: bool,
 }
 
 impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
@@ -133,6 +141,8 @@ impl From<DesktopArgs> for mom_mcp::mes_world::DesktopDomains {
             inventory_operations: value.inventory_operations,
             quality_measurements: value.quality_measurements,
             process_series: value.process_series,
+            lot_genealogy: value.lot_genealogy,
+            quality_spc: value.quality_spc,
         }
     }
 }

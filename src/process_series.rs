@@ -112,14 +112,14 @@ fn missing_intervals(rows: &[Bucket], from: u64, to: u64, interval: u64) -> Vec<
         .collect();
     let mut gaps = Vec::new();
     let mut start = None;
-    let mut minute = from.max(interval);
+    let mut minute = from.max(1).div_ceil(interval) * interval;
     while minute < to {
-        if minute % interval == 0 && !present.contains(&minute) {
+        if !present.contains(&minute) {
             start.get_or_insert(minute);
         } else if let Some(open) = start.take() {
             gaps.push(json!({"from_minute": open, "to_minute": minute}));
         }
-        minute += 1;
+        minute += interval;
     }
     if let Some(open) = start {
         gaps.push(json!({"from_minute": open, "to_minute": to}));
@@ -144,7 +144,12 @@ fn alarm_intervals(
         .map(|alarm| json!({"minute": alarm.minute, "kind": alarm.kind}))
         .collect();
     let mut intervals = Vec::new();
-    let mut open = None;
+    let mut open = alarms
+        .iter()
+        .filter(|a| a.point_id == point_id && a.minute < from)
+        .max_by_key(|a| a.minute)
+        .filter(|a| a.kind == "opened")
+        .map(|_| from);
     for alarm in &records {
         if alarm.kind == "opened" && open.is_none() {
             open = Some(alarm.minute);
@@ -408,6 +413,32 @@ mod tests {
             quality: quality.into(),
             peak: value,
         }
+    }
+
+    #[test]
+    fn carry_in_alarm_and_multi_minute_gaps_are_clipped() {
+        let alarms = [
+            Alarm {
+                point_id: "P".into(),
+                minute: 2,
+                kind: "opened".into(),
+            },
+            Alarm {
+                point_id: "P".into(),
+                minute: 13,
+                kind: "closed".into(),
+            },
+        ];
+        let (spans, raw) = alarm_intervals(&alarms, "P", 8, 16);
+        assert_eq!(
+            spans,
+            vec![json!({"from_minute":8,"to_minute":13,"closed":true})]
+        );
+        assert_eq!(raw.len(), 1);
+        assert_eq!(
+            missing_intervals(&[], 8, 17, 5),
+            vec![json!({"from_minute":10,"to_minute":17})]
+        );
     }
 
     fn selection() -> Selection {
