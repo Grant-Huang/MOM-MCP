@@ -24290,6 +24290,309 @@ async fn p25_61_registered_model_version_keeps_prior_runs() {
 }
 
 #[tokio::test]
+async fn p25_65_manufacturing_chain_reconciles_after_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("flow.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut base: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    base["scenario_id"] = json!("normal");
+    base["planning_interventions"] = json!(true);
+    base["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("cancel_work_order"), json!("request_maintenance")]);
+    base["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|device| device["work_center"] != "WA-VMC" || device["id"] == "VMC-01");
+    base["equipment_facts"] = json!({"devices":{"VMC-01":{}}});
+    base["analysis_plan"] = json!({});
+    base.as_object_mut().unwrap().remove("warehouse_plan");
+    base["event_rules"].as_array_mut().unwrap().truncate(1);
+    base["manufacturing"]["machining_duration_minutes"] = json!(1);
+    base["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    base["manufacturing"]["automatic_inspection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reject_every");
+    base["manufacturing"]["flow_evidence"] = json!({"version":1,"promise_lead_minutes":14});
+    let register = |value| {
+        let result = register_definition(&db, value);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    register(base.clone());
+    let mut constrained = base.clone();
+    constrained["scenario_id"] = json!("constrained");
+    constrained["equipment_facts"]["devices"]["VMC-01"]["changeovers"] = json!([
+        {"from_minute":4,"to_minute":8,"from_part":"P-A","to_part":"P-B"}]);
+    constrained["manufacturing"]["flow_evidence"]["fulfillment"] =
+        json!({"dispatch_minutes":1,"transit_minutes":2});
+    constrained["manufacturing"]["flow_evidence"]["losses"] = json!({"VMC-01":[
+        {"from_minute":2,"to_minute":3,"kind":"short_stop"},
+        {"from_minute":3,"to_minute":4,"kind":"speed_loss"}]});
+    constrained["manufacturing"]["automatic_inspection"]["reject_every"] = json!(2);
+    constrained["manufacturing"]["automatic_inspection"]["quality_facts"]["scrap_every"] = json!(1);
+    register(constrained.clone());
+    constrained["version"] = json!(2);
+    constrained["manufacturing"]["flow_evidence"]["losses"]["VMC-01"][1]["from_minute"] = json!(2);
+    assert!(!register_definition(&db, constrained).status.success());
+    let mut shortage = base.clone();
+    shortage["scenario_id"] = json!("shortage");
+    shortage["manufacturing"]["initial_stock"] = json!(0);
+    shortage["manufacturing"]["arrival_lot_sizes"] = json!([2]);
+    shortage["manufacturing"]["machining_duration_minutes"] = json!(6);
+    shortage["event_rules"].as_array_mut().unwrap().push(json!({
+        "event":"receipt_arrival","repeat":false,
+        "delay":{"distribution":"uniform","min_minutes":8.1,"max_minutes":8.2}
+    }));
+    register(shortage);
+    base["scenario_id"] = json!("fault");
+    base["equipment_facts"]["devices"]["VMC-01"]["component"] = json!({
+        "id":"SPINDLE","wear_life_minutes":1,"repair_delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}});
+    base["analysis_plan"]["planned_stops"] = json!({"VMC-01":[{"from_minute":4,"to_minute":6}]});
+    register(base);
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &site].concat(),
+    )
+    .await;
+    let advance = async |run: &Value, start: u64, end: u64| {
+        for minute in start..=end {
+            let result = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(result["committed_minute"], minute, "{result}");
+        }
+    };
+    let read = |run: &Value| -> Value {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let data: String = c
+            .query_row(
+                "SELECT json_extract(state,'$.flow_evidence') FROM mes_runs WHERE run=?1",
+                [run.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&data).unwrap()
+    };
+    let normal = open(&host, "normal").await;
+    advance(&normal, 1, 20).await;
+    let ledger = read(&normal);
+    let orders = ledger["orders"].as_object().unwrap();
+    let quantity = |key: &str| {
+        orders
+            .values()
+            .filter_map(|o| o[key]["quantity"].as_u64())
+            .sum::<u64>()
+    };
+    let promised = orders
+        .values()
+        .map(|o| o["promised_quantity"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(
+        (
+            promised,
+            quantity("qualified"),
+            quantity("completed") - quantity("qualified")
+        ),
+        (100, 80, 10),
+        "{ledger}"
+    );
+    assert_eq!(quantity("qualified") * 100 / promised, 80);
+    assert!(
+        orders
+            .values()
+            .all(|o| o["shipped"].is_null() && o["received"].is_null() && o.get("otif").is_none())
+    );
+
+    let busy = open(&host, "constrained").await;
+    advance(&busy, 1, 6).await;
+    let checkpoint = read(&busy);
+    let devices = |ledger: &Value| ledger["devices"]["VMC-01"].as_array().unwrap().clone();
+    let spans = devices(&checkpoint);
+    for stage in ["short_stop", "speed_loss", "changeover"] {
+        assert!(
+            spans.iter().any(|s| s["detail"]["state"] == stage),
+            "{spans:?}"
+        );
+    }
+    assert!(spans.last().unwrap()["to_minute"].is_null());
+    let waiting = |ledger: &Value, status: &str| {
+        ledger["orders"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|o| {
+                o["segments"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|s| s["to_minute"].is_null() && s["detail"]["state"] == status)
+            })
+            .count()
+    };
+    assert!(waiting(&checkpoint, "queued") > 0);
+    let pos = call(&host, "get_run", json!({"run_id":busy})).await;
+    let snap=call(&host,"save_snapshot",json!({"run_id":busy,"expected_committed_minute":pos["clock"],"expected_event_cursor":pos["event_cursor"],"expected_business_cursor":pos["cursor"],"idempotency_key":"flow-snapshot"})).await;
+    assert_eq!(snap["ok"], true, "{snap}");
+    let restored = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":snap["snapshot_id"],"idempotency_key":"flow-fork"}),
+    )
+    .await;
+    let fork = &restored["run_id"];
+    assert_eq!(read(fork), checkpoint);
+    for run in [&busy, fork] {
+        advance(run, 7, 26).await;
+    }
+    let resumed = read(fork);
+    assert_eq!(read(&busy), resumed);
+    // Recompute the equipment-time ratio terms independently from the
+    // output ledger. Standard is one ideal machining minute per ten units.
+    let reconcile = |ledger: &Value| {
+        let orders = ledger["orders"].as_object().unwrap();
+        let good = orders
+            .values()
+            .filter_map(|o| o["qualified"]["quantity"].as_u64())
+            .sum::<u64>();
+        let scrap = orders
+            .values()
+            .filter_map(|o| o["scrapped"]["quantity"].as_u64())
+            .sum::<u64>();
+        let planned = orders
+            .values()
+            .map(|o| o["promised_quantity"].as_u64().unwrap())
+            .sum::<u64>();
+        let wip = orders
+            .values()
+            .filter(|o| o["qualified"].is_null() && o["scrapped"].is_null())
+            .map(|o| o["promised_quantity"].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(good + scrap + wip, planned);
+        let scheduled = devices(ledger)
+            .iter()
+            .filter(|s| s["detail"]["off_shift"] == false && s["detail"]["planned_stop"] == false)
+            .map(|s| s["to_minute"].as_u64().unwrap_or(26) - s["from_minute"].as_u64().unwrap())
+            .sum::<u64>();
+        let failures = devices(ledger)
+            .iter()
+            .filter(|s| s["detail"]["state"] == "fault")
+            .count();
+        assert!(good > 0 && good / 10 <= scheduled);
+        (
+            good / 10,
+            scheduled,
+            failures,
+            wip,
+            scrap,
+            waiting(ledger, "queued").cmp(&waiting(ledger, "waiting_material")),
+        )
+    };
+    assert_eq!(reconcile(&resumed), reconcile(&read(&busy)));
+    let traces = resumed["orders"].as_object().unwrap();
+    assert!(
+        traces.values().any(|o| o["scrapped"]["quantity"] == 10
+            && o["first_pass"] == false
+            && o["received"].is_null()),
+        "{resumed}"
+    );
+    let delivered = traces.values().find(|o| !o["received"].is_null()).unwrap();
+    assert_eq!(
+        delivered["shipped"]["minute"].as_u64().unwrap(),
+        delivered["qualified"]["minute"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        delivered["received"]["minute"].as_u64().unwrap(),
+        delivered["shipped"]["minute"].as_u64().unwrap() + 2
+    );
+    for trace in traces.values() {
+        let rows = trace["segments"].as_array().unwrap();
+        assert!(
+            rows.windows(2)
+                .all(|p| p[0]["to_minute"] == p[1]["from_minute"])
+        );
+        let intersect = |start: u64, end: u64| {
+            rows.iter()
+                .map(|s| {
+                    s["to_minute"]
+                        .as_u64()
+                        .unwrap_or(26)
+                        .min(end)
+                        .saturating_sub(s["from_minute"].as_u64().unwrap().max(start))
+                })
+                .sum::<u64>()
+        };
+        assert_eq!(
+            intersect(0, 12) + intersect(12, 26),
+            rows.last().unwrap()["to_minute"].as_u64().unwrap_or(26)
+                - rows[0]["from_minute"].as_u64().unwrap()
+        );
+    }
+
+    let material = open(&host, "shortage").await;
+    advance(&material, 1, 6).await;
+    let gap = read(&material);
+    assert!(waiting(&gap, "waiting_material") > waiting(&gap, "queued"));
+    assert!(waiting(&checkpoint, "queued") > waiting(&checkpoint, "waiting_material"));
+    let pos = call(&host, "get_run", json!({"run_id":material})).await;
+    let insert=call(&control,"apply_planning_intervention",json!({"run_id":material,"expected_cursor":pos["cursor"],"idempotency_key":"insert","intervention":{"action":"insert_urgent","priority":8,"due_minute":25}})).await;
+    assert_eq!(insert["ok"], true, "{insert}");
+    let id = insert["work_order"].as_str().unwrap();
+    advance(&material, 7, 7).await;
+    let pos = call(&host, "get_run", json!({"run_id":material})).await;
+    let change=call(&control,"apply_planning_intervention",json!({"run_id":material,"expected_cursor":pos["cursor"],"idempotency_key":"change","intervention":{"action":"change_due","work_order":id,"due_minute":31}})).await;
+    assert_eq!(change["ok"], true, "{change}");
+    let cancel=call(&host,"call_tool",json!({"name":"cancel_work_order","run_id":material,"authorization_ref":"approval","arguments":{"work_order":id,"expected_cursor":change["cursor"],"idempotency_key":"cancel","reason":"customer"}})).await;
+    assert_eq!(cancel["ok"], true, "{cancel}");
+    let revisions = read(&material)["orders"][id]["revisions"].clone();
+    assert_eq!(revisions[0]["due_minute"], 25, "{revisions}");
+    assert_eq!(revisions[0]["effective_minute"], 6);
+    assert_eq!(revisions[1]["due_minute"], 31);
+    assert_eq!(revisions[1]["effective_minute"], 7);
+    assert_eq!(revisions[2]["cancelled"], true);
+    advance(&material, 8, 9).await;
+    let replenished = read(&material);
+    assert!(
+        waiting(&replenished, "queued") > waiting(&replenished, "waiting_material"),
+        "{replenished}"
+    );
+    let fault = open(&host, "fault").await;
+    advance(&fault, 1, 8).await;
+    let loss = devices(&read(&fault));
+    assert!(
+        loss.iter()
+            .any(|s| s["detail"]["state"] == "fault" && s["detail"]["planned_stop"] == true),
+        "{loss:?}"
+    );
+    assert!(
+        loss.windows(2)
+            .all(|pair| pair[0]["to_minute"] == pair[1]["from_minute"])
+    );
+    assert!(loss.last().unwrap()["to_minute"].is_null());
+    assert!(!loss.iter().any(|s| s["detail"]["state"] == "repair"));
+}
+
+#[tokio::test]
 async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
     use mom_mcp::mes_world::{DESKTOP_OPERATIONS, SHIFT_CAPACITY};
 

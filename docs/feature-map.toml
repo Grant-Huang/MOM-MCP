@@ -2349,6 +2349,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_61_registered_model_version_keeps_prior_runs" }
 
 [[case]]
+id = "P25-65"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F05", "F08", "F09", "F10", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_65_manufacturing_chain_reconciles_after_checkpoint" }
+
+[[case]]
 id = "P25-62"
 phase = "P25"
 spec = "acceptance/P25.md"

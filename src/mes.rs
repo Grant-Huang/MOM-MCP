@@ -1,3 +1,5 @@
+pub(crate) mod flow_evidence;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -644,6 +646,8 @@ pub struct Setup {
     pub(crate) equipment_asset: Option<String>,
     #[serde(skip)]
     pub(crate) unavailable_devices: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) flow_evidence: Option<flow_evidence::Config>,
     pub initial_stock: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival_lot_sizes: Vec<usize>,
@@ -823,6 +827,8 @@ pub(crate) struct MaterialInput {
 
 #[derive(Deserialize, Serialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flow_evidence: Option<flow_evidence::Ledger>,
     stock: usize,
     route_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -860,6 +866,7 @@ struct State {
 impl State {
     fn new(setup: &Setup, orders: &[String]) -> Self {
         Self {
+            flow_evidence: None,
             stock: setup.initial_stock,
             route_version: "route-1".into(),
             work_centers: setup.work_centers.clone(),
@@ -1449,9 +1456,23 @@ pub(crate) fn project_operation_completions(
         {
             continue;
         }
+        // A scheduled loss only affects a machine that would actually work.
+        // A short stop does not wear the component. A speed loss consumes a
+        // spindle minute without completing a nominal minute of work.
+        let loss = setup
+            .flow_evidence
+            .as_ref()
+            .filter(|_| step == 0)
+            .and_then(|config| config.loss(device, (minute as u64).saturating_sub(1)));
+        if loss == Some(flow_evidence::Loss::ShortStop) {
+            continue;
+        }
         worked.insert(device.clone());
         if let Some(activity) = state.equipment_activity.get_mut(device) {
             activity.record(minute as u64);
+        }
+        if loss == Some(flow_evidence::Loss::SpeedLoss) {
+            continue;
         }
         let timers = match operation {
             TimedOperation::Machining => &mut state.machining_minutes_remaining,
