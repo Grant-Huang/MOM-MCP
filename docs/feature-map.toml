@@ -2338,3 +2338,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F09", "F10", "F11", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_61_registered_model_version_keeps_prior_runs" }
+
+[[case]]
+id = "P25-62"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F01", "F02", "F08", "F09", "F10", "F11", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_62_analysis_read_contract_keeps_legacy_card_fields" }

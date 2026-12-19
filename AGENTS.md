@@ -49,6 +49,8 @@ Preview five-domain readiness in the simulation laboratory before freezing an ex
 
 Use the world diagnostics page to separate missing scenario configuration, runs that have not generated facts, deployment authorization, offline sources, scope filters, empty windows and measured zero. Run node scripts/check-world-diagnosis.mjs before delivery. Public discovery still reports only source_lacks_capability. Diagnosis does not authorize, publish, advance a run or switch the source.
 
+Desktop reads and the shift capacity snapshot publish an optional `analysis_read@1` descriptor on the v1.2 card. Run python3 -B scripts/check_analysis_read_contract.py before delivery. The descriptor does not authorize a read or turn one operation into a complete analysis.
+
 ## Issue 验收交接
 
 完成每项任务后在原 Issue 新增成果评论，按总控 #491 的七字段模板逐项填写。标题用「## 交接｜#实际编号｜已验收｜负责人｜YYYY-MM-DD」。验收未通过先写阻塞记录，暂不以完成状态关单。关闭后确认 Issue handoff 已在总控回填永久链接，自动化不可用时手工回填并报告。详见 README 的 Issue 交接检查。
