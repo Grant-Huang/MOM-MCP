@@ -497,3 +497,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 ### 桌面分页与换源
 
 mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻结窗口内有效。续页回传首读 data.business_cursor 为 at_business_cursor、data.committed_minute 为 at_committed_minute。INVALID_CURSOR 时丢弃已拼接页面并重新发现。比较 time_context.timeline_version、coverage.consistency_token、business_as_of 和水位类型，任一缺失或不符均停止拼接。offset 本身不标识来源，换源必须清空分页缓存。订阅 cursor 绑定运行，不可当业务游标使用。历史证据仍属于原绑定。captured_at 记录每次采集，不能替代业务截止。live 表示可重读，run_virtual_minute 仍按模拟时间推进。
+
+SPC 属性图分页（#477、#516）
+
+固定同一运行、窗口、筛选与基准，按 attributes.next_attribute_offset 传入 attribute_offset 续读，直到返回 null。p、np、c、u 四组 points 每页同步返回最多 24 条，attributes.point_count 为总点数。中心线及控制限仍按完整基准计算。复测用 python3 -B scripts/acceptance_chain_quality_516.py 核对跨页中心线和总数。

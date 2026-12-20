@@ -15,6 +15,7 @@ const PAGE: u64 = 50;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
+    pub attribute_offset: Option<usize>,
     pub from_minute: Option<u64>,
     pub to_minute: Option<u64>,
     pub baseline_from_minute: Option<u64>,
@@ -540,7 +541,14 @@ fn attribute_chart(
     if baseline.is_empty() {
         limitations.push("attribute_baseline_missing");
     }
-    let p_points: Vec<Value> = monitor
+    // Page the four aligned point series only. Limits and totals use the full window.
+    let offset = selection
+        .attribute_offset
+        .unwrap_or_default()
+        .min(monitor.len());
+    let end = offset.saturating_add(24).min(monitor.len());
+    let page = &monitor[offset..end];
+    let p_points: Vec<Value> = page
         .iter()
         .map(|sample| {
             let value = sample.defective as f64 / sample.inspected as f64;
@@ -566,7 +574,7 @@ fn attribute_chart(
             })
         })
         .collect();
-    let u_points: Vec<Value> = monitor
+    let u_points: Vec<Value> = page
         .iter()
         .map(|sample| {
             let value = sample.defects as f64 / sample.inspected as f64;
@@ -622,7 +630,7 @@ fn attribute_chart(
         }
         _ => None,
     };
-    let np_points: Vec<Value> = monitor
+    let np_points: Vec<Value> = page
         .iter()
         .map(|sample| {
             let (lcl, ucl, flag) = match np_limits {
@@ -645,7 +653,7 @@ fn attribute_chart(
             })
         })
         .collect();
-    let c_points: Vec<Value> = monitor
+    let c_points: Vec<Value> = page
         .iter()
         .map(|sample| {
             let (lcl, ucl, flag) = match c_limits {
@@ -671,6 +679,8 @@ fn attribute_chart(
     limitations.sort_unstable();
     limitations.dedup();
     json!({
+        "point_count": monitor.len(),
+        "next_attribute_offset": (end < monitor.len()).then_some(end),
         "p": {
             "chart":"p",
             "inspected": inspected,
@@ -1191,6 +1201,7 @@ mod tests {
 
     fn spc_selection() -> Selection {
         Selection {
+            attribute_offset: None,
             from_minute: Some(1),
             to_minute: Some(4),
             baseline_from_minute: Some(1),
@@ -1204,6 +1215,34 @@ mod tests {
             equipment_id: None,
             work_order: None,
             unit: None,
+        }
+    }
+
+    #[test]
+    fn attribute_pages_preserve_full_limits_and_aligned_samples() {
+        let events: Vec<_> = (1..=25)
+            .map(|i| {
+                inspection(
+                    i,
+                    &format!("WO-{i}"),
+                    10,
+                    if i == 25 { "fail" } else { "pass" },
+                    0,
+                )
+            })
+            .collect();
+        let mut selection = spc_selection();
+        let first = attribute_chart(&events, 1, 26, 1, 26, &selection);
+        assert_eq!(first["point_count"], 25);
+        assert_eq!(first["next_attribute_offset"], 24);
+        selection.attribute_offset = Some(24);
+        let last = attribute_chart(&events, 1, 26, 1, 26, &selection);
+        assert!(last["next_attribute_offset"].is_null());
+        assert_eq!(last["p"]["center"], 0.04);
+        for kind in ["p", "u", "np", "c"] {
+            assert_eq!(first[kind]["points"].as_array().unwrap().len(), 24);
+            assert_eq!(last[kind]["points"][0]["minute"], 25);
+            assert_eq!(first[kind]["center"], last[kind]["center"]);
         }
     }
 

@@ -699,6 +699,7 @@ pub fn extend_run_card(
             QUALITY_SPC_LABEL,
             "quality_spc",
             json!([
+                {"name":"attribute_offset","type":"integer","required":false,"min_value":0},
                 {"name":"from_minute","type":"integer","required":false,"min_value":0},
                 {"name":"to_minute","type":"integer","required":false,"min_value":1},
                 {"name":"baseline_from_minute","type":"integer","required":false,"min_value":0},

@@ -359,3 +359,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 受信命令 offline-preheat-history 按累计游标分页。仅完整封存且符合驻留预算的检查点可用 offline-preheat-continue 续跑，不自动发布。参见 docs/acceptance/WEEKLY_DES_ANALYSIS.md。
 
 运行控制三种时钟的隔离对照见 `python3 -B scripts/check_control_replay.py`（先运行 `cargo build --locked`）。通过临时数据库比较第 360 分钟的快照业务表、水位和事件，详见 P25-59。
+
+SPC 属性图分页（#477、#516）
+
+固定同一运行、窗口、筛选与基准，按 attributes.next_attribute_offset 传入 attribute_offset 续读，直到返回 null。p、np、c、u 四组 points 每页同步返回最多 24 条，attributes.point_count 为总点数。中心线及控制限仍按完整基准计算。复测用 python3 -B scripts/acceptance_chain_quality_516.py 核对跨页中心线和总数。

@@ -351,6 +351,24 @@ def stage_b(db, settings, run, first_events):
                                    "characteristic": "diameter"})
         save_json(OUT / "read_spc_full.json", qs)
         ds = qs["data"]
+        attrs = ds["attributes"]
+        offset = attrs["next_attribute_offset"]
+        seen = len(attrs["p"]["points"])
+        while offset is not None:
+            assert offset == seen and seen < attrs["point_count"]
+            page = w("world.query", operation="mes.quality.read_spc",
+                     arguments={"from_minute": 0, "to_minute": committed,
+                                "characteristic": "diameter",
+                                "attribute_offset": offset})["data"]["attributes"]
+            size = len(page["p"]["points"])
+            assert size > 0
+            for kind in ("p", "np", "c", "u"):
+                assert len(page[kind]["points"]) == size
+                assert page[kind]["center"] == attrs[kind]["center"]
+            seen += size
+            offset = page["next_attribute_offset"]
+        check("B12a aligned attribute pages preserve full-window centers",
+              seen == attrs["point_count"] and seen > 24, f"points={seen}")
         check("B12 SPC no certification, spec vs control limits separated",
               ds["capability"]["certified"] is False
               and ds["capability"].get(
