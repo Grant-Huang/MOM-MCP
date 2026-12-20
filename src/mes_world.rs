@@ -714,7 +714,12 @@ pub fn extend_run_card(
             ]),
             json!([
                 field("lots", "array", "可见批次、供应商批和检验占用", false),
-                field("edges", "array", "投入、拆并、返工、产出和耗用关系", false),
+                field(
+                    "edges",
+                    "array",
+                    "投入、退料、拆并、返工、产出和耗用关系",
+                    false
+                ),
                 field("edge_count", "integer", "去重后的可见谱系边总数", false),
                 field(
                     "next_after_edge_id",

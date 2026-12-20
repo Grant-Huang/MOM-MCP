@@ -138,6 +138,7 @@ pub(crate) fn compose(
     }
     let mut edges = public_edges(&listed);
     edges.extend(rework_edges(tx, run)?);
+    edges.extend(return_edges(tx, run)?);
     let mut visible = dedup_edges(edges);
     if let Some(lot) = selection.lot_id.as_deref() {
         visible = within_depth(&visible, lot, depth);
@@ -402,6 +403,64 @@ fn rework_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
             }
             _ => {}
         }
+    }
+    Ok(edges)
+}
+
+fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_operation_returns')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut query = tx.prepare(
+        "SELECT t.movement, r.work_order, i.operation, r.lot, r.reservation, t.quantity, s.unit
+         FROM stock_operation_returns t
+         JOIN stock_reservations r ON r.run=t.run AND r.reservation=t.reservation
+         JOIN stock_operation_issues i ON i.run=r.run AND i.reservation=r.reservation
+         JOIN stock_lot_origins s ON s.run=r.run AND s.lot=r.lot
+         WHERE t.run=?1
+           AND NOT EXISTS(
+             SELECT 1 FROM stock_operation_reversals x
+             WHERE x.run=t.run AND x.kind='return' AND x.original=t.movement
+           )
+         ORDER BY t.movement",
+    )?;
+    let rows = query.query_map([run], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, String>(6)?,
+        ))
+    })?;
+    let mut edges = Vec::new();
+    for row in rows {
+        let (movement, work_order, operation, lot, reservation, quantity, unit) = row?;
+        if !crate::scenario::identifier(&movement)
+            || !crate::scenario::identifier(&work_order)
+            || !crate::scenario::identifier(&lot)
+        {
+            continue;
+        }
+        edges.push(json!({
+            "edge_id": movement,
+            "kind": "material_return",
+            "work_order": work_order,
+            "source": {"kind": "work_order", "id": work_order},
+            "target": {"kind": "material_lot", "id": lot},
+            "status": "active",
+            "quantity": crate::inventory::quantity(quantity),
+            "unit": unit,
+            "reservation_id": reservation,
+            "operation": operation
+        }));
     }
     Ok(edges)
 }
