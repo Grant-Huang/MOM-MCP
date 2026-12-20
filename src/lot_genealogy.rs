@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -49,6 +49,8 @@ pub(crate) fn incoming_ppm(lots: &[IncomingLot]) -> Value {
             "received": "0",
             "nonconforming": crate::inventory::quantity(rejected.max(0)),
             "denominator": null,
+            "sample_denominator": null,
+            "batch_quantity": "0",
             "basis": "empty",
             "ppm": null,
             "status": "empty"
@@ -59,6 +61,8 @@ pub(crate) fn incoming_ppm(lots: &[IncomingLot]) -> Value {
             "received": crate::inventory::quantity(received),
             "nonconforming": crate::inventory::quantity(rejected.max(0)),
             "denominator": null,
+            "sample_denominator": null,
+            "batch_quantity": crate::inventory::quantity(received),
             "basis": "inspection_incomplete",
             "ppm": null,
             "status": "inspection_incomplete"
@@ -69,6 +73,8 @@ pub(crate) fn incoming_ppm(lots: &[IncomingLot]) -> Value {
             "received": crate::inventory::quantity(received),
             "nonconforming": crate::inventory::quantity(rejected.max(0)),
             "denominator": null,
+            "sample_denominator": null,
+            "batch_quantity": crate::inventory::quantity(received),
             "basis": "sample_or_uninspected",
             "ppm": null,
             "status": "sample_denominator_required"
@@ -79,6 +85,8 @@ pub(crate) fn incoming_ppm(lots: &[IncomingLot]) -> Value {
         "received": crate::inventory::quantity(received),
         "nonconforming": crate::inventory::quantity(rejected.max(0)),
         "denominator": crate::inventory::quantity(received),
+        "sample_denominator": null,
+        "batch_quantity": crate::inventory::quantity(received),
         "basis": "full_inspection",
         "ppm": ppm,
         "status": if rejected == 0 { "measured_zero" } else { "computed" }
@@ -128,7 +136,9 @@ pub(crate) fn compose(
     if listed["code"] == "INVALID_ARGUMENT" {
         return Ok(json!({"error":"INVALID_ARGUMENT"}));
     }
-    let mut visible = dedup_edges(public_edges(&listed));
+    let mut edges = public_edges(&listed);
+    edges.extend(rework_edges(tx, run)?);
+    let mut visible = dedup_edges(edges);
     if let Some(lot) = selection.lot_id.as_deref() {
         visible = within_depth(&visible, lot, depth);
     }
@@ -194,7 +204,13 @@ pub(crate) fn compose(
     };
     let units: BTreeSet<_> = incoming.iter().map(|lot| lot.unit.as_str()).collect();
     let ppm = if units.len() > 1 {
-        json!({"ppm":null,"status":"mixed_units","basis":"mixed_units"})
+        json!({
+            "ppm": null,
+            "status": "mixed_units",
+            "basis": "mixed_units",
+            "sample_denominator": null,
+            "denominator": null
+        })
     } else {
         incoming_ppm(&incoming)
     };
@@ -223,6 +239,9 @@ pub(crate) fn compose(
     if selection.lot_id.is_some() && matched.is_empty() && visible.is_empty() {
         gaps.push("lot_not_visible");
     }
+    if ppm["status"] == "sample_denominator_required" {
+        gaps.push("sample_denominator_unavailable");
+    }
     if !next_after_edge_id.is_null() || visible_nodes.len() as u64 > limit {
         gaps.push("node_limit_reached");
     }
@@ -232,6 +251,7 @@ pub(crate) fn compose(
         "depth": depth,
         "lots": lot_rows,
         "edges": edges,
+        "edge_count": visible.len(),
         "next_after_edge_id": next_after_edge_id,
         "affected_work_orders": affected.into_iter().collect::<Vec<_>>(),
         "node_count": nodes.len(),
@@ -305,6 +325,85 @@ fn list_all_edges(tx: &Transaction<'_>, run: &str, reports: &[Report]) -> anyhow
         }
     }
     Ok(json!({"edges": edges, "next_after_edge_id": null}))
+}
+
+fn rework_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
+    let stored: Option<String> = tx
+        .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
+    };
+    let simulation: crate::simulation::Simulation = serde_json::from_str(&stored)?;
+    let mut started = BTreeMap::new();
+    let mut edges = Vec::new();
+    for event in &simulation.timeline.events {
+        let inspection = event.payload["first_inspection_id"]
+            .as_str()
+            .or_else(|| event.payload["inspection_id"].as_str())
+            .unwrap_or("");
+        if !crate::scenario::identifier(inspection) {
+            continue;
+        }
+        let batch = event.payload["material_batch_id"]
+            .as_str()
+            .filter(|id| crate::scenario::identifier(id));
+        let order = event.payload["work_order"]
+            .as_str()
+            .filter(|id| crate::scenario::identifier(id))
+            .unwrap_or("");
+        let anchor = batch.unwrap_or(order);
+        if anchor.is_empty() {
+            continue;
+        }
+        let node = format!("RW-{inspection}");
+        if !crate::scenario::identifier(&node) {
+            continue;
+        }
+        let anchor_kind = if batch.is_some() {
+            "material_lot"
+        } else {
+            "work_order"
+        };
+        match event.kind.as_str() {
+            crate::quality_facts::REWORK_STARTED => {
+                started.insert(inspection.to_owned(), (anchor.to_owned(), order.to_owned()));
+                edges.push(json!({
+                    "edge_id": format!("{node}-entry"),
+                    "kind": "rework_entry",
+                    "work_order": order,
+                    "source": {"kind": anchor_kind, "id": anchor},
+                    "target": {"kind": "rework", "id": node},
+                    "status": "active",
+                    "operation": "rework"
+                }));
+            }
+            crate::quality_facts::REWORK_COMPLETED => {
+                let (source, work_order) = started
+                    .get(inspection)
+                    .cloned()
+                    .unwrap_or_else(|| (anchor.to_owned(), order.to_owned()));
+                let source_kind = if batch.is_some() || source != work_order {
+                    "material_lot"
+                } else {
+                    "work_order"
+                };
+                edges.push(json!({
+                    "edge_id": format!("{node}-return"),
+                    "kind": "rework_return",
+                    "work_order": work_order,
+                    "source": {"kind": "rework", "id": node},
+                    "target": {"kind": source_kind, "id": source},
+                    "status": "active",
+                    "operation": "rework"
+                }));
+            }
+            _ => {}
+        }
+    }
+    Ok(edges)
 }
 
 fn node_ids(edges: &[Value]) -> BTreeSet<String> {
@@ -439,6 +538,8 @@ mod tests {
         assert_eq!(result["ppm"], 2000.0);
         assert_eq!(result["basis"], "full_inspection");
         assert_eq!(result["status"], "computed");
+        assert_eq!(result["denominator"], "1000");
+        assert!(result["sample_denominator"].is_null());
     }
 
     #[test]
@@ -468,6 +569,9 @@ mod tests {
         assert!(result["ppm"].is_null());
         assert_eq!(result["basis"], "sample_or_uninspected");
         assert!(result["denominator"].is_null());
+        assert!(result["sample_denominator"].is_null());
+        assert_eq!(result["batch_quantity"], "1000");
+        assert_eq!(result["received"], "1000");
     }
 
     #[test]
