@@ -27754,6 +27754,306 @@ async fn p25_79_posted_receipt_reversal_restores_confirmed_transit() {
 }
 
 #[tokio::test]
+async fn p25_79_complete_ledger_received_tracks_posting_and_reversal() {
+    // 完整台账隔离样本：不配置 legacy_raw 原料池，RAW-01 只由批号与移动台账
+    // 描述。固定窗口起点 2；第 1 分钟先入账 4 件期初库存（窗口之外）。提交
+    // 顺序：第 1 分钟期初入账、第 8 分钟承诺到货过账 2 件、第 9 分钟冲销。
+    // 三个截面对同一站点、承诺行、物料和单位断言 ledger_complete=true，
+    // net_received 为 0/2/0，毛收货 received 为 0/2/2（冲销留在调整桶）；
+    // 只含冲销的窗口毛收货不为负；重复冲销与快照重放后净收货仍为 0。
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("complete-ledger-reversal.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    let definition_centers: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let centers: Vec<_> = definition_centers["production_flow"]["work_centers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|center| center["id"].as_str().unwrap())
+        .collect();
+    configure_site_a_with_receipt_policy(settings, &centers, Some(false)).await;
+
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-complete-ledger-reversal");
+    definition["receipt_reversals"] = json!(true);
+    for capability in [
+        "create_item",
+        "create_item_revision",
+        "activate_revision",
+        "create_receipt",
+        "assign_receipt_tracking",
+        "post_receipt",
+        "reverse_inventory_movement",
+    ] {
+        definition["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(capability));
+    }
+    definition["warehouse_plan"] = json!({});
+    definition["warehouse_calendar"] = json!({
+        "receipts":{"RAW":{"item_id":"WA-RAW","quantity":"6","unit":"each","location":"RAW-01",
+            "first_day":0,"last_day":0,"minute_of_day":8,
+            "purchase":{"supplier":"SUP-A","lead_minutes":3,"first_each":2,"balance_delay":4,"defective_each":0}}}
+    });
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":20}]}});
+    definition["event_rules"] = json!([
+        {"event":"work_order_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":40.1,"max_minutes":40.2}}
+    ]);
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-complete-ledger-reversal").await;
+    let cursor = async || call(&host, "get_run", json!({"run_id": run})).await["cursor"].clone();
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["idempotency_key"] = json!(key);
+        args["expected_cursor"] = cursor().await;
+        let result = call(
+            &host,
+            "call_tool",
+            json!({"run_id": run, "name": name, "authorization_ref": key, "arguments": args}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    let advance = async |minute: u64| {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    };
+
+    let reader = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let read_raw = async |to_minute: u64| {
+        let result = call(
+            &reader,
+            "world.query",
+            json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":2,"to_minute":to_minute,"item_id":"WA-RAW"}}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        let raw = result["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["location"] == "RAW-01")
+            .unwrap()
+            .clone();
+        (result, raw)
+    };
+
+    apply(
+        "create_item",
+        "item",
+        json!({"item_id":"WA-RAW","base_unit":"each"}),
+    )
+    .await;
+    apply(
+        "create_item_revision",
+        "rev",
+        json!({"item_id":"WA-RAW","revision":1,"name":"Raw"}),
+    )
+    .await;
+    apply(
+        "activate_revision",
+        "act",
+        json!({"revision_type":"item","item_id":"WA-RAW","revision":1}),
+    )
+    .await;
+    advance(1).await;
+    apply(
+        "create_receipt",
+        "seed-receipt",
+        json!({"receipt_id":"RC-SEED","item_id":"WA-RAW","revision":1,"quantity":"4","requires_inspection":false}),
+    )
+    .await;
+    apply(
+        "assign_receipt_tracking",
+        "seed-track",
+        json!({"receipt_id":"RC-SEED","lot_id":"LOT-SEED","supplier_lot":"SUP-SEED","location":"RAW-01"}),
+    )
+    .await;
+    apply("post_receipt", "seed-post", json!({"receipt_id":"RC-SEED"})).await;
+    for minute in 2..=5 {
+        advance(minute).await;
+    }
+
+    let (before_page, before) = read_raw(5).await;
+    assert_eq!(before_page["data"]["from_minute"], 2, "{before_page}");
+    assert_eq!(before_page["data"]["to_minute"], 5, "{before_page}");
+    assert_eq!(before["ledger_complete"], true, "{before}");
+    assert_eq!(before["received"], "0", "{before}");
+    assert_eq!(before["net_received"], "0", "{before}");
+    assert_eq!(before["receipt_reversals"], "0", "{before}");
+    assert_eq!(before["confirmed_in_transit"], "6", "{before}");
+    assert_eq!(before["book_reconciled"], true, "{before}");
+    for minute in 6..=8 {
+        advance(minute).await;
+    }
+    let (posted_page, posted) = read_raw(8).await;
+    assert_eq!(posted_page["data"]["committed_minute"], 8, "{posted_page}");
+    assert_eq!(posted["ledger_complete"], true, "{posted}");
+    assert_eq!(posted["received"], "2", "{posted}");
+    assert_eq!(posted["net_received"], "2", "{posted}");
+    assert_eq!(posted["receipt_reversals"], "0", "{posted}");
+    assert_eq!(posted["confirmed_in_transit"], "4", "{posted}");
+    assert_eq!(posted["book_reconciled"], true, "{posted}");
+    advance(9).await;
+    let movements = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"list_inventory_movements","arguments":{"movement_type":"receipt","item_id":"WA-RAW"}}),
+    )
+    .await;
+    let receipt_id = movements["movements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["quantity"] == "2")
+        .unwrap()["receipt_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reverse_cursor = cursor().await;
+    let reversed = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-ledger","arguments":{
+            "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-LEDGER",
+            "reason":"incorrect receipt","expected_cursor":reverse_cursor,"idempotency_key":"reverse-ledger"
+        }}),
+    )
+    .await;
+    assert_eq!(reversed["ok"], true, "{reversed}");
+    let (_, restored) = read_raw(9).await;
+    assert_eq!(restored["ledger_complete"], true, "{restored}");
+    assert_eq!(restored["received"], "2", "{restored}");
+    assert_eq!(restored["net_received"], "0", "{restored}");
+    assert_eq!(restored["receipt_reversals"], "2", "{restored}");
+    assert_eq!(restored["adjustments"], "-2", "{restored}");
+    assert_eq!(restored["confirmed_in_transit"], "6", "{restored}");
+    assert_eq!(restored["book_reconciled"], true, "{restored}");
+    // 只含冲销的窗口：毛收货不为负，净收货为负并保持可解释。
+    let reversal_only = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":8,"to_minute":9,"item_id":"WA-RAW"}}),
+    )
+    .await;
+    assert_eq!(reversal_only["ok"], true, "{reversal_only}");
+    let reversal_row = reversal_only["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["location"] == "RAW-01")
+        .unwrap();
+    assert_eq!(reversal_row["received"], "0", "{reversal_row}");
+    assert_eq!(reversal_row["adjustments"], "-2", "{reversal_row}");
+    assert_eq!(reversal_row["receipt_reversals"], "2", "{reversal_row}");
+    assert_eq!(reversal_row["net_received"], "-2", "{reversal_row}");
+
+    let retry = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-ledger","arguments":{
+            "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-LEDGER",
+            "reason":"incorrect receipt","expected_cursor":reverse_cursor,"idempotency_key":"reverse-ledger"
+        }}),
+    )
+    .await;
+    assert_eq!(retry["ok"], true, "{retry}");
+    let again_cursor = cursor().await;
+    let again = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-ledger-again","arguments":{
+            "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-LEDGER-2",
+            "reason":"incorrect receipt","expected_cursor":again_cursor,"idempotency_key":"reverse-ledger-again"
+        }}),
+    )
+    .await;
+    assert_eq!(again["code"], "RECEIPT_ALREADY_REVERSED", "{again}");
+    let (_, still_restored) = read_raw(9).await;
+    assert_eq!(still_restored["net_received"], "0", "{still_restored}");
+    assert_eq!(still_restored["received"], "2", "{still_restored}");
+
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id":run,
+            "expected_committed_minute":status["clock"],
+            "expected_event_cursor":status["event_cursor"],
+            "expected_business_cursor":status["cursor"],
+            "idempotency_key":"complete-ledger-reverse"
+        }),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let replay = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":saved["snapshot_id"],"idempotency_key":"complete-ledger-restore"}),
+    )
+    .await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    let replay_reader = connect_mes_world(
+        &db,
+        &replay["run_id"],
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let replayed = call(
+        &replay_reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":2,"to_minute":9,"item_id":"WA-RAW"}}),
+    )
+    .await;
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let replayed_raw = replayed["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["location"] == "RAW-01")
+        .unwrap();
+    assert_eq!(replayed_raw["ledger_complete"], true, "{replayed_raw}");
+    assert_eq!(replayed_raw["received"], "2", "{replayed_raw}");
+    assert_eq!(replayed_raw["net_received"], "0", "{replayed_raw}");
+    assert_eq!(replayed_raw["confirmed_in_transit"], "6", "{replayed_raw}");
+    let before_read = call(&host, "get_run", json!({"run_id":run})).await;
+    let _ = read_raw(9).await;
+    let after_read = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after_read["clock"], before_read["clock"]);
+    assert_eq!(after_read["cursor"], before_read["cursor"]);
+}
+
+#[tokio::test]
 async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-spc.sqlite");

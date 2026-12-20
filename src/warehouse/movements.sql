@@ -21,7 +21,7 @@ WITH issues AS (
     JOIN stock_receipts s ON s.run=d.run AND s.receipt=d.receipt
     WHERE d.run=?1 AND d.decision='reject' AND s.posted_cursor IS NOT NULL
     UNION ALL
-    SELECT s.item,s.revision,s.unit,s.location,-s.quantity,r.reversed_cursor,'adjustment'
+    SELECT s.item,s.revision,s.unit,s.location,-s.quantity,r.reversed_cursor,'receipt_reversal'
     FROM stock_receipt_reversals r
     JOIN stock_receipts s ON s.run=r.run AND s.receipt=r.receipt WHERE r.run=?1
     UNION ALL
