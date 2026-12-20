@@ -27687,6 +27687,168 @@ async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
 }
 
 #[tokio::test]
+async fn p25_77_same_equipment_changeover_aligns_alarm_inspection_and_raw_value() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("process-series-switch.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut sampled: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    sampled["scenario_id"] = json!("wa-process-series-switch");
+    sampled["manufacturing"]["equipment_events"] = json!(true);
+    sampled["manufacturing"]["machining_duration_minutes"] = json!(1);
+    sampled["manufacturing"]["assembly_duration_minutes"] = json!(1);
+    sampled["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    sampled["manufacturing"]["automatic_inspection"]["reject_every"] = Value::Null;
+    sampled["manufacturing"]["automatic_inspection"]["quality_facts"] = json!({
+        "rework_minutes": 3,
+        "sampling_v1": {
+            "seed": 42,
+            "disturbed_start": false,
+            "calibrated": true,
+            "missing_trial": false
+        }
+    });
+    sampled["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    sampled["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"changeovers":[{"from_minute":8,"to_minute":12,"from_part":"PART-A","to_part":"PART-B"}]}
+    }});
+    let spikes: Vec<Value> = (20..=48)
+        .map(|minute| json!({"minute": minute, "kind": "spike", "value": 95.0}))
+        .collect();
+    sampled["process_sampling"] = json!({
+        "interval_minutes": 1,
+        "points": [{
+            "id": "LOAD",
+            "equipment_id": "VMC-01",
+            "unit": "kW",
+            "running_kw": 60.0,
+            "idle_kw": 5.0,
+            "fault_kw": 0.0,
+            "high_limit": 80.0,
+            "hysteresis": 2.0
+        }],
+        "meters": [{"id": "M-MAIN", "point_id": "LOAD", "parent": null}],
+        "interventions": spikes
+    });
+    let registered = register_definition(&db, sampled);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-process-series-switch").await;
+    for minute in 1..=200 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id": run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-process-series"]].concat(),
+    )
+    .await;
+    let before = call(&host, "get_run", json!({"run_id": run})).await;
+    let result = call(
+        &enabled,
+        "world.query",
+        json!({
+            "operation":"mes.equipment.read_process_series",
+            "arguments":{"from_minute":0,"to_minute":201,"point_id":"LOAD","limit":50}
+        }),
+    )
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let products = result["data"]["product_segments"].as_array().unwrap();
+    assert!(
+        products.iter().any(|row| row["part_number"] == "PART-A"),
+        "{result}"
+    );
+    assert!(
+        products.iter().any(|row| row["part_number"] == "PART-B"),
+        "{result}"
+    );
+    let specs = result["data"]["spec_segments"].as_array().unwrap();
+    assert!(
+        specs.iter().any(|row| row["spec_revision"] == 1),
+        "{result}"
+    );
+    assert!(
+        specs.iter().any(|row| row["spec_revision"] == 2),
+        "{result}"
+    );
+    let links = result["data"]["inspection_links"].as_array().unwrap();
+    assert!(!links.is_empty(), "{result}");
+    let aligned = links
+        .iter()
+        .find(|row| row["raw_value"].as_f64().is_some())
+        .unwrap();
+    let raw_minute = aligned["raw_minute"].as_u64().unwrap();
+    let sample = call(
+        &enabled,
+        "world.query",
+        json!({
+            "operation":"mes.equipment.read_process_series",
+            "arguments":{"from_minute":raw_minute,"to_minute":raw_minute + 1,"point_id":"LOAD"}
+        }),
+    )
+    .await;
+    assert_eq!(
+        sample["data"]["series"][0]["value"], aligned["raw_value"],
+        "{sample} {aligned}"
+    );
+    assert_eq!(aligned["inspection_minute"].as_u64().is_some(), true);
+    let spiked = call(
+        &enabled,
+        "world.query",
+        json!({
+            "operation":"mes.equipment.read_process_series",
+            "arguments":{"from_minute":20,"to_minute":49,"point_id":"LOAD","limit":50}
+        }),
+    )
+    .await;
+    assert_eq!(spiked["ok"], true, "{spiked}");
+    let spiked_links = spiked["data"]["inspection_links"].as_array().unwrap();
+    assert!(!spiked_links.is_empty(), "{spiked}");
+    assert!(
+        spiked_links.iter().any(|row| {
+            row["raw_value"] == 95.0 && row["alarm_open"] == true && row["part_number"] == "PART-B"
+        }),
+        "{spiked}"
+    );
+    let again = call(
+        &enabled,
+        "world.query",
+        json!({
+            "operation":"mes.equipment.read_process_series",
+            "arguments":{"from_minute":0,"to_minute":201,"point_id":"LOAD","limit":50}
+        }),
+    )
+    .await;
+    assert_eq!(again["data"], result["data"]);
+    let after = call(&host, "get_run", json!({"run_id": run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+}
+
+#[tokio::test]
 async fn p25_78_energy_efficiency_keeps_default_card_and_read_only_scope() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("energy-efficiency.sqlite");
