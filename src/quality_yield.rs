@@ -6,6 +6,7 @@ use mom_des::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::production_settings::RunSettings;
 use crate::quality_facts::{INSPECTION, REWORK_COMPLETED, REWORK_STARTED};
 
 pub(crate) use mom_mcp::mes_world::{
@@ -33,12 +34,35 @@ struct Inspection {
     operation: Option<String>,
     equipment_id: Option<String>,
     material_batch_id: Option<String>,
+    work_center_id: Option<String>,
+    item_id: Option<String>,
+    shift_id: Option<String>,
     quantity: Option<u64>,
     result: Option<String>,
     characteristics: Vec<String>,
     opportunities: Option<u64>,
     stage: String,
 }
+
+pub(crate) struct Context<'a> {
+    pub finished_item: Option<&'a str>,
+    pub equipment_centers: &'a BTreeMap<String, String>,
+    pub settings: Option<&'a RunSettings>,
+    pub clock: u64,
+}
+
+impl Context<'_> {
+    fn none(clock: u64) -> Self {
+        Self {
+            finished_item: None,
+            equipment_centers: &EMPTY_CENTERS,
+            settings: None,
+            clock,
+        }
+    }
+}
+
+static EMPTY_CENTERS: BTreeMap<String, String> = BTreeMap::new();
 
 pub(crate) fn dpu(defects: u64, inspected: u64) -> Option<f64> {
     (inspected > 0).then_some(defects as f64 / inspected as f64)
@@ -99,11 +123,90 @@ fn inspection_from(event: &Event) -> Option<Inspection> {
         operation: text(&payload["operation"]),
         equipment_id: text(&payload["equipment_id"]),
         material_batch_id: text(&payload["material_batch_id"]),
+        work_center_id: text(&payload["work_center_id"]).or_else(|| text(&payload["work_center"])),
+        item_id: text(&payload["item_id"]),
+        shift_id: text(&payload["shift_id"]),
         quantity: payload["quantity"].as_u64(),
         result: text(&payload["result"]),
         characteristics: characteristics(payload),
         opportunities: payload["measurement"]["opportunities"].as_u64(),
         stage: text(&payload["stage"]).unwrap_or_else(|| "first".into()),
+    })
+}
+
+fn enrich(row: &mut Inspection, context: &Context<'_>) {
+    if row.item_id.is_none() {
+        row.item_id = context.finished_item.map(str::to_owned);
+    }
+    if row.work_center_id.is_none()
+        && let Some(equipment) = row.equipment_id.as_deref()
+    {
+        row.work_center_id = context.equipment_centers.get(equipment).cloned();
+    }
+    if row.shift_id.is_none()
+        && let (Some(settings), Some(center)) = (context.settings, row.work_center_id.as_deref())
+    {
+        row.shift_id = settings
+            .work_center_shift(center, row.minute)
+            .ok()
+            .flatten()
+            .and_then(|shift| shift.shift_id.map(str::to_owned));
+    }
+}
+
+fn disposition_aging(events: &[Event], first: &[&Inspection], clock: u64) -> Value {
+    let mut started = BTreeSet::new();
+    let mut completed = BTreeSet::new();
+    for event in events {
+        let Some(first_id) = event.payload["first_inspection_id"].as_str() else {
+            continue;
+        };
+        if event.kind == REWORK_STARTED {
+            started.insert(first_id);
+        } else if event.kind == REWORK_COMPLETED {
+            completed.insert(first_id);
+        }
+    }
+    let mut items = Vec::new();
+    for row in first {
+        if row.result.as_deref() != Some("fail") {
+            continue;
+        }
+        let Some(inspection_id) = row.inspection_id.as_deref() else {
+            continue;
+        };
+        if completed.contains(inspection_id) {
+            continue;
+        }
+        let open_status = if started.contains(inspection_id) {
+            "awaiting_reinspection"
+        } else {
+            "awaiting_disposition"
+        };
+        items.push(json!({
+            "work_order": row.work_order,
+            "inspection_id": inspection_id,
+            "open_status": open_status,
+            "first_minute": row.minute,
+            "age_minutes": clock.saturating_sub(row.minute),
+        }));
+    }
+    items.sort_by(|left, right| {
+        right["age_minutes"]
+            .as_u64()
+            .cmp(&left["age_minutes"].as_u64())
+            .then(
+                left["work_order"]
+                    .as_str()
+                    .cmp(&right["work_order"].as_str()),
+            )
+    });
+    let oldest = items.first().and_then(|row| row["age_minutes"].as_u64());
+    json!({
+        "as_of_minute": clock,
+        "outstanding_count": items.len(),
+        "oldest_age_minutes": oldest,
+        "items": items,
     })
 }
 
@@ -232,7 +335,26 @@ fn route_rty(first: &[&Inspection]) -> (Value, Value, Vec<&'static str>) {
 }
 
 pub(crate) fn compose(events: &[Event], from: u64, to: u64, selection: &Selection) -> Value {
-    let inspections: Vec<Inspection> = events.iter().filter_map(inspection_from).collect();
+    compose_with(
+        events,
+        from,
+        to,
+        selection,
+        &Context::none(to.saturating_sub(1)),
+    )
+}
+
+pub(crate) fn compose_with(
+    events: &[Event],
+    from: u64,
+    to: u64,
+    selection: &Selection,
+    context: &Context<'_>,
+) -> Value {
+    let mut inspections: Vec<Inspection> = events.iter().filter_map(inspection_from).collect();
+    for row in &mut inspections {
+        enrich(row, context);
+    }
     let first: Vec<&Inspection> = inspections
         .iter()
         .filter(|row| row.stage != "reinspection" && in_window(row.minute, from, to))
@@ -296,8 +418,12 @@ pub(crate) fn compose(events: &[Event], from: u64, to: u64, selection: &Selectio
     if first.iter().any(|row| row.material_batch_id.is_none()) {
         gaps.push("material_batch");
     }
-    gaps.push("product");
-    gaps.push("shift");
+    if first.iter().any(|row| row.item_id.is_none()) {
+        gaps.push("product");
+    }
+    if first.iter().any(|row| row.shift_id.is_none()) {
+        gaps.push("shift");
+    }
     gaps.push("sigma_level");
 
     let (rty_value, rty_detail, rty_gaps) = route_rty(&first);
@@ -375,7 +501,10 @@ pub(crate) fn compose(events: &[Event], from: u64, to: u64, selection: &Selectio
             "operation": layer_rows(&first, |row| row.operation.clone()),
             "equipment": layer_rows(&first, |row| row.equipment_id.clone()),
             "material_batch": layer_rows(&first, |row| row.material_batch_id.clone()),
+            "product": layer_rows(&first, |row| row.item_id.clone()),
+            "shift": layer_rows(&first, |row| row.shift_id.clone()),
         },
+        "disposition_aging": disposition_aging(events, &first, context.clock),
         "gaps": gaps,
     })
 }
@@ -602,5 +731,184 @@ mod tests {
         assert_eq!(result["defect_count"], 0);
         assert_eq!(result["defective_quantity"], 4);
         assert_eq!(result["dpu"], 0.0);
+    }
+
+    fn with_product(mut event: Event, item_id: &str, shift_id: &str) -> Event {
+        event.payload["item_id"] = json!(item_id);
+        event.payload["shift_id"] = json!(shift_id);
+        event.payload["work_center_id"] = json!("WA-QA");
+        event
+    }
+
+    #[test]
+    fn product_and_shift_layers_keep_independent_denominators() {
+        let events = vec![
+            with_product(
+                inspection(1, "WO-1", "first", "pass", 8, &[], Some(5), "inspection"),
+                "WA-PART",
+                "SHIFT-5",
+            ),
+            with_product(
+                inspection(
+                    2,
+                    "WO-2",
+                    "first",
+                    "fail",
+                    2,
+                    &["diameter"],
+                    Some(5),
+                    "inspection",
+                ),
+                "WA-PART",
+                "SHIFT-5",
+            ),
+            with_product(
+                inspection(3, "WO-3", "first", "pass", 10, &[], Some(5), "inspection"),
+                "WA-HOUSING",
+                "SHIFT-1",
+            ),
+        ];
+        let result = compose(&events, 0, 10, &blank());
+        let products = result["layers"]["product"].as_array().unwrap();
+        assert_eq!(products.len(), 2);
+        let part = products.iter().find(|row| row["key"] == "WA-PART").unwrap();
+        let housing = products
+            .iter()
+            .find(|row| row["key"] == "WA-HOUSING")
+            .unwrap();
+        assert_eq!(part["inspected_quantity"], 10);
+        assert_eq!(part["defect_count"], 1);
+        assert!((part["dpu"].as_f64().unwrap() - 0.1).abs() < 1e-12);
+        assert_eq!(housing["inspected_quantity"], 10);
+        assert_eq!(housing["defect_count"], 0);
+        assert_eq!(housing["dpu"], 0.0);
+        let shifts = result["layers"]["shift"].as_array().unwrap();
+        assert_eq!(shifts.len(), 2);
+        assert!(
+            !result["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "product" || gap == "shift")
+        );
+    }
+
+    #[test]
+    fn missing_product_or_shift_stays_a_gap() {
+        let events = vec![inspection(
+            1,
+            "WO-1",
+            "first",
+            "pass",
+            4,
+            &[],
+            Some(5),
+            "inspection",
+        )];
+        let result = compose(&events, 0, 5, &blank());
+        assert!(
+            result["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "product")
+        );
+        assert!(
+            result["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "shift")
+        );
+        assert!(result["layers"]["product"].as_array().unwrap().is_empty());
+        assert!(result["layers"]["shift"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn frozen_finished_item_fills_product_without_guessing_shift() {
+        let events = vec![inspection(
+            4,
+            "WO-1",
+            "first",
+            "fail",
+            2,
+            &["width"],
+            Some(5),
+            "inspection",
+        )];
+        let centers = BTreeMap::new();
+        let result = compose_with(
+            &events,
+            0,
+            10,
+            &blank(),
+            &Context {
+                finished_item: Some("WA-PART"),
+                equipment_centers: &centers,
+                settings: None,
+                clock: 9,
+            },
+        );
+        assert_eq!(result["layers"]["product"][0]["key"], "WA-PART");
+        assert!(
+            result["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "shift")
+        );
+        assert_eq!(result["disposition_aging"]["outstanding_count"], 1);
+        assert_eq!(result["disposition_aging"]["oldest_age_minutes"], 5);
+        assert_eq!(
+            result["disposition_aging"]["items"][0]["open_status"],
+            "awaiting_disposition"
+        );
+    }
+
+    #[test]
+    fn completed_rework_leaves_the_disposition_queue() {
+        let first = with_product(
+            inspection(
+                2,
+                "WO-1",
+                "first",
+                "fail",
+                1,
+                &["width"],
+                Some(5),
+                "inspection",
+            ),
+            "WA-PART",
+            "SHIFT-5",
+        );
+        let first_id = first.payload["inspection_id"].as_str().unwrap().to_owned();
+        let events = vec![
+            first,
+            event(
+                3,
+                REWORK_STARTED,
+                json!({"work_order":"WO-1","first_inspection_id": first_id, "quantity": 1}),
+            ),
+            event(
+                6,
+                REWORK_COMPLETED,
+                json!({
+                    "work_order":"WO-1",
+                    "first_inspection_id": first_id,
+                    "quantity": 1,
+                    "disposition": "pass"
+                }),
+            ),
+        ];
+        let open = compose(&events[..2], 0, 10, &blank());
+        assert_eq!(open["disposition_aging"]["outstanding_count"], 1);
+        assert_eq!(
+            open["disposition_aging"]["items"][0]["open_status"],
+            "awaiting_reinspection"
+        );
+        assert_eq!(open["disposition_aging"]["oldest_age_minutes"], 7);
+        let closed = compose(&events, 0, 10, &blank());
+        assert_eq!(closed["disposition_aging"]["outstanding_count"], 0);
+        assert!(closed["disposition_aging"]["oldest_age_minutes"].is_null());
     }
 }
