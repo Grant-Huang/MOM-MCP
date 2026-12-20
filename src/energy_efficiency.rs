@@ -40,6 +40,7 @@ pub(crate) struct Sample {
     pub minute: u64,
     pub value: Option<f64>,
     pub quality: String,
+    pub activity: Option<String>,
 }
 
 pub(crate) fn window_ok(from: u64, to: u64, clock: u64) -> bool {
@@ -48,6 +49,39 @@ pub(crate) fn window_ok(from: u64, to: u64, clock: u64) -> bool {
 
 fn kwh(watt_minutes: i64) -> f64 {
     watt_minutes as f64 / WATT_MINUTES_PER_KWH
+}
+
+fn activity_split(samples: &[&Sample], interval_minutes: u64) -> Option<(f64, f64, f64, f64)> {
+    let mut running = 0.0;
+    let mut idle = 0.0;
+    let mut stopped = 0.0;
+    let mut unallocated = 0.0;
+    let mut known = false;
+    for sample in samples {
+        if sample.quality != "good" {
+            continue;
+        }
+        let Some(kw) = sample.value else {
+            continue;
+        };
+        let energy = kw * interval_minutes as f64 / 60.0;
+        match sample.activity.as_deref() {
+            Some("running") => {
+                running += energy;
+                known = true;
+            }
+            Some("idle" | "waiting_material" | "blocked" | "changeover") => {
+                idle += energy;
+                known = true;
+            }
+            Some("fault" | "repair" | "planned_stop") => {
+                stopped += energy;
+                known = true;
+            }
+            _ => unallocated += energy,
+        }
+    }
+    known.then_some((running, idle, stopped, unallocated))
 }
 
 fn last_consumed(rows: &[MeterMinute], meter: &str, before: u64) -> i64 {
@@ -267,11 +301,27 @@ pub(crate) fn compose(
         gaps.insert("good_output_unknown");
     }
     gaps.insert("missing_tariff");
-    gaps.insert("activity_split_unavailable");
+    let split = activity_split(&window_samples, config.interval_minutes);
+    if split.is_none()
+        || window_samples.iter().any(|sample| {
+            sample.quality == "good" && sample.value.is_some() && sample.activity.is_none()
+        })
+    {
+        gaps.insert("activity_split_unavailable");
+    }
     let missing_minutes = window_samples
         .iter()
         .filter(|sample| sample.quality != "good")
         .count();
+    let (running_kwh, idle_kwh, stopped_kwh, unallocated_activity_kwh) = match split {
+        Some(split) => (
+            json!(split.0),
+            json!(split.1),
+            json!(split.2),
+            json!(split.3),
+        ),
+        None => (Value::Null, Value::Null, Value::Null, Value::Null),
+    };
     json!({
         "from_minute": from,
         "to_minute": to,
@@ -285,6 +335,10 @@ pub(crate) fn compose(
         "unallocated_child_kwh": kwh(child),
         "good_pieces": pieces,
         "kwh_per_good_piece": intensity,
+        "running_kwh": running_kwh,
+        "idle_kwh": idle_kwh,
+        "stopped_kwh": stopped_kwh,
+        "unallocated_activity_kwh": unallocated_activity_kwh,
         "cost": Value::Null,
         "currency": Value::Null,
         "meters": meter_rows,
@@ -511,6 +565,7 @@ mod tests {
             minute: 1,
             value: Some(60.0),
             quality: "good".into(),
+            activity: None,
         }];
         let estimated = compose(
             &config(false, false),
@@ -524,5 +579,59 @@ mod tests {
         assert!(estimated["energy_kwh"].is_null());
         assert_eq!(estimated["estimated_kwh"], 1.0);
         assert_eq!(estimated["basis"], "estimate");
+    }
+
+    #[test]
+    fn activity_split_conserves_running_idle_and_stopped_energy() {
+        let samples = [
+            Sample {
+                point_id: "LOAD".into(),
+                minute: 1,
+                value: Some(60.0),
+                quality: "good".into(),
+                activity: Some("running".into()),
+            },
+            Sample {
+                point_id: "LOAD".into(),
+                minute: 2,
+                value: Some(5.0),
+                quality: "good".into(),
+                activity: Some("idle".into()),
+            },
+            Sample {
+                point_id: "LOAD".into(),
+                minute: 3,
+                value: Some(0.0),
+                quality: "good".into(),
+                activity: Some("fault".into()),
+            },
+        ];
+        let mut meters = Vec::new();
+        let mut consumed = 0;
+        for (minute, kw) in [(1, 60_000), (2, 5_000), (3, 0)] {
+            consumed += kw;
+            meters.push(MeterMinute {
+                meter_id: "M-MAIN".into(),
+                minute,
+                consumed_watt_minutes: consumed,
+                register_watt_minutes: consumed,
+            });
+        }
+        let mut scope = selection();
+        scope.from_minute = Some(1);
+        scope.to_minute = Some(4);
+        let result = compose(&config(true, false), &meters, &samples, &[], 1, 4, &scope);
+        assert_eq!(result["energy_kwh"], 65.0 / 60.0);
+        assert_eq!(result["running_kwh"], 1.0);
+        assert_eq!(result["idle_kwh"], 5.0 / 60.0);
+        assert_eq!(result["stopped_kwh"], 0.0);
+        assert_eq!(result["unallocated_activity_kwh"], 0.0);
+        assert!(
+            !result["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "activity_split_unavailable")
+        );
     }
 }

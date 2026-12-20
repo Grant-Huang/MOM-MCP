@@ -127,6 +127,21 @@ pub(crate) enum Activity {
     PlannedStop,
 }
 
+impl Activity {
+    pub(crate) fn load_label(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Idle => "idle",
+            Self::WaitingMaterial { .. } => "waiting_material",
+            Self::Blocked => "blocked",
+            Self::Fault { .. } => "fault",
+            Self::Repair => "repair",
+            Self::Changeover { .. } => "changeover",
+            Self::PlannedStop => "planned_stop",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FaultType {
@@ -198,6 +213,12 @@ impl Monitor {
     pub(crate) fn committed_activity(&self, asset: &str) -> Option<(&Activity, Calendar)> {
         let device = self.devices.get(asset)?;
         Some((device.activity.as_ref()?, device.calendar))
+    }
+
+    pub(crate) fn recorded_activity(&self, asset: &str) -> Option<&Activity> {
+        self.devices
+            .get(asset)
+            .and_then(|state| state.activity.as_ref())
     }
 
     pub fn unavailable(

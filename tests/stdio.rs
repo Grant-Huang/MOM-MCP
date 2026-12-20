@@ -27366,6 +27366,179 @@ async fn p25_76_process_sampling_keeps_trajectory_and_energy() {
     let after = call(&host, "get_run", json!({"run_id": sampled_run})).await;
     assert_eq!(after["clock"], before["clock"]);
     assert_eq!(after["cursor"], before["cursor"]);
+
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut activity = wa_device_fault_definition("wa-process-activity");
+    activity["model_parameters"] = json!({"alarm_enabled": false});
+    activity["manufacturing"]["initial_stock"] = json!(20);
+    let repair = json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    activity["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,"repair_delay":repair}}
+    }});
+    activity["process_sampling"] = json!({
+        "interval_minutes": 1,
+        "points": [{
+            "id": "LOAD",
+            "equipment_id": "VMC-01",
+            "unit": "kW",
+            "running_kw": 60.0,
+            "idle_kw": 5.0,
+            "fault_kw": 0.0,
+            "high_limit": 80.0,
+            "hysteresis": 2.0
+        }],
+        "meters": [{"id": "M-MAIN", "point_id": "LOAD", "parent": null}],
+        "interventions": []
+    });
+    assert!(
+        register_definition(&db, activity).status.success(),
+        "activity sampling register"
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (activity_host, _activity_host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let activity_run = open(&activity_host, "wa-process-activity").await;
+    let mut faulted = json!({});
+    for minute in 1..=6 {
+        faulted = call(
+            &activity_host,
+            "advance_to",
+            json!({"run_id": activity_run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(faulted["committed_minute"], minute, "{faulted}");
+    }
+    let repair = call(
+        &activity_host,
+        "call_tool",
+        json!({
+            "run_id": activity_run,
+            "name": "request_maintenance",
+            "authorization_ref": "approved-sampling-repair",
+            "arguments": {
+                "asset": "VMC-01",
+                "expected_cursor": faulted["business_cursor"],
+                "idempotency_key": "sampling-repair"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(repair["status"], "maintenance_requested", "{repair}");
+    for minute in 7..=20 {
+        let ack = call(
+            &activity_host,
+            "advance_to",
+            json!({"run_id": activity_run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let store = rusqlite::Connection::open(&db).unwrap();
+    let mut rows = store
+        .prepare(
+            "SELECT minute, value, activity FROM process_sample_buckets
+             WHERE run=?1 ORDER BY minute",
+        )
+        .unwrap();
+    let samples = rows
+        .query_map([activity_run.as_str().unwrap()], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<f64>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(samples.len(), 20, "{samples:?}");
+    assert!(
+        samples
+            .iter()
+            .any(|(_, value, label)| *value == Some(60.0) && label.as_deref() == Some("running")),
+        "{samples:?}"
+    );
+    assert!(
+        samples.iter().any(|(_, value, label)| {
+            *value == Some(0.0) && matches!(label.as_deref(), Some("fault" | "repair"))
+        }),
+        "{samples:?}"
+    );
+    let expected_kwh = samples
+        .iter()
+        .filter_map(|(_, value, _)| *value)
+        .sum::<f64>()
+        / 60.0;
+    let (activity_inspector, _activity_inspector) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--scenario-tools",
+            "--control-tools",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let activity_inspection = call(
+        &activity_inspector,
+        "inspect_run",
+        json!({"run_id": activity_run}),
+    )
+    .await;
+    assert_eq!(activity_inspection["ok"], true, "{activity_inspection}");
+    assert_eq!(
+        activity_inspection["process_sampling"]["energy_kwh"], expected_kwh,
+        "{activity_inspection}"
+    );
+    let repaired = samples
+        .iter()
+        .any(|(_, _, label)| label.as_deref() == Some("repair"));
+    let first_repair = samples
+        .iter()
+        .position(|(_, _, label)| label.as_deref() == Some("repair"));
+    let resumed = first_repair.is_some_and(|index| {
+        samples[index + 1..]
+            .iter()
+            .any(|(_, value, label)| *value == Some(60.0) && label.as_deref() == Some("running"))
+    });
+    assert!(repaired && resumed, "{samples:?}");
+
+    let energy = connect_mes_world(
+        &db,
+        &activity_run,
+        &[site.as_slice(), &["--world-energy-efficiency"]].concat(),
+    )
+    .await;
+    let split = call(
+        &energy,
+        "world.query",
+        json!({"operation":"mes.equipment.read_energy_efficiency","arguments":{
+            "from_minute":1,"to_minute":21,"equipment_id":"VMC-01"
+        }}),
+    )
+    .await;
+    let data = &split["data"];
+    let running = data["running_kwh"].as_f64().unwrap();
+    let idle = data["idle_kwh"].as_f64().unwrap();
+    let stopped = data["stopped_kwh"].as_f64().unwrap();
+    let unallocated = data["unallocated_activity_kwh"].as_f64().unwrap();
+    assert_eq!(data["energy_kwh"], expected_kwh, "{split}");
+    assert!(
+        (running + idle + stopped + unallocated - expected_kwh).abs() < 1e-9,
+        "{split}"
+    );
+    assert!(running > 0.0 && stopped >= 0.0, "{split}");
+    assert_eq!(unallocated, 0.0, "{split}");
 }
 
 #[tokio::test]

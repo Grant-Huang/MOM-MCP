@@ -1,6 +1,6 @@
 # 世界协议服务
 
-工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。默认公开卡片不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。部署方另开 `--world-process-series` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_process_series`，契约为 `process_series@1`。该读取只返回已提交分钟的采样、缺采区间、窗口峰值、报警区间和检验关联。缺采不插值。工单重叠时不强行归属。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。部署方另开 `--world-energy-efficiency` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_energy_efficiency`，契约为 `energy_efficiency@1`。该读取按已提交表计累计计算窗口电量，峰值取有效样本。站点合计只计父表，子表列入未分摊。复位后窗口电量不为负；累计回退时电量为 null。无合格产出，或产出窗口与能耗窗口不一致时，单位消耗为 null。缺价表时成本为 null。缺表计时估算电量单列，不与实测合计。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。
+工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。采样发生在该分钟的设备活动记录之后：运行功率取 `running_kw`，待机、等料、阻塞和换型取 `idle_kw`，故障、维修和计划停机取 `fault_kw`。未冻结设备事实时保持运行功率。默认公开卡片不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。部署方另开 `--world-process-series` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_process_series`，契约为 `process_series@1`。该读取只返回已提交分钟的采样、缺采区间、窗口峰值、报警区间和检验关联。缺采不插值。工单重叠时不强行归属。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。部署方另开 `--world-energy-efficiency` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_energy_efficiency`，契约为 `energy_efficiency@1`。该读取按已提交表计累计计算窗口电量，峰值取有效样本。样本带有活动记录时，回包分列 `running_kwh`、`idle_kwh`、`stopped_kwh` 和 `unallocated_activity_kwh`，四项合计等于窗口电量；缺少活动记录时这些字段为 null，并保留 `activity_split_unavailable`。站点合计只计父表，子表列入未分摊。复位后窗口电量不为负；累计回退时电量为 null。无合格产出，或产出窗口与能耗窗口不一致时，单位消耗为 null。缺价表时成本为 null。缺表计时估算电量单列，不与实测合计。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。
 
 ## 接入模式
 
