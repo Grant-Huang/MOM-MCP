@@ -1117,9 +1117,12 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     Ok(definition)
 }
 
-fn posted_receipt_lots(tx: &Transaction<'_>, run: &str) -> anyhow::Result<BTreeMap<String, i64>> {
+fn posted_receipt_lots(
+    tx: &Transaction<'_>,
+    run: &str,
+) -> anyhow::Result<Vec<crate::inventory_operations::PostedReceipt>> {
     let mut statement = tx.prepare(
-        "SELECT s.lot, s.quantity FROM stock_receipts s
+        "SELECT s.lot, s.item, s.unit, s.quantity FROM stock_receipts s
          WHERE s.run=?1
            AND s.lot IS NOT NULL
            AND s.posted_cursor IS NOT NULL
@@ -1129,14 +1132,15 @@ fn posted_receipt_lots(tx: &Transaction<'_>, run: &str) -> anyhow::Result<BTreeM
            )",
     )?;
     let rows = statement.query_map([run], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        Ok(crate::inventory_operations::PostedReceipt {
+            lot: row.get(0)?,
+            item: row.get(1)?,
+            unit: row.get(2)?,
+            quantity: row.get(3)?,
+        })
     })?;
-    let mut posted = BTreeMap::new();
-    for row in rows {
-        let (lot, quantity) = row?;
-        *posted.entry(lot).or_default() += quantity;
-    }
-    Ok(posted)
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
 }
 
 fn read_work_order(
