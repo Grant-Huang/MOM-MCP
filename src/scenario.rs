@@ -1177,6 +1177,11 @@ impl Scenarios {
         let mut conn = store.connect()?;
         // Commit the schema and built-in fixtures together before accepting requests.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let returns_existed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_operation_returns')",
+            [],
+            |row| row.get(0),
+        )?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS scenario_definitions (
                  id TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL,
@@ -1438,6 +1443,16 @@ impl Scenarios {
         tx.execute_batch(crate::quality_analysis::SCHEMA)?;
         tx.execute_batch(crate::planning::SCHEMA)?;
         tx.execute_batch(crate::warehouse::SCHEMA)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS stock_operation_return_recording (
+                 run TEXT PRIMARY KEY, recorded INTEGER NOT NULL
+             );",
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO stock_operation_return_recording(run, recorded)
+             SELECT id, ?1 FROM scenario_runs",
+            [i64::from(returns_existed)],
+        )?;
         for source in [
             include_str!("../fixtures/cnc.json"),
             include_str!("../fixtures/cnc-manufacturing.json"),
@@ -3092,6 +3107,10 @@ impl Scenarios {
                 |row| row.get(0),
             )?;
             saved.restore_rows(&tx, &run)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO stock_operation_return_recording(run, recorded) VALUES (?1, 1)",
+                [&run],
+            )?;
             let mut receipt = serde_json::to_value(&saved.watermarks)?;
             receipt["ok"] = true.into();
             receipt["run_id"] = run.into();
@@ -5710,6 +5729,10 @@ fn insert_empty_run(
     tx.execute(
         "INSERT INTO scenario_factory_fingerprints (run,fingerprint) VALUES (?1,?2)",
         params![run, fingerprint],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO stock_operation_return_recording(run, recorded) VALUES (?1, 1)",
+        [&run],
     )?;
     Ok(run)
 }
