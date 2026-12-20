@@ -813,6 +813,15 @@ pub fn extend_run_card(
                     "单位良品消耗；零产出或范围不一致时为 null",
                     true
                 ),
+                field("running_kwh", "number", "运行活动对应的窗口电量", true),
+                field("idle_kwh", "number", "待机、等料、阻塞和换型电量", true),
+                field("stopped_kwh", "number", "故障、维修和计划停机电量", true),
+                field(
+                    "unallocated_activity_kwh",
+                    "number",
+                    "缺少活动记录、未归入上述三类的电量",
+                    true
+                ),
                 field("cost", "number", "分时成本；缺价表时为 null", true),
                 field("meters", "array", "各表计窗口电量与复位标记", false),
                 field("gaps", "array", "当前回包缺少且未估算的证据", false)

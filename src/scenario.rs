@@ -1931,7 +1931,7 @@ impl Scenarios {
                     }
                     let mut samples = Vec::new();
                     let mut query = tx.prepare(
-                        "SELECT point_id, minute, value, quality
+                        "SELECT point_id, minute, value, quality, activity
                          FROM process_sample_buckets WHERE run=?1",
                     )?;
                     for row in query.query_map([run], |row| {
@@ -1940,6 +1940,7 @@ impl Scenarios {
                             minute: row.get::<_, i64>(1)? as u64,
                             value: row.get(2)?,
                             quality: row.get(3)?,
+                            activity: row.get(4)?,
                         })
                     })? {
                         samples.push(row?);

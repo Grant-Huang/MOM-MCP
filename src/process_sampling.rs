@@ -169,7 +169,7 @@ pub(crate) fn ensure(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          );
          CREATE TABLE IF NOT EXISTS process_sample_buckets (
              run TEXT NOT NULL, point_id TEXT NOT NULL, minute INTEGER NOT NULL,
-             value REAL, quality TEXT NOT NULL, peak REAL,
+             value REAL, quality TEXT NOT NULL, peak REAL, activity TEXT,
              PRIMARY KEY (run, point_id, minute)
          );
          CREATE TABLE IF NOT EXISTS process_alarm_events (
@@ -182,7 +182,18 @@ pub(crate) fn ensure(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              register_watt_minutes INTEGER NOT NULL,
              PRIMARY KEY (run, meter_id, minute)
          );",
-    )
+    )?;
+    let mut columns = tx.prepare("PRAGMA table_info(process_sample_buckets)")?;
+    let names = columns
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !names.iter().any(|name| name == "activity") {
+        tx.execute(
+            "ALTER TABLE process_sample_buckets ADD COLUMN activity TEXT",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn project(
@@ -190,7 +201,7 @@ pub(crate) fn project(
     run: &str,
     config: &Config,
     minute: u64,
-    activity: Option<&str>,
+    activity: Option<&BTreeMap<String, &'static str>>,
 ) -> anyhow::Result<()> {
     if minute == 0 || minute % config.interval_minutes != 0 {
         return Ok(());
@@ -204,6 +215,7 @@ pub(crate) fn project(
             .iter()
             .find(|item| item.minute == minute);
         let missing = intervention.is_some_and(|item| item.kind == "missing");
+        let label = activity.and_then(|map| map.get(point.equipment_id.as_str()).copied());
         let value = if missing {
             None
         } else if intervention.is_some_and(|item| item.kind == "spike") {
@@ -213,7 +225,7 @@ pub(crate) fn project(
         } else if intervention.is_some_and(|item| item.kind == "repair") {
             Some(point.fault_kw)
         } else {
-            Some(match activity {
+            Some(match label {
                 Some("fault" | "repair" | "planned_stop") => point.fault_kw,
                 Some("idle" | "waiting_material" | "blocked" | "changeover") => point.idle_kw,
                 _ => point.running_kw,
@@ -246,14 +258,17 @@ pub(crate) fn project(
             state.missing_minutes += config.interval_minutes;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO process_sample_buckets VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT OR REPLACE INTO process_sample_buckets
+             (run, point_id, minute, value, quality, peak, activity)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 run,
                 point.id,
                 minute as i64,
                 value,
                 if missing { "missing" } else { "good" },
-                value
+                value,
+                label
             ],
         )?;
         let delta = value
@@ -450,7 +465,7 @@ mod tests {
     fn advance(tx: &Transaction<'_>, from: u64, to: u64) {
         let config = config();
         for minute in from..=to {
-            project(tx, "RUN", &config, minute, Some("running")).unwrap();
+            project(tx, "RUN", &config, minute, None).unwrap();
         }
     }
 
@@ -461,7 +476,7 @@ mod tests {
         let mut plain = config();
         plain.interventions.clear();
         for minute in 1..=120 {
-            project(&tx, "RUN", &plain, minute, Some("running")).unwrap();
+            project(&tx, "RUN", &plain, minute, None).unwrap();
         }
         let summary = summary(&tx, "RUN", &plain, Some(60)).unwrap();
         assert_eq!(summary["energy_kwh"], 120.0);
@@ -514,7 +529,7 @@ mod tests {
         let mut plain = config();
         plain.interventions.clear();
         for minute in 1..=120 {
-            project(&tx, "RUN", &plain, minute, Some("running")).unwrap();
+            project(&tx, "RUN", &plain, minute, None).unwrap();
         }
         let whole = summary(&tx, "RUN", &plain, Some(60)).unwrap();
         tx.commit().unwrap();
@@ -522,12 +537,12 @@ mod tests {
         let mut split = Connection::open_in_memory().unwrap();
         let tx = split.transaction().unwrap();
         for minute in 1..=60 {
-            project(&tx, "RUN", &plain, minute, Some("running")).unwrap();
+            project(&tx, "RUN", &plain, minute, None).unwrap();
         }
         tx.commit().unwrap();
         let tx = split.transaction().unwrap();
         for minute in 61..=120 {
-            project(&tx, "RUN", &plain, minute, Some("running")).unwrap();
+            project(&tx, "RUN", &plain, minute, None).unwrap();
         }
         let parts = summary(&tx, "RUN", &plain, Some(60)).unwrap();
         assert_eq!(whole["energy_kwh"], parts["energy_kwh"]);
@@ -536,5 +551,42 @@ mod tests {
             whole["points"][0]["sequence"],
             parts["points"][0]["sequence"]
         );
+    }
+
+    #[test]
+    fn equipment_activity_selects_running_idle_and_fault_load() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        let mut plain = config();
+        plain.interventions.clear();
+        let mut running = BTreeMap::new();
+        running.insert("VMC-01".into(), "running");
+        let mut idle = BTreeMap::new();
+        idle.insert("VMC-01".into(), "idle");
+        let mut fault = BTreeMap::new();
+        fault.insert("VMC-01".into(), "fault");
+        project(&tx, "RUN", &plain, 1, Some(&running)).unwrap();
+        project(&tx, "RUN", &plain, 2, Some(&idle)).unwrap();
+        project(&tx, "RUN", &plain, 3, Some(&fault)).unwrap();
+        let values: Vec<(i64, Option<f64>, Option<String>)> = tx
+            .prepare(
+                "SELECT minute, value, activity FROM process_sample_buckets
+                 WHERE run='RUN' ORDER BY minute",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(
+            values,
+            vec![
+                (1, Some(60.0), Some("running".into())),
+                (2, Some(5.0), Some("idle".into())),
+                (3, Some(0.0), Some("fault".into())),
+            ]
+        );
+        let summary = summary(&tx, "RUN", &plain, Some(0)).unwrap();
+        assert_eq!(summary["energy_kwh"], 65.0 / 60.0);
     }
 }

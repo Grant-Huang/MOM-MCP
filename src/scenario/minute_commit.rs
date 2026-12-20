@@ -10,14 +10,16 @@ use crate::{production_settings::RunSettings, simulation::Simulation};
 
 /// Frozen cross-domain order. Later stages may read facts written earlier
 /// in the same minute. Arrival deposits land before timed material issue.
+/// Process sampling follows timed operations so the minute's equipment
+/// activity and fault state are already recorded.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) const ORDER: [&str; 8] = [
     "warehouse_events",
     "order_arrivals",
     "material_receipts",
     "equipment_events",
-    "process_sampling",
     "timed_operations",
+    "process_sampling",
     "assembly_receipt",
     "warehouse_finish",
 ];
@@ -94,9 +96,6 @@ pub(super) fn project(
             crate::mes::project_equipment(tx, run, setup, &definition.work_orders, scanned)?;
         }
     }
-    if let Some(config) = &definition.process_sampling {
-        crate::process_sampling::project(tx, run, config, clock, None)?;
-    }
     if manufacturing
         && run_timed_operations
         && auto_start
@@ -105,6 +104,10 @@ pub(super) fn project(
     {
         return Ok(Err(code));
     }
+    if let Some(config) = &definition.process_sampling {
+        let activity = sampling_activity(state);
+        crate::process_sampling::project(tx, run, config, clock, activity.as_ref())?;
+    }
     if let Some(setup) = &definition.assembly {
         crate::assembly::project_receipt(tx, run, setup, &state.timeline.events)?;
     }
@@ -112,6 +115,19 @@ pub(super) fn project(
         crate::warehouse::finish_postings(tx, run)?;
     }
     Ok(Ok(()))
+}
+
+fn sampling_activity(
+    state: &Simulation,
+) -> Option<std::collections::BTreeMap<String, &'static str>> {
+    let monitor = state.equipment.as_ref()?;
+    let mut activity = std::collections::BTreeMap::new();
+    for asset in monitor.config.devices.keys() {
+        if let Some(current) = monitor.recorded_activity(asset) {
+            activity.insert(asset.clone(), current.load_label());
+        }
+    }
+    Some(activity)
 }
 
 #[cfg(test)]
@@ -127,8 +143,8 @@ mod tests {
                 "order_arrivals",
                 "material_receipts",
                 "equipment_events",
-                "process_sampling",
                 "timed_operations",
+                "process_sampling",
                 "assembly_receipt",
                 "warehouse_finish",
             ]
