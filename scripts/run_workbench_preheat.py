@@ -110,7 +110,15 @@ def reconcile(binary, folder, database, scope, evidence, end, frozen=None):
                              name="mes_status", arguments={"work_order": ref})
             blocking = row["blocking"]
             if inspection:
-                require(blocking == "QUALITY_HOLD", "quality hold not visible on restored run")
+                rework = (
+                    snapshot.get("definition", {})
+                    .get("manufacturing", {})
+                    .get("automatic_inspection", {})
+                    .get("quality_facts")
+                )
+                # A scrapped rework leaves no open hold. Weekly runs without rework still require the hold.
+                if not (isinstance(rework, dict) and blocking is None):
+                    require(blocking == "QUALITY_HOLD", "quality hold not visible on restored run")
             if blocking in ("MATERIAL_SHORTAGE", "QUALITY_HOLD"):
                 details.append({"ref": ref, "kind": "stock" if blocking == "MATERIAL_SHORTAGE" else "quality",
                                 "minute": inspection["minute"] if inspection else end, "blocking": blocking})
@@ -188,9 +196,14 @@ def execute(folder, binary, minutes, seed):
         progress(0)
     if frozen:
         require(minutes == frozen["minutes"] and seed == frozen["seed"], "Worker received different frozen inputs")
-    evidence = run_lab_minutes(binary, database, scope, end=minutes, seed=seed, progress=progress,
-                        journal=output if frozen else None,
-                        opening=frozen["scenario"]["manufacturing"]["initial_stock"] if frozen else None)
+    scenario = frozen["scenario"] if frozen else None
+    evidence = run_lab_minutes(
+        binary, database, scope, end=minutes, seed=seed, progress=progress,
+        journal=output if frozen else None,
+        opening=scenario["manufacturing"]["initial_stock"] if scenario else None,
+        scenario_id=scenario["scenario_id"] if scenario else "wa-weekly-analysis",
+        scenario_version=scenario.get("version", 1) if scenario else 1,
+    )
     progress(minutes, "reconciling")
     verify_readback(binary, database, scope, evidence, end=minutes)
     reconcile(binary, folder, database, scope, evidence, minutes, frozen)

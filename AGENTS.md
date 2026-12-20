@@ -45,7 +45,7 @@ Use fixtures/wa-five-domain.json for the versioned five-domain W-A template. Run
 
 Configure five-domain generation rules on the modeling versions page. Run node scripts/check-modeling-rules.mjs before delivery. Registering a scenario version does not change the MCP publication.
 
-Preview five-domain readiness in the simulation laboratory before freezing an experiment. Run node scripts/check-lab-preflight.mjs before delivery. Preflight does not authorize desktops or advance a run.
+Preview five-domain readiness in the simulation laboratory before freezing an experiment. Run node scripts/check-lab-preflight.mjs before delivery. Preflight does not authorize desktops or advance a run. After an accepted run, reconcile the frozen preflight with actual evidence as matched, no events, or missing facts.
 
 Use the world diagnostics page to separate missing scenario configuration, runs that have not generated facts, deployment authorization, offline sources, scope filters, empty windows and measured zero. Run node scripts/check-world-diagnosis.mjs before delivery. Public discovery still reports only source_lacks_capability. Diagnosis does not authorize, publish, advance a run or switch the source.
 

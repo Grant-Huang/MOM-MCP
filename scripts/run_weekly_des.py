@@ -131,11 +131,11 @@ def read_events(call, run, after, through):
     return records
 
 
-def open_run(call, scenario_id, seed, key, journal=None):
+def open_run(call, scenario_id, seed, key, journal=None, version=1):
     if journal and journal.exists():
         base = json.loads(journal.read_text())
     else:
-        base = successful(call, "open_scenario", scenario_id=scenario_id, version=1)["run_id"]
+        base = successful(call, "open_scenario", scenario_id=scenario_id, version=version)["run_id"]
         if journal:
             publish(journal, base)
     return successful(call, "open_from_base", run_id=base, seed=seed, idempotency_key=key)["run_id"]
@@ -148,9 +148,12 @@ def advance_minute(call, run, minute, after, event_call=None):
 
 
 def run_week(binary, database, scope, *, end=END, seed=SEED, progress=None, event_call=None,
-             journal=None, opening=None):
+             journal=None, opening=None, scenario_id=SCENARIO, scenario_version=1):
     with mcp(binary, "stdio", "--db", str(database), "--world-execute", *scope) as (call, _):
-        run = open_run(call, SCENARIO, seed, "week-seed", journal / "base.json" if journal else None)
+        run = open_run(
+            call, scenario_id, seed, "week-seed",
+            journal / "base.json" if journal else None, scenario_version,
+        )
         daily_path = journal / "daily.json" if journal else None
         daily = json.loads(daily_path.read_text()) if daily_path and daily_path.exists() else []
         recorded = daily[-1]["minute"] if daily else 0

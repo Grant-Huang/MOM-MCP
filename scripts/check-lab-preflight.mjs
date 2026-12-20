@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
 const scratch = await mkdtemp(join(tmpdir(), "mom-preflight-"));
@@ -75,6 +76,32 @@ function statusOf(preflight, id) {
   return preflight.items.find(item => item.id === id);
 }
 
+function outcomeOf(reconciliation, id) {
+  return reconciliation.items.find(item => item.id === id);
+}
+
+async function waitAccepted(origin, experimentId, jobId) {
+  for (let remaining = 600; remaining > 0; remaining--) {
+    const state = await (await fetch(origin + "/api/experiments/" + experimentId)).json();
+    const row = state.jobs.find(({job}) => job.plan.id === jobId);
+    if (row?.job.phase === "accepted") return row;
+    if (row?.job.phase === "failed") {
+      throw new Error(await readFile(join(scratch, "jobs", jobId, "error.log"), "utf8"));
+    }
+    await delay(200);
+  }
+  assert.fail("Timed out waiting for laboratory job " + jobId);
+}
+
+async function freezeAndRun(origin, payload, jobId) {
+  const preview = await (await api(origin, "/api/experiments/preview", payload)).json();
+  const created = await api(origin, "/api/experiments", {...payload, preview_fingerprint: preview.preview_fingerprint});
+  assert.equal(created.status, 200);
+  const started = await api(origin, "/api/experiments/" + payload.id + "/runs", {id: jobId, group: "baseline"});
+  assert.equal(started.status, 200);
+  return waitAccepted(origin, payload.id, jobId);
+}
+
 try {
   const [line] = await Promise.race([
     once(lines, "line", {signal: AbortSignal.timeout(10_000)}),
@@ -129,6 +156,41 @@ try {
   const frozen = await (await fetch(origin + "/api/experiments/" + "b".repeat(32))).json();
   assert.equal(frozen.experiment.input.preflight.items.length > 0, true);
   assert.equal(frozen.experiment.input.preview_fingerprint, partialPreview.preview_fingerprint);
+  assert.equal(frozen.jobs.length, 0);
+
+  const positiveRun = await freezeAndRun(origin, {
+    ...definition("wa-five-domain", 500),
+    id: "d".repeat(32),
+    name: "五域正例对账",
+  }, "e".repeat(32));
+  assert.equal(outcomeOf(positiveRun.reconciliation, "mes.quality.read_overview").outcome, "matched");
+  assert.equal(outcomeOf(positiveRun.reconciliation, "quality.rework.attempts").outcome, "matched");
+  assert.equal(outcomeOf(positiveRun.reconciliation, "mes.lean.read_overview").outcome, "matched");
+  assert.equal(outcomeOf(positiveRun.reconciliation, "mes.warehouse.read_inventory_cycle_count").outcome, "matched");
+  const publication = await (await fetch(origin + "/api/preheat/publication")).json();
+  const again = await (await fetch(origin + "/api/experiments/" + "d".repeat(32))).json();
+  assert.equal(again.jobs[0].job.minute, 500);
+  assert.deepEqual(again.jobs[0].reconciliation, positiveRun.reconciliation);
+  assert.deepEqual(await (await fetch(origin + "/api/preheat/publication")).json(), publication);
+
+  const empty = await freezeAndRun(origin, {
+    ...definition("wa-five-domain", 2),
+    id: "f".repeat(32),
+    name: "短窗无事件",
+  }, "1".repeat(32));
+  assert.equal(outcomeOf(empty.reconciliation, "mes.quality.read_overview").outcome, "no_events");
+  assert.equal(outcomeOf(empty.reconciliation, "quality.first_pass_yield").outcome, "no_events");
+  assert.equal(outcomeOf(empty.reconciliation, "mes.warehouse.read_inventory_cycle_count").outcome, "no_events");
+  assert.match(outcomeOf(empty.reconciliation, "quality.first_pass_yield").reason, /未知/);
+
+  const missingRun = await freezeAndRun(origin, {
+    ...definition("wa-no-stages@1", 36),
+    coverage: "partial",
+    id: "2".repeat(32),
+    name: "缺阶段对账",
+  }, "3".repeat(32));
+  assert.equal(outcomeOf(missingRun.reconciliation, "mes.lean.read_overview").outcome, "missing_facts");
+  assert.equal(outcomeOf(missingRun.reconciliation, "mes.quality.read_overview").outcome, "no_events");
 
   browser = await chromium.launch({executablePath: process.env.MOM_CHROMIUM || undefined});
   const page = await browser.newPage({viewport: {width: 1280, height: 900}});
@@ -142,8 +204,11 @@ try {
   await page.getByRole("button", {name: "冻结输入并创建"}).click();
   await page.getByRole("heading", {name: "五域预检界面", exact: true}).waitFor();
   await page.locator("#lab-frozen-preflight").getByText(/冻结预检版本/).waitFor();
+  await page.locator("#lab-selection").selectOption("d".repeat(32));
+  await page.locator("#lab-frozen-preflight").getByText(/mes.quality.read_overview · 匹配/).waitFor();
+  await page.locator("#lab-frozen-preflight").getByText(/quality.rework.attempts · 匹配/).waitFor();
   assert.equal(await (await fetch(origin + "/api/preheat/publication")).json(), null);
-  console.log("PASS: laboratory preflight covers five-domain readiness, partial coverage and stale preview rejection");
+  console.log("PASS: laboratory preflight covers readiness, post-run reconciliation, partial coverage and stale preview rejection");
 } finally {
   await browser?.close();
   lines.close();

@@ -265,10 +265,17 @@ async function loadDetail() {
     for (const item of input.preflight.items) {
       frozen.append(element("p", `${item.id} · ${item.status} · ${item.reason}`));
     }
-    const accepted = jobs.find(({job}) => job.phase === "accepted");
-    frozen.append(element("p", accepted
-      ? "已用冻结预检对照运行证据。窗口内没有对应事件时，该项保持需运行后确认或未知。"
-      : "尚无运行证据，预检结果保留到运行结束后对账。"));
+    const accepted = jobs.find(({job, reconciliation}) => job.phase === "accepted" && reconciliation?.items);
+    if (accepted) {
+      const labels = {matched:"匹配", no_events:"无事件", missing_facts:"缺事实"};
+      frozen.append(element("p", "已按冻结预检对照运行证据。"));
+      for (const item of accepted.reconciliation.items) {
+        frozen.append(element("p", `${item.id} · ${labels[item.outcome] ?? item.outcome} · ${item.reason}`));
+      }
+      frozen.append(element("p", accepted.reconciliation.note));
+    } else {
+      frozen.append(element("p", "尚无运行证据，预检结果保留到运行结束后对账。"));
+    }
     items.push(frozen);
   }
   const actions = element("div");
