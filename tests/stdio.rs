@@ -17612,6 +17612,145 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
 }
 
 #[tokio::test]
+async fn p25_30_site_world_subscribe_publishes_component_fault_and_repair() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("world-equipment-events.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let scenario = "wa-world-equipment-events";
+    let mut definition = wa_device_fault_definition(scenario);
+    definition["model_parameters"] = json!({"alarm_enabled": false});
+    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(8);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    definition["equipment_facts"] = json!({"devices":{
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,
+            "repair_delay":{"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2}}}
+    }});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+        "--production-start",
+        "2030-01-01T20:50:00Z",
+    ];
+    let (host, _host_child) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, scenario).await;
+    for minute in 1..=8 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id": run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let before = call(&host, "get_run", json!({"run_id": run})).await;
+    let repair = call(
+        &host,
+        "call_tool",
+        json!({
+            "run_id": run,
+            "name": "request_maintenance",
+            "authorization_ref": "approved-world-repair",
+            "arguments": {
+                "asset": "VMC-01",
+                "expected_cursor": before["cursor"],
+                "idempotency_key": "world-repair"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(repair["status"], "maintenance_requested", "{repair}");
+    for minute in 9..=12 {
+        let receipt = call(
+            &host,
+            "advance_to",
+            json!({"run_id": run, "target_minute": minute}),
+        )
+        .await;
+        assert_eq!(receipt["committed_minute"], minute, "{receipt}");
+    }
+    let committed = call(&host, "get_run", json!({"run_id": run})).await;
+
+    let world = connect_mes_world(&db, &run, &site).await;
+    let card = call(&world, "world.describe", json!({})).await;
+    let source = card["capabilities"]["source"]["instance"].as_str().unwrap();
+    let mut cursor = format!("{source}-0");
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        let page = call(
+            &world,
+            "world.subscribe",
+            json!({"cursor": cursor, "limit": 50}),
+        )
+        .await;
+        assert_eq!(page["ok"], true, "{page}");
+        let batch = page["events"].as_array().unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        events.extend(batch.iter().cloned());
+        let next = page["next_cursor"].as_str().unwrap().to_owned();
+        if next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    let stopped = events
+        .iter()
+        .find(|event| event["kind"] == "cnc_equipment_stopped")
+        .unwrap_or_else(|| panic!("public subscribe omitted the component fault: {events:?}"));
+    assert_eq!(stopped["payload"]["asset"], "VMC-01");
+    assert_eq!(stopped["payload"]["component_id"], "SPINDLE-01");
+    assert_eq!(stopped["payload"]["fault_type"], "wear");
+    assert_eq!(stopped["payload"].as_object().unwrap().len(), 4);
+    let started = events
+        .iter()
+        .find(|event| event["kind"] == "cnc_repair_started")
+        .expect("public subscribe omitted repair start");
+    let completed = events
+        .iter()
+        .find(|event| event["kind"] == "cnc_repair_completed")
+        .expect("public subscribe omitted repair completion");
+    assert_eq!(
+        started["payload"]["repair_id"],
+        completed["payload"]["repair_id"]
+    );
+    assert_eq!(completed["payload"]["damage_reset"], true);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["payload"].get("seed").is_none())
+    );
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id": run})).await["clock"],
+        committed["clock"]
+    );
+    assert_eq!(
+        call(
+            &world,
+            "world.query",
+            json!({"operation":"mes.equipment.read_overview","arguments":{}})
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+}
+
+#[tokio::test]
 async fn p25_31_equipment_dashboard_reads_committed_run_evidence() {
     const OVERVIEW: &str = "read_equipment_overview";
     const INTERVALS: &str = "read_equipment_state_intervals";

@@ -328,6 +328,12 @@ impl World {
         desktops: mom_mcp::mes_world::DesktopDomains,
     ) -> anyhow::Result<Self> {
         let site = scenarios.check_world_binding(&run)?;
+        // Site-bound public reads use the same bound event view as --world-read-run.
+        // Without that binding, component fault and repair events stay off the page
+        // even though the site card lists them.
+        if site.is_some() {
+            scenarios = scenarios.bind_read_only_run(Some(run.clone()))?;
+        }
         let analysis = reference_scope.is_some();
         anyhow::ensure!(
             !(analysis || equipment) || site.is_some(),

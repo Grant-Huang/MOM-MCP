@@ -2107,6 +2107,7 @@ spec = "acceptance/P25.md"
 features = ["F05", "F08", "F09", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_30_cnc_equipment_facts_replay_across_a_shift" }
+# 站点公开续读发布部件故障与维修的补充验收：p25_30_site_world_subscribe_publishes_component_fault_and_repair
 
 [[case]]
 id = "P25-31"

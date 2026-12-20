@@ -128,7 +128,7 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 |---|---|
 | `world.describe` | 返回协议版本、接入档位（`evented`）、对象类型（`work_order`）和快照一致性（`per_source`） |
 | `world.observe` | 按对象类型读取快照；先读事件游标再读业务数据，因此事件最多重复、不会遗漏，调用端按事件标识去重 |
-| `world.subscribe` | 按游标续读事件，空页也返回下一游标，游标对调用端不透明 |
+| `world.subscribe` | 按游标续读事件，空页也返回下一游标，游标对调用端不透明。站点绑定运行续读部件故障、维修和换型事件，字段与绑定只读通道一致 |
 
 ## 边界
 
