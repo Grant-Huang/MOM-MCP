@@ -159,6 +159,16 @@ fn validate_item(item_id: &str, unit: &str, quantity: &str) -> anyhow::Result<()
 }
 
 impl Calendar {
+    pub(crate) fn receipt_place(&self, schedule_id: &str) -> Option<(&str, &str, &str)> {
+        self.receipts.get(schedule_id).map(|receipt| {
+            (
+                receipt.item_id.as_str(),
+                receipt.unit.as_str(),
+                receipt.location.as_str(),
+            )
+        })
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
             !self.receipts.is_empty() || !self.replenishments.is_empty(),

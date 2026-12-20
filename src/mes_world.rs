@@ -572,6 +572,18 @@ pub fn extend_run_card(
                     "当前已提交水位上的首个缺料",
                     true
                 ),
+                field(
+                    "demand_buckets",
+                    "array",
+                    "按交期逐桶净算的确认在途、未覆盖需求和预计可用量",
+                    true
+                ),
+                field(
+                    "first_warning",
+                    "object",
+                    "预计可用量首次为负的交期、物料和工单",
+                    true
+                ),
                 field("gaps", "array", "缺少且未估算的证据", false)
             ]),
         );
