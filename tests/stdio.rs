@@ -27670,6 +27670,14 @@ async fn p25_79_posted_receipt_reversal_restores_confirmed_transit() {
         if reverse_minute == 9 {
             let (historical_window, historical) = read_raw(&reader, 8).await;
             assert_eq!(
+                historical_window["data"]["from_minute"], 0,
+                "{historical_window}"
+            );
+            assert_eq!(
+                historical_window["data"]["to_minute"], 8,
+                "{historical_window}"
+            );
+            assert_eq!(
                 historical_window["data"]["committed_minute"], 9,
                 "{historical_window}"
             );
