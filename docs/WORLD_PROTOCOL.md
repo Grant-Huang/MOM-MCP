@@ -167,7 +167,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
-部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@1`。该读取复用设备总览的可用率、性能和质量因子及分子分母，混合产品按标准时间加权。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
+部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@1`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
 
 部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品和班次若无对应事实，写入 `gaps`。查询不推进运行。
 

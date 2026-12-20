@@ -69,7 +69,7 @@ python3 scripts/start_mom_mcp.py \
 
 绑定运行可另开 `--world-lean-value-stream`，只读查询窗口内加工、排队、返工、换型和未分类时间，以及需求节拍、增值比和瓶颈证据。缺阶段事实不报零，零需求不计算节拍。默认 28 项卡片保持不变。 [价值流验收 P25-69](docs/acceptance/P25.md#价值流时间与需求节拍)
 
-绑定运行可另开 `--world-equipment-losses`，只读查询设备可用率、性能、质量、OEE、停机损失和未恢复故障。缺因子不报零，无预测模型不给出维护结论。 [设备损失验收 P25-70](docs/acceptance/P25.md#设备效率损失与故障恢复)
+绑定运行可另开 `--world-equipment-losses`，只读查询设备可用率、性能、质量、OEE、停机损失和未恢复故障。混合产品按各路线标准秒数乘完成数量加权。缺因子不报零，无预测模型不给出维护结论。 [设备损失验收 P25-70](docs/acceptance/P25.md#设备效率损失与故障恢复)
 
 绑定运行可另开 `--world-quality-yield`，只读查询缺陷 Pareto、DPU、DPMO、良率漏斗和可比工序 RTY。缺机会数不计算 DPMO，也不转换西格玛等级。默认 28 项卡片保持不变。 [质量良率验收 P25-71](docs/acceptance/P25.md#缺陷分布与过程良率)
 
