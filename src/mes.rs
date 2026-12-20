@@ -3871,6 +3871,7 @@ pub(crate) struct PlanningOrder {
     pub released_at: Option<u64>,
     pub qualified_at: Option<u64>,
     pub unqualified_at: Option<u64>,
+    pub on_final_inspection: bool,
 }
 
 pub(crate) struct WarehouseRaw {
@@ -4024,6 +4025,10 @@ pub(crate) fn planning_orders(
                 qualified_at: qualified.get(id.as_str()).copied(),
                 unqualified_at: unqualified.get(id.as_str()).copied(),
                 inspection: order.inspection,
+                on_final_inspection: setup.automatic_inspection.is_some()
+                    && order.work_centers.is_some()
+                    && order.step == 2
+                    && !matches!(order.phase, Phase::Planned | Phase::Cancelled),
                 id,
             }
         })

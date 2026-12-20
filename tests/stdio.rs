@@ -19811,6 +19811,141 @@ async fn p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope() {
 }
 
 #[tokio::test]
+async fn p25_68_shift_attainment_counts_finished_pending_inspection() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("shift-pending.sqlite");
+    let settings = dir.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-five-domain.json")).unwrap();
+    definition["scenario_id"] = json!("wa-shift-pending");
+    definition["planning_interventions"] = json!(true);
+    definition["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|device| device["work_center"] != "WA-VMC" || device["id"] == "VMC-01");
+    definition["equipment_facts"] = json!({"devices":{"VMC-01":{}}});
+    definition["analysis_plan"] = json!({
+        "shift_capacity":[{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
+            "product":"FRAME","routing_version":"route-1","demand_quantity":100,
+            "plan_version":"PLAN-100",
+            "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
+        }]
+    });
+    definition.as_object_mut().unwrap().remove("warehouse_plan");
+    definition["event_rules"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(1);
+    definition["manufacturing"]["automatic_inspection"]["duration_minutes"] = json!(2);
+    definition["manufacturing"]["automatic_inspection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reject_every");
+    definition["manufacturing"]["flow_evidence"] = json!({"version":1,"promise_lead_minutes":14});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-shift-pending").await;
+    let item = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"create_item",
+        "authorization_ref":"approve-product","arguments":{"item_id":"FRAME","base_unit":"each",
+            "expected_cursor":0,"idempotency_key":"product"}}),
+    )
+    .await;
+    assert_eq!(item["ok"], true, "{item}");
+    for minute in 1..=20 {
+        let advanced = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(advanced["committed_minute"], minute, "{advanced}");
+    }
+
+    let ledger: Value = {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        let data: String = connection
+            .query_row(
+                "SELECT json_extract(state,'$.flow_evidence') FROM mes_runs WHERE run=?1",
+                [run.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&data).unwrap()
+    };
+    let orders = ledger["orders"].as_object().unwrap();
+    let quantity = |key: &str| {
+        orders
+            .values()
+            .filter_map(|order| order[key]["quantity"].as_u64())
+            .sum::<u64>()
+    };
+    let promised = orders
+        .values()
+        .map(|order| order["promised_quantity"].as_u64().unwrap())
+        .sum::<u64>();
+    let ledger_pending = quantity("completed") - quantity("qualified");
+    assert_eq!(
+        (promised, quantity("qualified"), ledger_pending),
+        (100, 80, 10)
+    );
+
+    let flags = [site.as_slice(), &["--world-shift-attainment"]].concat();
+    let reader = connect_mes_world(&db, &run, &flags).await;
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let read = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.production.read_shift_attainment","arguments":{"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"}}),
+    )
+    .await;
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["data"]["plan_quantity"], 100.0);
+    assert_eq!(read["data"]["qualified_quantity"], 80.0);
+    assert_eq!(read["data"]["pending_inspection_quantity"], 10.0);
+    assert_eq!(read["data"]["attainment_rate"], 0.8);
+    assert_eq!(read["data"]["gap_quantity"], 20.0);
+    assert_eq!(
+        read["data"]["evidence"]["pending_inspection"],
+        "finished_without_pass_or_scrap"
+    );
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(before["clock"], after["clock"]);
+    assert_eq!(before["event_cursor"], after["event_cursor"]);
+}
+
+#[tokio::test]
 async fn p25_38_warehouse_calendar_replays_receipts_and_due_replenishment() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("warehouse-calendar.sqlite");

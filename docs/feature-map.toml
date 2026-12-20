@@ -2349,6 +2349,7 @@ spec = "acceptance/P25.md"
 features = ["F01", "F02", "F08", "F09", "F10"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope" }
+# 补充对照 p25_68_shift_attainment_counts_finished_pending_inspection：第 20 分钟账本待检 10 与读取待检一致。
 
 [[case]]
 id = "P25-60"
