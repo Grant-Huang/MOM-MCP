@@ -250,6 +250,9 @@ pub(crate) fn compose(
     if !returns.table_present {
         gaps.push("material_return_records_unavailable");
     }
+    if returns.history_unverified {
+        gaps.push("material_return_history_unverified");
+    }
     if returns.minute_missing {
         gaps.push("material_return_minute_unavailable");
     }
@@ -420,6 +423,7 @@ fn rework_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
 struct ReturnEdges {
     edges: Vec<Value>,
     table_present: bool,
+    history_unverified: bool,
     minute_missing: bool,
     location_missing: bool,
 }
@@ -452,15 +456,31 @@ fn return_commit_minute(
     .map_err(Into::into)
 }
 
+fn return_history_unverified(tx: &Transaction<'_>, run: &str) -> anyhow::Result<bool> {
+    if !table_present(tx, "stock_operation_return_recording")? {
+        return Ok(false);
+    }
+    let recorded: Option<i64> = tx
+        .query_row(
+            "SELECT recorded FROM stock_operation_return_recording WHERE run=?1",
+            [run],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(recorded != Some(1))
+}
+
 fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<ReturnEdges> {
     if !table_present(tx, "stock_operation_returns")? {
         return Ok(ReturnEdges {
             edges: Vec::new(),
             table_present: false,
+            history_unverified: false,
             minute_missing: false,
             location_missing: false,
         });
     }
+    let history_unverified = return_history_unverified(tx, run)?;
     let mut query = tx.prepare(
         "SELECT t.movement, r.work_order, i.operation, r.lot, r.reservation, t.quantity, s.unit,
                 COALESCE((SELECT m.destination FROM stock_whole_transfers m
@@ -539,6 +559,7 @@ fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<ReturnEdges> 
     Ok(ReturnEdges {
         edges,
         table_present: true,
+        history_unverified,
         minute_missing,
         location_missing,
     })

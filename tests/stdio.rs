@@ -28751,7 +28751,25 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
     assert_eq!(returns[0]["target"]["id"], "LOT-1");
     assert_eq!(returns[0]["status"], "active");
     assert_eq!(returns[0]["location"], "RAW-02");
-    assert!(returns[0]["occurred_minute"].as_u64().is_some(), "{page}");
+    assert_eq!(returns[0]["occurred_minute"], clock, "{page}");
+    assert_eq!(
+        returns[0]["occurred_minute"], page["data"]["committed_minute"],
+        "{page}"
+    );
+    assert!(returns[0].get("returned_cursor").is_none(), "{page}");
+    let returned_cursor: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT returned_cursor FROM stock_operation_returns WHERE movement='RET-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(
+        returns[0]["occurred_minute"],
+        json!(returned_cursor),
+        "{page}"
+    );
     assert!(
         page["data"]["gaps"]
             .as_array()
@@ -29006,6 +29024,309 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
             .any(|gap| gap == "material_return_records_unavailable"),
         "{missing}"
     );
+}
+
+#[tokio::test]
+async fn p25_74_return_location_stays_after_later_transfer() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("lot-genealogy-return-location.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "ASM-01", "QA-01"]).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-wip-split-merge.json")).unwrap();
+    definition["scenario_id"] = json!("cnc-genealogy-return-location");
+    definition["version"] = json!(1);
+    definition["warehouse_plan"] = json!({});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--scenario-tools"][..], &site].concat()).await;
+    let run = open(&host, "cnc-genealogy-return-location").await;
+    let invoke = async |name: &str, args| business(&host, &run, name, args).await;
+    let cursor = async || call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] = cursor().await;
+        args["idempotency_key"] = json!(key);
+        let result = invoke(name, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    let route = json!({
+        "machining":{"work_center":"MACH-01","predecessors":[]},
+        "assembly":{"work_center":"ASM-01","predecessors":["machining"]}
+    });
+    for (index, (name, args)) in [
+        ("create_item", json!({"item_id":"FRAME","base_unit":"each"})),
+        ("create_item", json!({"item_id":"WIRE","base_unit":"m"})),
+        (
+            "create_item_revision",
+            json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+        ),
+        (
+            "create_item_revision",
+            json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+        ),
+        (
+            "create_bom_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_bom_components",
+            json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":2,"unit":"m"}}}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"bom","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_route_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_route_operations",
+            json!({"item_id":"FRAME","revision":1,"operations":route}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"route","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}}),
+        ),
+        (
+            "activate_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        apply(name, &format!("setup-{index}"), args).await;
+    }
+    let mut release = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let readiness = invoke("get_release_readiness", release.clone()).await;
+    assert_eq!(readiness["ready"], true, "{readiness}");
+    release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    apply("release_work_order", "release", release).await;
+    apply(
+        "create_receipt",
+        "receipt",
+        json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+    )
+    .await;
+    apply(
+        "assign_receipt_tracking",
+        "track",
+        json!({"receipt_id":"RC-1","lot_id":"LOT-1","supplier_lot":"SUP","location":"RAW-02"}),
+    )
+    .await;
+    apply("post_receipt", "post", json!({"receipt_id":"RC-1"})).await;
+    apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    apply(
+        "reserve_material",
+        "reserve",
+        json!({"reservation_id":"RS-1","work_order":"WO-1","lot_id":"LOT-1","quantity":"1.5"}),
+    )
+    .await;
+    apply("pick_material", "pick", json!({"reservation_id":"RS-1"})).await;
+    apply(
+        "issue_material_to_operation",
+        "issue",
+        json!({"reservation_id":"RS-1","operation":"machining"}),
+    )
+    .await;
+    apply(
+        "return_unused_material",
+        "return",
+        json!({"reservation_id":"RS-1","movement_id":"RET-1","quantity":"1.5","reason":"unused"}),
+    )
+    .await;
+    let genealogy_client = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let query = async |arguments| {
+        call(
+            &genealogy_client,
+            "world.query",
+            json!({"operation":"mes.quality.read_lot_genealogy","arguments":arguments}),
+        )
+        .await
+    };
+    let clock = call(&host, "get_run", json!({"run_id":run})).await["clock"].clone();
+    let page = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    assert_eq!(page["ok"], true, "{page}");
+    let returns: Vec<_> = page["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["kind"] == "material_return")
+        .collect();
+    assert_eq!(returns.len(), 1, "{page}");
+    assert_eq!(returns[0]["location"], "RAW-02", "{page}");
+    assert_eq!(returns[0]["occurred_minute"], clock, "{page}");
+    apply(
+        "create_stock_transfer",
+        "draft-move",
+        json!({"transfer_id":"TR-1","lot_id":"LOT-1","source_location":"RAW-02","destination_location":"RAW-01","reason":"reposition after return"}),
+    )
+    .await;
+    apply(
+        "post_stock_transfer",
+        "post-move",
+        json!({"transfer_id":"TR-1"}),
+    )
+    .await;
+    assert_eq!(
+        invoke("get_lot", json!({"lot_id":"LOT-1"})).await["lot"]["location"],
+        "RAW-01"
+    );
+    let moved = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    let moved_returns: Vec<_> = moved["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["kind"] == "material_return")
+        .collect();
+    assert_eq!(moved_returns.len(), 1, "{moved}");
+    assert_eq!(moved_returns[0]["location"], "RAW-02", "{moved}");
+    assert_eq!(moved_returns[0]["occurred_minute"], clock, "{moved}");
+    let (foreign, _foreign) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let denied = call(&foreign, "get_run", json!({"run_id":run})).await;
+    assert_eq!(denied["code"], "RUN_NOT_FOUND", "{denied}");
+    let denied_text = denied.to_string();
+    for id in ["SITE-A", "LOT-1", "RET-1", "RAW-02"] {
+        assert!(!denied_text.contains(id), "{denied}");
+    }
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "DELETE FROM warehouse_commit_minutes WHERE run=?1",
+            [run.as_str().unwrap()],
+        )
+        .unwrap();
+    let minute_missing = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    let minute_return = minute_missing["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "material_return")
+        .unwrap();
+    assert!(
+        minute_return["occurred_minute"].is_null(),
+        "{minute_missing}"
+    );
+    assert!(
+        minute_missing["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "material_return_minute_unavailable"),
+        "{minute_missing}"
+    );
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE stock_receipts SET location=NULL WHERE lot='LOT-1'",
+            [],
+        )
+        .unwrap();
+    let location_missing = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    let location_return = location_missing["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "material_return")
+        .unwrap();
+    assert!(location_return["location"].is_null(), "{location_missing}");
+    assert!(
+        location_missing["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "material_return_location_unavailable"),
+        "{location_missing}"
+    );
+    let ledger = rusqlite::Connection::open(&db).unwrap();
+    ledger
+        .execute("DROP TABLE stock_operation_returns", [])
+        .unwrap();
+    ledger
+        .execute("DROP TABLE IF EXISTS stock_operation_return_recording", [])
+        .unwrap();
+    drop(ledger);
+    let (reopened, _reopened) =
+        connect_with_flags(&db, "0", &[&["--scenario-tools"][..], &site].concat()).await;
+    let reopened_world = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let upgraded = call(
+        &reopened_world,
+        "world.query",
+        json!({"operation":"mes.quality.read_lot_genealogy","arguments":{"lot_id":"LOT-1","limit":100}}),
+    )
+    .await;
+    assert_eq!(upgraded["ok"], true, "{upgraded}");
+    assert!(
+        upgraded["data"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge["kind"] != "material_return"),
+        "{upgraded}"
+    );
+    assert!(
+        upgraded["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "material_return_history_unverified"),
+        "{upgraded}"
+    );
+    let _ = reopened;
 }
 
 #[tokio::test]
