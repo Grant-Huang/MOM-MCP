@@ -27418,6 +27418,339 @@ async fn p25_79_inventory_operations_net_confirmed_transit_before_receipt() {
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after["committed_minute"], before["committed_minute"]);
     assert_eq!(after["cursor"], before["cursor"]);
+    for minute in 6..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before_rejected = call(&host, "get_run", json!({"run_id":run})).await;
+    let rejected = call(
+        &enabled,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":8,"item_id":"WA-RAW"}}),
+    )
+    .await;
+    assert_eq!(rejected["ok"], true, "{rejected}");
+    let rejected_raw = rejected["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["location"] == "RAW-01")
+        .unwrap();
+    assert_eq!(rejected_raw["received"], "0", "{rejected_raw}");
+    assert_eq!(rejected_raw["confirmed_in_transit"], "6", "{rejected_raw}");
+    let after_rejected = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(
+        after_rejected["committed_minute"],
+        before_rejected["committed_minute"]
+    );
+    assert_eq!(after_rejected["cursor"], before_rejected["cursor"]);
+}
+
+#[tokio::test]
+async fn p25_79_posted_receipt_reversal_restores_confirmed_transit() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    let definition_centers: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    let centers: Vec<_> = definition_centers["production_flow"]["work_centers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|center| center["id"].as_str().unwrap())
+        .collect();
+    configure_site_a_with_receipt_policy(settings, &centers, Some(false)).await;
+
+    let prepare_definition = |scenario_id: &str| {
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+        definition["scenario_id"] = json!(scenario_id);
+        definition["receipt_reversals"] = json!(true);
+        definition["manufacturing"]["initial_stock"] = json!(10);
+        for capability in [
+            "create_item",
+            "create_item_revision",
+            "activate_revision",
+            "reverse_inventory_movement",
+        ] {
+            definition["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(capability));
+        }
+        definition["warehouse_plan"] = json!({
+            "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+        });
+        definition["warehouse_calendar"] = json!({
+            "receipts":{"RAW":{"item_id":"WA-RAW","quantity":"6","unit":"each","location":"RAW-01",
+                "first_day":0,"last_day":0,"minute_of_day":8,
+                "purchase":{"supplier":"SUP-A","lead_minutes":3,"first_each":2,"balance_delay":4,"defective_each":0}}}
+        });
+        definition["analysis_plan"] =
+            json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":20}]}});
+        definition["event_rules"] = json!([
+            {"event":"work_order_arrival","repeat":false,
+                "delay":{"distribution":"uniform","min_minutes":40.1,"max_minutes":40.2}}
+        ]);
+        definition
+    };
+
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let read_raw = async |reader: &RunningService<RoleClient, ()>, to_minute: u64| {
+        let result = call(
+            reader,
+            "world.query",
+            json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":to_minute,"item_id":"WA-RAW"}}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        let raw = result["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["location"] == "RAW-01")
+            .unwrap()
+            .clone();
+        (result, raw)
+    };
+
+    let run_posted = async |db: &Path, scenario_id: &str, reverse_minute: u64| {
+        assert!(
+            register_definition(db, prepare_definition(scenario_id))
+                .status
+                .success()
+        );
+        let (host, _host) =
+            connect_with_flags(db, "0", &[&["--world-execute"][..], &site].concat()).await;
+        let run = open(&host, scenario_id).await;
+        let cursor =
+            async || call(&host, "get_run", json!({"run_id": run})).await["cursor"].clone();
+        let apply = async |name: &str, key: &str, mut args: Value| {
+            args["idempotency_key"] = json!(key);
+            args["expected_cursor"] = cursor().await;
+            let result = call(
+                &host,
+                "call_tool",
+                json!({"run_id": run, "name": name, "authorization_ref": key, "arguments": args}),
+            )
+            .await;
+            assert_eq!(result["ok"], true, "{name}: {result}");
+            result
+        };
+        apply(
+            "create_item",
+            "item",
+            json!({"item_id":"WA-RAW","base_unit":"each"}),
+        )
+        .await;
+        apply(
+            "create_item_revision",
+            "rev",
+            json!({"item_id":"WA-RAW","revision":1,"name":"Raw"}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act",
+            json!({"revision_type":"item","item_id":"WA-RAW","revision":1}),
+        )
+        .await;
+        for minute in 1..=5 {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+        let reader = connect_mes_world(
+            db,
+            &run,
+            &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+        )
+        .await;
+        let (_, committed) = read_raw(&reader, 5).await;
+        assert_eq!(committed["confirmed_in_transit"], "6", "{committed}");
+        let before_receipt = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WA-RAW","revision":1,"location":"RAW-01"}}),
+        )
+        .await;
+        for minute in 6..=8 {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+        let (posted_page, posted) = read_raw(&reader, 8).await;
+        assert_eq!(posted_page["data"]["committed_minute"], 8, "{posted_page}");
+        assert_eq!(posted["confirmed_in_transit"], "4", "{posted}");
+        let posted_balance = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WA-RAW","revision":1,"location":"RAW-01"}}),
+        )
+        .await;
+        assert_eq!(posted_balance["ok"], true, "{posted_balance}");
+        let before_on_hand = before_receipt["balance"]["on_hand"]
+            .as_str()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        let posted_on_hand = posted_balance["balance"]["on_hand"]
+            .as_str()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert_eq!(posted_on_hand, before_on_hand + 2.0, "{posted_balance}");
+        if reverse_minute == 9 {
+            let ack = call(&host, "advance_to", json!({"run_id":run,"target_minute":9})).await;
+            assert_eq!(ack["committed_minute"], 9, "{ack}");
+            let (_, still_posted) = read_raw(&reader, 9).await;
+            assert_eq!(still_posted["confirmed_in_transit"], "4", "{still_posted}");
+        }
+        let movements = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"list_inventory_movements","arguments":{"movement_type":"receipt","item_id":"WA-RAW"}}),
+        )
+        .await;
+        let receipt_id = movements["movements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["quantity"] == "2")
+            .unwrap()["receipt_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let reverse_cursor = cursor().await;
+        let reversed = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-cal","arguments":{
+                "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-CAL",
+                "reason":"incorrect receipt","expected_cursor":reverse_cursor,"idempotency_key":"reverse-cal"
+            }}),
+        )
+        .await;
+        assert_eq!(reversed["ok"], true, "{reversed}");
+        let clock = call(&host, "get_run", json!({"run_id":run})).await;
+        let (current_page, current) = read_raw(&reader, reverse_minute).await;
+        assert_eq!(
+            current_page["data"]["committed_minute"], clock["clock"],
+            "{current_page}"
+        );
+        assert_eq!(current["confirmed_in_transit"], "6", "{current}");
+        let after_balance = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WA-RAW","revision":1,"location":"RAW-01"}}),
+        )
+        .await;
+        assert_eq!(
+            after_balance["balance"]["on_hand"], before_receipt["balance"]["on_hand"],
+            "{after_balance}"
+        );
+        if reverse_minute == 9 {
+            let (historical_window, historical) = read_raw(&reader, 8).await;
+            assert_eq!(
+                historical_window["data"]["from_minute"], 0,
+                "{historical_window}"
+            );
+            assert_eq!(
+                historical_window["data"]["to_minute"], 8,
+                "{historical_window}"
+            );
+            assert_eq!(
+                historical_window["data"]["committed_minute"], 9,
+                "{historical_window}"
+            );
+            assert_eq!(
+                historical["confirmed_in_transit"], "6",
+                "minute-8 window after minute-9 reversal uses current known posted receipts, not the original minute-8 snapshot: {historical}"
+            );
+            assert_eq!(
+                historical["confirmed_in_transit"],
+                current["confirmed_in_transit"]
+            );
+        }
+        let retry = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-cal","arguments":{
+                "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-CAL",
+                "reason":"incorrect receipt","expected_cursor":reverse_cursor,"idempotency_key":"reverse-cal"
+            }}),
+        )
+        .await;
+        assert_eq!(retry["ok"], true, "{retry}");
+        let again_cursor = cursor().await;
+        let again = call(
+            &host,
+            "call_tool",
+            json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-cal-again","arguments":{
+                "movement_type":"receipt","movement_id":receipt_id,"reversal_id":"REV-CAL-2",
+                "reason":"incorrect receipt","expected_cursor":again_cursor,"idempotency_key":"reverse-cal-again"
+            }}),
+        )
+        .await;
+        assert_eq!(again["code"], "RECEIPT_ALREADY_REVERSED", "{again}");
+        let status = call(&host, "get_run", json!({"run_id":run})).await;
+        let saved = call(
+            &host,
+            "save_snapshot",
+            json!({
+                "run_id":run,
+                "expected_committed_minute":status["clock"],
+                "expected_event_cursor":status["event_cursor"],
+                "expected_business_cursor":status["cursor"],
+                "idempotency_key":"transit-reverse"
+            }),
+        )
+        .await;
+        assert_eq!(saved["ok"], true, "{saved}");
+        let restored = call(
+            &host,
+            "open_from_snapshot",
+            json!({"snapshot_id":saved["snapshot_id"],"idempotency_key":"transit-restore"}),
+        )
+        .await;
+        assert_eq!(restored["ok"], true, "{restored}");
+        let restored_reader = connect_mes_world(
+            db,
+            &restored["run_id"],
+            &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+        )
+        .await;
+        let (_, replayed) = read_raw(&restored_reader, reverse_minute).await;
+        assert_eq!(replayed["confirmed_in_transit"], "6", "{replayed}");
+        let before_read = call(&host, "get_run", json!({"run_id":run})).await;
+        let _ = read_raw(&reader, reverse_minute).await;
+        let after_read = call(&host, "get_run", json!({"run_id":run})).await;
+        assert_eq!(after_read["clock"], before_read["clock"]);
+        assert_eq!(after_read["cursor"], before_read["cursor"]);
+    };
+
+    let same_db = directory.path().join("transit-same-minute.sqlite");
+    run_posted(&same_db, "wa-transit-same", 8).await;
+    let later_db = directory.path().join("transit-later-minute.sqlite");
+    run_posted(&later_db, "wa-transit-later", 9).await;
 }
 
 #[tokio::test]

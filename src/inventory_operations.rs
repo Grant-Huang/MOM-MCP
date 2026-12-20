@@ -165,6 +165,7 @@ pub(crate) fn compose(
         location,
         &[],
         None,
+        None,
     )
 }
 
@@ -178,9 +179,8 @@ fn schedule_of(lot_id: &str) -> Option<&str> {
 
 fn lot_matches(lot_id: &str, supplier_lot: &str) -> bool {
     lot_id == supplier_lot
-        || lot_id
-            .strip_prefix(supplier_lot)
-            .is_some_and(|suffix| suffix.starts_with('-'))
+        || lot_id == format!("{supplier_lot}-B")
+        || lot_id == format!("{supplier_lot}-H")
 }
 
 struct Transit {
@@ -195,15 +195,25 @@ fn confirmed_transit(
     events: &[mom_des::Event],
     calendar: Option<&crate::warehouse_calendar::Calendar>,
     clock: u64,
+    posted: Option<&BTreeMap<String, i64>>,
 ) -> Vec<Transit> {
     let mut received: BTreeMap<String, i64> = BTreeMap::new();
     let mut commitments = Vec::new();
     let mut delays = Vec::new();
+    if let Some(posted) = posted {
+        received.extend(
+            posted
+                .iter()
+                .map(|(lot, quantity)| (lot.clone(), *quantity)),
+        );
+    }
     for event in events
         .iter()
         .filter(|event| event.kind == crate::warehouse_calendar::EVENT && event.minute <= clock)
     {
-        if let Some(rows) = event.payload["receipts"].as_array() {
+        if posted.is_none()
+            && let Some(rows) = event.payload["receipts"].as_array()
+        {
             for row in rows {
                 let Some(lot) = row["lot_id"].as_str() else {
                     continue;
@@ -370,8 +380,9 @@ pub(crate) fn compose_with(
     location: Option<&str>,
     events: &[mom_des::Event],
     calendar: Option<&crate::warehouse_calendar::Calendar>,
+    posted: Option<&BTreeMap<String, i64>>,
 ) -> Value {
-    let transit = confirmed_transit(events, calendar, clock);
+    let transit = confirmed_transit(events, calendar, clock, posted);
     let transit_known = !transit.is_empty();
     let (demands, demand_incomplete) = demand_lines(readiness, item_id);
     let demand_known = location.is_none() && !demand_incomplete && readiness["items"].is_array();
@@ -988,6 +999,7 @@ mod tests {
             None,
             &events,
             Some(&calendar),
+            None,
         );
         assert_eq!(result["items"][0]["available"], "6");
         assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
@@ -1056,6 +1068,7 @@ mod tests {
             None,
             &events,
             None,
+            None,
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "3");
         assert_eq!(result["demand_buckets"][0]["minute"], 9);
@@ -1065,6 +1078,190 @@ mod tests {
         assert_eq!(result["demand_buckets"][1]["projected_available"], "-1");
         assert_eq!(result["first_warning"]["minute"], 9);
         assert_eq!(result["first_warning"]["work_orders"][0], "WO-2");
+    }
+
+    #[test]
+    fn rejected_receipt_event_stays_in_transit_until_posted() {
+        let events = [
+            mom_des::Event {
+                cursor: 1,
+                minute: 5,
+                kind: crate::warehouse_calendar::EVENT.into(),
+                payload: json!({
+                    "commitments": [{
+                        "supplier": "SUP-A",
+                        "supplier_lot": "IN-RAW-D0",
+                        "item_id": "WA-RAW",
+                        "quantity": "6",
+                        "unit": "each",
+                        "due_minute": 8
+                    }]
+                }),
+            },
+            mom_des::Event {
+                cursor: 2,
+                minute: 8,
+                kind: crate::warehouse_calendar::EVENT.into(),
+                payload: json!({
+                    "receipts": [{
+                        "schedule_id": "RAW",
+                        "item_id": "WA-RAW",
+                        "lot_id": "IN-RAW-D0",
+                        "quantity": "2",
+                        "unit": "each",
+                        "location": "RAW-01"
+                    }]
+                }),
+            },
+        ];
+        let calendar = purchase_calendar();
+        let posted = BTreeMap::new();
+        let result = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&posted),
+        );
+        assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
+        assert_eq!(result["items"][0]["received"], "0");
+        let mut posted = BTreeMap::new();
+        posted.insert("IN-RAW-D0".into(), 2_000);
+        let posted_result = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&posted),
+        );
+        assert_eq!(posted_result["items"][0]["confirmed_in_transit"], "4");
+    }
+
+    #[test]
+    fn posted_receipt_deducts_only_its_own_purchase_commitment() {
+        let split_events = [mom_des::Event {
+            cursor: 1,
+            minute: 5,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "commitments": [{
+                    "supplier": "SUP-A",
+                    "supplier_lot": "IN-RAW-D0",
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "due_minute": 8
+                }]
+            }),
+        }];
+        let mut split_posted = BTreeMap::new();
+        split_posted.insert("IN-RAW-D0".into(), 2_000);
+        split_posted.insert("IN-RAW-D0-B".into(), 4_000);
+        let split = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &split_events,
+            Some(&purchase_calendar()),
+            Some(&split_posted),
+        );
+        assert_eq!(split["items"][0]["confirmed_in_transit"], "0");
+
+        let calendar: crate::warehouse_calendar::Calendar = serde_json::from_value(json!({
+            "receipts": {
+                "RAW": {
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "location": "RAW-01",
+                    "first_day": 0,
+                    "last_day": 0,
+                    "minute_of_day": 8,
+                    "purchase": {
+                        "supplier": "SUP-A",
+                        "lead_minutes": 3,
+                        "first_each": 2,
+                        "balance_delay": 4,
+                        "defective_each": 0
+                    }
+                },
+                "RAW-D0": {
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "location": "RAW-01",
+                    "first_day": 0,
+                    "last_day": 0,
+                    "minute_of_day": 8,
+                    "purchase": {
+                        "supplier": "SUP-A",
+                        "lead_minutes": 3,
+                        "first_each": 2,
+                        "balance_delay": 4,
+                        "defective_each": 0
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let events = [mom_des::Event {
+            cursor: 1,
+            minute: 5,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "commitments": [
+                    {
+                        "supplier": "SUP-A",
+                        "supplier_lot": "IN-RAW-D0",
+                        "item_id": "WA-RAW",
+                        "quantity": "6",
+                        "unit": "each",
+                        "due_minute": 8
+                    },
+                    {
+                        "supplier": "SUP-A",
+                        "supplier_lot": "IN-RAW-D0-D0",
+                        "item_id": "WA-RAW",
+                        "quantity": "6",
+                        "unit": "each",
+                        "due_minute": 8
+                    }
+                ]
+            }),
+        }];
+        let mut posted = BTreeMap::new();
+        posted.insert("IN-RAW-D0-D0".into(), 2_000);
+        let result = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&posted),
+        );
+        assert_eq!(result["items"][0]["confirmed_in_transit"], "10");
     }
 
     #[test]
