@@ -1,0 +1,30 @@
+chain,issue,check,layer,sha,status,detail
+3-4-manufacturing-energy,,C3-1 attainment card 29 with contract,generation+query,5ce431c52c05,PASS,cards=29 produces=shift_attainment@1
+3-4-manufacturing-energy,,C3-2 registered plan quantity 100 returned,generation+query,5ce431c52c05,PASS,plan=100.0 version=PLAN-100 qualified=-0.0
+3-4-manufacturing-energy,,C3-3b pending-inspection evidence contract (#520),generation+query,5ce431c52c05,PASS,"evidence={""hourly_plan"": ""not_registered"", ""pending_inspection"": ""finished_without_pass_or_scrap"", ""plan"": ""registered_shift_capacity"", ""qualified"": ""finished_output_or_ pending_field=True"
+3-4-manufacturing-energy,,C3-3 attainment arithmetic internally consistent,generation+query,5ce431c52c05,PASS,rate=-0.0 expected=0.0 gap=100.0 qualified=-0.0
+3-4-manufacturing-energy,,C3-4 no acceptance evidence keeps OTIF null,generation+query,5ce431c52c05,PASS,otif=None
+3-4-manufacturing-energy,,"C3-5 deterministic read, run not advanced",generation+query,5ce431c52c05,PASS,two identical calls
+3-4-manufacturing-energy,,C3-6 zero plan returns no attainment rate,generation+query,5ce431c52c05,PASS,plan=0.0 rate=None
+3-4-manufacturing-energy,,C3-7 no shift capacity -> not_connected and unsupported,generation+query,5ce431c52c05,PASS,status=not_connected code=UNSUPPORTED_CAPABILITY
+3-4-manufacturing-energy,,"C3-8 default 28 cards, direct call rejected",generation+query,5ce431c52c05,PASS,cards=28 code=UNSUPPORTED_CAPABILITY
+3-4-manufacturing-energy,,C3-12 value stream card 29 with contract,generation+query,5ce431c52c05,PASS,cards=29 produces=lean_value_stream@1
+3-4-manufacturing-energy,,C3-13 takt 420/210 = 2.0 computed,generation+query,5ce431c52c05,PASS,takt=2.0 status=computed
+3-4-manufacturing-energy,,C3-13b frozen changeover facts reported,generation+query,5ce431c52c05,PASS,"changeovers=[{""equipment_id"": ""VMC-03"", ""from_part_number"": ""PART-A"", ""minutes"": 2, ""next_work_order"": null, ""previous_work_order"": null, ""to_part_number"": ""PART-B""}] minutes=2"
+3-4-manufacturing-energy,,C3-15 internal/external classification null with gaps,generation+query,5ce431c52c05,PASS,"internal=None external=None gaps=['handling_minutes', 'changeover_internal_external', 'product_family', 'value_add_rule', 'changeover_work_order_pair']"
+3-4-manufacturing-energy,,C3-14 zero demand keeps takt null,generation+query,5ce431c52c05,PASS,takt=None
+3-4-manufacturing-energy,,C3-16 deterministic read,generation+query,5ce431c52c05,PASS,
+3-4-manufacturing-energy,,C3-17 no stage facts -> not_connected and unsupported,generation+query,5ce431c52c05,PASS,status=not_connected code=UNSUPPORTED_CAPABILITY
+3-4-manufacturing-energy,,C3-9 losses card with contract,generation+query,5ce431c52c05,PASS,cards=29
+3-4-manufacturing-energy,,C3-10 OEE equals product of present factors else null,generation+query,5ce431c52c05,PASS,av=0.3333333333333333 pe=None qu=None oee=None
+3-4-manufacturing-energy,,C3-11 fault counts additive across adjacent windows,generation+query,5ce431c52c05,PASS,"[0,3)=None [3,6)=None [0,6)=None"
+3-4-manufacturing-energy,,C4-1 energy and series cards with contracts,generation+query,5ce431c52c05,PASS,cards=30 energy=energy_efficiency@1 series=process_series@1
+3-4-manufacturing-energy,,"C4-2 window energy 4 kWh after reset, child meter unallocated",generation+query,5ce431c52c05,PASS,energy=4.0 child=4.0
+3-4-manufacturing-energy,,C4-3 no qualified output in window keeps unit consumption null,generation+query,5ce431c52c05,PASS,unit=None
+3-4-manufacturing-energy,,C4-4 unknown equipment rejected,generation+query,5ce431c52c05,PASS,code=INVALID_ARGUMENT
+3-4-manufacturing-energy,,C4-5 series integration matches metered energy,generation+query,5ce431c52c05,PASS,"samples=[{'interpolated': False, 'minute': 1, 'peak': 60.0, 'quality': 'good', 'unit': 'kW', 'value': 60.0}, {'interpolated': False, 'minute': 2, 'peak': 60.0, 'quality': 'good', 'unit': 'kW', 'value': 60.0}, {'interpolated': False, 'minute': 3, 'peak': 60.0, 'quality': 'good', 'unit': 'kW', 'value': 60.0}, {'interpolated': False, 'minute': 4, 'peak': 60.0, 'quality': 'good', 'unit': 'kW', 'value': 60.0}]... integrated_kwh=4.0"
+3-4-manufacturing-energy,,"C4-6 samples committed-only, no interpolation",generation+query,5ce431c52c05,PASS,"interpolated flags=[False, False, False, False] values=[60.0, 60.0, 60.0, 60.0]"
+3-4-manufacturing-energy,,C4-7 unknown point rejected,generation+query,5ce431c52c05,PASS,code=INVALID_ARGUMENT
+3-4-manufacturing-energy,,"C4-8 deterministic read, run not advanced",generation+query,5ce431c52c05,PASS,two identical calls
+3-4-manufacturing-energy,,C4-9 no sampling config -> not_connected and unsupported,generation+query,5ce431c52c05,PASS,status=not_connected code=UNSUPPORTED_CAPABILITY
+3-4-manufacturing-energy,,"C4-10 default 28 cards, direct call rejected",generation+query,5ce431c52c05,PASS,cards=28 code=UNSUPPORTED_CAPABILITY
