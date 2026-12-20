@@ -31,6 +31,17 @@ pub(crate) fn start_in_window(start: u64, from: u64, to: u64) -> bool {
     (from..to).contains(&start)
 }
 
+pub(crate) fn weighted_ideal_seconds(parts: &Value) -> Option<f64> {
+    let parts = parts.as_array()?;
+    let mut total = 0.0;
+    for part in parts {
+        let quantity = part["quantity"].as_u64()? as f64;
+        let seconds = part["standard_seconds_per_unit"].as_f64()?;
+        total += quantity * seconds;
+    }
+    Some(total)
+}
+
 pub(crate) fn compose_device(
     item: &Value,
     from: u64,
@@ -48,7 +59,9 @@ pub(crate) fn compose_device(
     };
     let planned = efficiency["planned_minutes"].as_u64();
     let operating = efficiency["operating_minutes"].as_u64();
-    let ideal_seconds = efficiency["ideal_production_seconds"].as_f64();
+    let standard_time_parts = efficiency["standard_time_parts"].clone();
+    let ideal_seconds = weighted_ideal_seconds(&standard_time_parts)
+        .or_else(|| efficiency["ideal_production_seconds"].as_f64());
     let inspected = efficiency["inspected_quantity"].as_u64();
     let passed = efficiency["first_pass_quantity"].as_u64();
     let states = &item["states"]["minutes"];
@@ -136,6 +149,7 @@ pub(crate) fn compose_device(
             "value": performance,
             "ideal_production_seconds": ideal_seconds,
             "operating_minutes": operating,
+            "standard_time_parts": standard_time_parts,
         },
         "quality": {
             "value": quality,
@@ -144,6 +158,7 @@ pub(crate) fn compose_device(
         },
         "oee": oee,
         "weighting": "standard_time",
+        "standard_time_parts": standard_time_parts,
         "losses": {
             "fault_minutes": fault,
             "repair_minutes": repair,
@@ -307,5 +322,74 @@ mod tests {
         let above = compose_device(&item, 0, 100, Some(1), Some("v1"));
         assert!(above["losses"]["micro_stop"]["minutes"].is_null());
         assert_eq!(below["recovered"][0]["repair_labor_minutes"], Value::Null);
+    }
+
+    #[test]
+    fn mixed_route_standard_seconds_weight_speed_loss_and_residual() {
+        let parts = json!([
+            {
+                "route_version": "route-1",
+                "quantity": 10,
+                "standard_seconds_per_unit": 30.0,
+                "ideal_seconds": 300.0
+            },
+            {
+                "route_version": "route-2",
+                "quantity": 5,
+                "standard_seconds_per_unit": 60.0,
+                "ideal_seconds": 300.0
+            }
+        ]);
+        let ideal = 10.0 * 30.0 + 5.0 * 60.0;
+        assert_eq!(weighted_ideal_seconds(&parts), Some(ideal));
+        let operating = 15_u64;
+        let planned = 20_u64;
+        let performance = ideal / (operating as f64 * 60.0);
+        let item = json!({
+            "equipment_id": "VMC-01",
+            "efficiency": {
+                "availability": operating as f64 / planned as f64,
+                "performance": performance,
+                "quality": 0.95,
+                "planned_minutes": planned,
+                "operating_minutes": operating,
+                "ideal_production_seconds": ideal,
+                "standard_time_parts": parts,
+                "inspected_quantity": 20,
+                "first_pass_quantity": 19
+            },
+            "states": {"minutes": {
+                "fault": 2,
+                "repair": 1,
+                "changeover": 0,
+                "planned_stop": 0,
+                "idle": 2
+            }},
+            "reliability": {
+                "faults": [],
+                "planned_fault_overlap_minutes": 0,
+                "mtbf_minutes": null,
+                "mttr_minutes": null
+            }
+        });
+        let result = compose_device(&item, 0, 20, None, None);
+        assert_eq!(result["weighting"], "standard_time");
+        assert_eq!(result["performance"]["ideal_production_seconds"], ideal);
+        assert_eq!(
+            result["standard_time_parts"][0]["ideal_seconds"]
+                .as_f64()
+                .unwrap()
+                + result["standard_time_parts"][1]["ideal_seconds"]
+                    .as_f64()
+                    .unwrap(),
+            ideal
+        );
+        assert!((result["performance"]["value"].as_f64().unwrap() - performance).abs() < 1e-12);
+        assert_eq!(result["losses"]["speed_loss_minutes"], 5.0);
+        assert_eq!(result["availability_loss_minutes"], 5);
+        assert_eq!(result["classified_stop_minutes"], 3);
+        assert_eq!(result["losses"]["unallocated_minutes"], 2);
+        let expected_oee = (operating as f64 / planned as f64) * performance * 0.95;
+        assert!((result["oee"].as_f64().unwrap() - expected_oee).abs() < 1e-12);
     }
 }

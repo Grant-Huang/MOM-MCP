@@ -3206,6 +3206,7 @@ impl Scenarios {
                             "event_position":read_events});
                     }
                     data["time_context"] = context;
+                    crate::equipment_analysis::hide_standard_time_parts(&mut data);
                     data
                 })
             })

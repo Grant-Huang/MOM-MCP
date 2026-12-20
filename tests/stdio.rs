@@ -26463,17 +26463,37 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
 
     let mut definition = wa_device_fault_definition("wa-equipment-losses");
     definition["model_parameters"] = json!({"alarm_enabled":false});
-    definition["manufacturing"]["initial_stock"] = json!(20);
+    definition["manufacturing"]["initial_stock"] = json!(40);
     definition["event_rules"][0]["delay"] =
         json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
     let short_delay = json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
+    let later_failure = json!({"distribution":"uniform","min_minutes":16.1,"max_minutes":16.2});
     definition["equipment_facts"] = json!({"devices":{
-        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,"repair_delay":short_delay}},
-        "VMC-02":{"component":{"id":"SPINDLE-02","random_failure_delay":short_delay,"repair_delay":short_delay}},
+        "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":18,"repair_delay":short_delay}},
+        "VMC-02":{"component":{"id":"SPINDLE-02","random_failure_delay":later_failure,"repair_delay":short_delay}},
         "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
     }});
-    definition["analysis_plan"] =
-        json!({"planned_stops":{"VMC-01":[{"from_minute":15,"to_minute":19}]}});
+    for item in definition["production_flow"]["devices"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if item["work_center"] == "WA-VMC" {
+            item["equipment_type"] = json!("vertical_mill");
+        }
+    }
+    definition["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("revise_route"));
+    definition["analysis_plan"] = json!({
+        "planned_stops":{"VMC-01":[{"from_minute":32,"to_minute":36}]},
+        "standards":[
+            {"equipment_class":"vertical_mill","operation":"machining","route_version":"route-1",
+                "standard_cycle_seconds":240,"cycle_quantity":10,"quantity_unit":"件","standard_source_ref":"VMC-STD-1"},
+            {"equipment_class":"vertical_mill","operation":"machining","route_version":"route-2",
+                "standard_cycle_seconds":480,"cycle_quantity":10,"quantity_unit":"件","standard_source_ref":"VMC-STD-2"}
+        ]
+    });
     let registered = register_definition(&db, definition);
     assert!(
         registered.status.success(),
@@ -26490,7 +26510,7 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     let (host, _host) =
         connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
     let run = open(&host, "wa-equipment-losses").await;
-    for minute in 1..=7 {
+    let advance = async |minute| {
         let ack = call(
             &host,
             "advance_to",
@@ -26498,6 +26518,9 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
         )
         .await;
         assert_eq!(ack["committed_minute"], minute, "{ack}");
+    };
+    for minute in 1..=7 {
+        advance(minute).await;
     }
 
     let query = async |client: &RunningService<RoleClient, ()>, arguments| {
@@ -26596,6 +26619,180 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
         first["data"]["items"][0]["fault_starts"].as_u64().unwrap()
     );
     assert_eq!(left["data"]["committed_minute"], 7);
+
+    for minute in 8..=18 {
+        advance(minute).await;
+    }
+    let listed = business(&host, &run, "list_work_orders", json!({})).await;
+    let arrival = listed["orders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|order| {
+            order["work_order"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("ARRIVAL-"))
+        })
+        .unwrap_or_else(|| panic!("arrival work order: {listed}"));
+    let arrival_id = arrival["work_order"].as_str().unwrap().to_owned();
+    assert_eq!(
+        business(
+            &host,
+            &run,
+            "get_work_order",
+            json!({"work_order":arrival_id})
+        )
+        .await["snapshot"]["route_version"],
+        "route-1",
+        "{arrival}"
+    );
+    assert_eq!(
+        business(
+            &host,
+            &run,
+            "get_operation",
+            json!({"work_order":arrival_id,"operation":"machining"})
+        )
+        .await["operation"]["status"],
+        "completed",
+        "{listed}"
+    );
+
+    let before_revise = call(&host, "get_run", json!({"run_id":run})).await;
+    let revised = call(
+        &host,
+        "call_tool",
+        json!({
+            "run_id": run,
+            "name": "revise_route",
+            "authorization_ref": "mixed-route-approval",
+            "arguments": {
+                "route_version":"route-2",
+                "expected_cursor": before_revise["cursor"],
+                "idempotency_key":"mixed-route"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(revised["ok"], true, "{revised}");
+    for minute in 19..=30 {
+        advance(minute).await;
+    }
+    let later = business(&host, &run, "list_work_orders", json!({})).await;
+    let route_two = later["orders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|order| order["work_order"].as_str())
+        .find(|id| id.starts_with("ARRIVAL-") && *id != arrival_id)
+        .unwrap_or_else(|| panic!("second arrival: {later}"))
+        .to_owned();
+    assert_eq!(
+        business(
+            &host,
+            &run,
+            "get_work_order",
+            json!({"work_order":route_two})
+        )
+        .await["snapshot"]["route_version"],
+        "route-2"
+    );
+    assert_eq!(
+        business(
+            &host,
+            &run,
+            "get_operation",
+            json!({"work_order":route_two,"operation":"machining"})
+        )
+        .await["operation"]["status"],
+        "completed",
+        "{later}"
+    );
+
+    let mixed = query(&enabled, json!({"from_minute":0,"to_minute":31})).await;
+    assert_eq!(mixed["ok"], true, "{mixed}");
+    assert_eq!(mixed["data"]["committed_minute"], 30);
+    let mut seen_routes = Vec::new();
+    let mut reconciled = 0;
+    for item in mixed["data"]["items"].as_array().unwrap() {
+        let Some(parts) = item["standard_time_parts"].as_array() else {
+            continue;
+        };
+        if parts.is_empty() {
+            continue;
+        }
+        let mut weighted = 0.0;
+        for part in parts {
+            let quantity = part["quantity"].as_u64().unwrap() as f64;
+            let seconds = part["standard_seconds_per_unit"].as_f64().unwrap();
+            let route = part["route_version"].as_str().unwrap();
+            let expected_seconds = match route {
+                "route-1" => 240.0 / 10.0,
+                "route-2" => 480.0 / 10.0,
+                other => panic!("unexpected route {other}: {part}"),
+            };
+            assert!((seconds - expected_seconds).abs() < 1e-9, "{part}");
+            assert_eq!(part["quantity"].as_u64().unwrap() % 10, 0, "{part}");
+            let ideal = quantity * seconds;
+            assert!((part["ideal_seconds"].as_f64().unwrap() - ideal).abs() < 1e-9);
+            weighted += ideal;
+            seen_routes.push(route.to_owned());
+        }
+        assert!(
+            (item["performance"]["ideal_production_seconds"]
+                .as_f64()
+                .unwrap()
+                - weighted)
+                .abs()
+                < 1e-9,
+            "{item}"
+        );
+        if let Some(operating) = item["performance"]["operating_minutes"].as_u64()
+            && operating > 0
+        {
+            let expected_speed = (operating as f64 - weighted / 60.0).max(0.0);
+            assert!(
+                (item["losses"]["speed_loss_minutes"].as_f64().unwrap() - expected_speed).abs()
+                    < 1e-9,
+                "{item}"
+            );
+            assert!(
+                (item["performance"]["value"].as_f64().unwrap()
+                    - weighted / (operating as f64 * 60.0))
+                    .abs()
+                    < 1e-9,
+                "{item}"
+            );
+        }
+        if let (Some(loss), Some(classified)) = (
+            item["availability_loss_minutes"].as_u64(),
+            item["classified_stop_minutes"].as_u64(),
+        ) {
+            assert_eq!(
+                item["losses"]["unallocated_minutes"].as_u64().unwrap(),
+                loss.saturating_sub(classified.min(loss)),
+                "{item}"
+            );
+        }
+        reconciled += 1;
+    }
+    assert!(reconciled > 0, "{mixed}");
+    assert!(
+        seen_routes.iter().any(|route| route == "route-1"),
+        "{mixed}"
+    );
+    assert!(
+        seen_routes.iter().any(|route| route == "route-2"),
+        "{mixed}"
+    );
+    assert_eq!(
+        query(
+            &enabled,
+            json!({"from_minute":0,"to_minute":31,"equipment_id":"VMC-01"})
+        )
+        .await["data"]["committed_minute"],
+        30
+    );
 }
 
 #[tokio::test]

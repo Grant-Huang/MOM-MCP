@@ -24,6 +24,19 @@ pub(crate) fn is_read(name: &str) -> bool {
     matches!(name, OVERVIEW | INTERVALS)
 }
 
+pub(crate) fn hide_standard_time_parts(data: &mut Value) {
+    for key in ["items", "groups"] {
+        let Some(rows) = data.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for row in rows {
+            if let Some(efficiency) = row.get_mut("efficiency").and_then(Value::as_object_mut) {
+                efficiency.remove("standard_time_parts");
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct Span {
     start: u64,
@@ -434,6 +447,7 @@ fn segments<'a>(
 struct Output {
     completed: u64,
     ideal_seconds: Option<f64>,
+    standard_time_parts: Option<BTreeMap<String, (u64, f64)>>,
     inspected: u64,
     passed: u64,
     during_peer_fault: u64,
@@ -444,8 +458,38 @@ struct Oee {
     planned: Option<u64>,
     operating: Option<u64>,
     ideal: Option<f64>,
+    standard_time_parts: Option<BTreeMap<String, (u64, f64)>>,
     inspected: Option<u64>,
     passed: Option<u64>,
+}
+
+fn standard_time_parts_json(parts: &Option<BTreeMap<String, (u64, f64)>>) -> Value {
+    match parts {
+        Some(parts) => json!(
+            parts
+                .iter()
+                .map(|(route, (quantity, seconds))| json!({
+                    "route_version": route,
+                    "quantity": quantity,
+                    "standard_seconds_per_unit": seconds,
+                    "ideal_seconds": *quantity as f64 * seconds,
+                }))
+                .collect::<Vec<_>>()
+        ),
+        None => Value::Null,
+    }
+}
+
+fn merge_standard_time_parts(
+    left: &Option<BTreeMap<String, (u64, f64)>>,
+    right: &Option<BTreeMap<String, (u64, f64)>>,
+) -> Option<BTreeMap<String, (u64, f64)>> {
+    let mut merged = left.clone()?;
+    for (route, (quantity, seconds)) in right.as_ref()? {
+        let entry = merged.entry(route.clone()).or_insert((0, *seconds));
+        entry.0 += quantity;
+    }
+    Some(merged)
 }
 
 fn divide(numerator: Option<f64>, denominator: Option<f64>) -> Option<f64> {
@@ -471,13 +515,16 @@ impl Oee {
         json!({"planned_minutes":self.planned,"operating_minutes":self.operating,
             "ideal_production_seconds":self.ideal,"inspected_quantity":self.inspected,
             "first_pass_quantity":self.passed,"availability":availability,
-            "performance":performance,"quality":quality,"oee":oee})
+            "performance":performance,"quality":quality,"oee":oee,
+            "standard_time_parts":standard_time_parts_json(&self.standard_time_parts)})
     }
 
     fn add(&mut self, other: &Self) {
         self.planned = self.planned.zip(other.planned).map(|(a, b)| a + b);
         self.operating = self.operating.zip(other.operating).map(|(a, b)| a + b);
         self.ideal = self.ideal.zip(other.ideal).map(|(a, b)| a + b);
+        self.standard_time_parts =
+            merge_standard_time_parts(&self.standard_time_parts, &other.standard_time_parts);
         self.inspected = self.inspected.zip(other.inspected).map(|(a, b)| a + b);
         self.passed = self.passed.zip(other.passed).map(|(a, b)| a + b);
     }
@@ -732,6 +779,7 @@ impl Run<'_> {
                 planned,
                 operating: operating.zip(planned).map(|_| operating_in_plan),
                 ideal: out.and_then(|out| out.ideal_seconds),
+                standard_time_parts: out.and_then(|out| out.standard_time_parts.clone()),
                 inspected: out.map(|out| out.inspected),
                 passed: out.map(|out| out.passed),
             };
@@ -843,6 +891,7 @@ impl Run<'_> {
                         planned: Some(0),
                         operating: Some(0),
                         ideal: Some(0.0),
+                        standard_time_parts: Some(BTreeMap::new()),
                         inspected: Some(0),
                         passed: Some(0),
                     };
@@ -939,22 +988,36 @@ impl Run<'_> {
                     .entry(completion.device.clone())
                     .or_insert_with(|| Output {
                         ideal_seconds: Some(0.0),
+                        standard_time_parts: Some(BTreeMap::new()),
                         ..Output::default()
                     });
                 let quantity = completion.quantity as u64;
                 out.completed += quantity;
                 if quantity > 0 {
+                    let route = self.evidence.released_routes.get(&completion.work_order);
                     let ideal = self
                         .plan
                         .zip(devices.get(&completion.device))
-                        .zip(self.evidence.released_routes.get(&completion.work_order))
+                        .zip(route)
                         .and_then(|((plan, class), route)| {
                             plan.ideal_seconds(class, operation, route)
                         });
-                    out.ideal_seconds = out
-                        .ideal_seconds
-                        .zip(ideal)
-                        .map(|(sum, ideal)| sum + ideal * quantity as f64);
+                    match (
+                        out.ideal_seconds,
+                        out.standard_time_parts.as_mut(),
+                        route,
+                        ideal,
+                    ) {
+                        (Some(sum), Some(parts), Some(route), Some(seconds)) => {
+                            out.ideal_seconds = Some(sum + seconds * quantity as f64);
+                            let entry = parts.entry(route.clone()).or_insert((0, seconds));
+                            entry.0 += quantity;
+                        }
+                        _ => {
+                            out.ideal_seconds = None;
+                            out.standard_time_parts = None;
+                        }
+                    }
                 }
                 if faults.iter().any(|(&peer, spans)| {
                     peer != completion.device

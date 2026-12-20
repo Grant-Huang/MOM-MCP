@@ -430,7 +430,13 @@ pub(crate) fn oee_tile(overview: &Value) -> Option<Value> {
     overview["groups"].as_array()?.iter().find_map(|group| {
         (group.get("line_id").is_none_or(Value::is_null)
             && group.get("work_center_id").is_none_or(Value::is_null))
-        .then(|| group.get("efficiency").cloned())
+        .then(|| {
+            let mut efficiency = group.get("efficiency").cloned()?;
+            if let Some(object) = efficiency.as_object_mut() {
+                object.remove("standard_time_parts");
+            }
+            Some(efficiency)
+        })
         .flatten()
     })
 }
