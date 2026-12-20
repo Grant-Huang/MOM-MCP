@@ -68,6 +68,17 @@ pub(crate) struct Config {
     pub legacy_raw: Option<StockKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cycle_counts: Vec<CycleCount>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_categories: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity_abc: Option<QuantityAbcThresholds>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QuantityAbcThresholds {
+    pub a_through: f64,
+    pub b_through: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +120,20 @@ impl Config {
                     .and_then(|s| s.automatic_inspection.as_ref())
                     .is_some_and(|i| i.item_id == raw.item_id),
                 "legacy raw material and finished output must be different items"
+            );
+        }
+        for (item, category) in &self.item_categories {
+            anyhow::ensure!(
+                identifier(item) && identifier(category),
+                "invalid warehouse item category"
+            );
+        }
+        if let Some(thresholds) = self.quantity_abc {
+            anyhow::ensure!(
+                thresholds.a_through > 0.0
+                    && thresholds.b_through > thresholds.a_through
+                    && thresholds.b_through < 1.0,
+                "invalid quantity ABC thresholds"
             );
         }
         let mut counts = BTreeSet::new();
@@ -550,6 +575,8 @@ pub(crate) struct OperationFact {
     pub revision: i64,
     pub unit: String,
     pub location: String,
+    pub category: Option<String>,
+    pub consumption_known: bool,
     pub complete: bool,
     pub opening: Option<i64>,
     pub closing: Option<i64>,
@@ -613,10 +640,12 @@ impl Run<'_> {
                 })
                 .collect();
             facts.push(OperationFact {
-                item_id: key.item_id,
+                item_id: key.item_id.clone(),
                 revision: key.revision,
                 unit: key.unit,
                 location: key.location,
+                category: self.config.item_categories.get(&key.item_id).cloned(),
+                consumption_known: position.complete,
                 complete: position.complete,
                 opening: position.book(from),
                 closing: window["closing"]
@@ -1265,6 +1294,8 @@ mod tests {
         let config = Config {
             legacy_raw: None,
             cycle_counts: vec![],
+            item_categories: BTreeMap::new(),
+            quantity_abc: None,
         };
         let run = Run {
             id: "warehouse",

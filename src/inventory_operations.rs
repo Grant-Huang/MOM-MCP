@@ -1,6 +1,6 @@
 //! Inventory turnover, ABC/XYZ, idle stock and shortage warnings from warehouse ledgers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,7 +12,9 @@ pub(crate) use mom_mcp::mes_world::{
 };
 
 pub(crate) const LABEL: &str = mom_mcp::mes_world::INVENTORY_OPERATIONS_LABEL;
-const ABC_VERSION: &str = "quantity_abc@1";
+const ABC_VERSION: &str = "quantity_abc@2";
+const ABC_A_THROUGH: f64 = 0.8;
+const ABC_B_THROUGH: f64 = 0.95;
 const XYZ_VERSION: &str = "demand_cv@1";
 const MINUTES_PER_DAY: u64 = 1440;
 
@@ -166,6 +168,8 @@ pub(crate) fn compose(
         &[],
         None,
         None,
+        ABC_A_THROUGH,
+        ABC_B_THROUGH,
     )
 }
 
@@ -412,13 +416,20 @@ pub(crate) fn compose_with(
     events: &[mom_des::Event],
     calendar: Option<&crate::warehouse_calendar::Calendar>,
     posted: Option<&[PostedReceipt]>,
+    a_through: f64,
+    b_through: f64,
 ) -> Value {
     let transit = confirmed_transit(events, calendar, clock, posted);
     let transit_known = !transit.is_empty();
     let (demands, demand_incomplete) = demand_lines(readiness, item_id);
     let demand_known = location.is_none() && !demand_incomplete && readiness["items"].is_array();
     let mut items = Vec::new();
-    let mut by_unit: BTreeMap<(String, String), f64> = BTreeMap::new();
+    let mut by_group: BTreeMap<(String, String, String), f64> = BTreeMap::new();
+    let mut missing_groups: BTreeMap<(String, String), bool> = BTreeMap::new();
+    let mut zero_groups: BTreeMap<(String, String), bool> = BTreeMap::new();
+    let mut unmapped_units = BTreeSet::new();
+    let mut unmapped_missing = BTreeSet::new();
+    let mut negative_rows = Vec::new();
     let mut available_by_item: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for fact in facts.iter().filter(|fact| {
         item_id.is_none_or(|item| item == fact.item_id)
@@ -444,10 +455,33 @@ pub(crate) fn compose_with(
             ),
             _ => None,
         };
-        if fact.complete && consumption > 0 {
-            *by_unit
-                .entry((fact.item_id.clone(), fact.unit.clone()))
-                .or_default() += pieces(consumption);
+        if let Some(category) = fact.category.as_deref() {
+            let group = (category.to_owned(), fact.unit.clone());
+            if !fact.complete || !fact.consumption_known {
+                missing_groups.insert(group, true);
+            } else {
+                zero_groups.entry(group.clone()).or_insert(true);
+                if consumption > 0 {
+                    zero_groups.insert(group.clone(), false);
+                    *by_group
+                        .entry((fact.item_id.clone(), category.to_owned(), fact.unit.clone()))
+                        .or_default() += pieces(consumption);
+                } else if consumption < 0 {
+                    zero_groups.insert(group, false);
+                    negative_rows.push(json!({
+                        "item_id": fact.item_id,
+                        "category": category,
+                        "unit": fact.unit,
+                        "consumption": pieces(consumption),
+                        "class": null,
+                        "status": "negative_net_consumption"
+                    }));
+                }
+            }
+        } else if !fact.complete || !fact.consumption_known {
+            unmapped_missing.insert(fact.unit.clone());
+        } else {
+            unmapped_units.insert(fact.unit.clone());
         }
         let row_transit = transit
             .iter()
@@ -498,51 +532,93 @@ pub(crate) fn compose_with(
             "ledger_complete": fact.complete
         }));
     }
-    let mut abc_rows: Vec<_> = by_unit.into_iter().collect();
+    let mut abc_rows: Vec<_> = by_group.into_iter().collect();
     abc_rows.sort_by(|left, right| {
-        right
+        left.0
             .1
-            .partial_cmp(&left.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| left.0.cmp(&right.0))
+            .cmp(&right.0.1)
+            .then_with(|| left.0.2.cmp(&right.0.2))
+            .then_with(|| {
+                right
+                    .1
+                    .partial_cmp(&left.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| left.0.0.cmp(&right.0.0))
     });
-    let mut totals: BTreeMap<String, f64> = BTreeMap::new();
-    for ((_, unit), consumption) in &abc_rows {
-        *totals.entry(unit.clone()).or_default() += consumption.max(0.0);
+    let mut totals: BTreeMap<(String, String), f64> = BTreeMap::new();
+    for ((_, category, unit), consumption) in &abc_rows {
+        *totals.entry((category.clone(), unit.clone())).or_default() += consumption.max(0.0);
     }
-    let mut cumulative: BTreeMap<String, f64> = BTreeMap::new();
+    let mut cumulative: BTreeMap<(String, String), f64> = BTreeMap::new();
     let mut abc = Vec::new();
-    for ((item_id, unit), consumption) in abc_rows {
-        let share_base = totals.get(&unit).copied().unwrap_or(0.0);
-        let running = cumulative.entry(unit.clone()).or_default();
-        let prior = if share_base > 0.0 {
-            *running / share_base
-        } else {
-            0.0
-        };
-        if consumption > 0.0 {
-            *running += consumption;
+    for ((item_id, category, unit), consumption) in abc_rows {
+        let group = (category.clone(), unit.clone());
+        if missing_groups.get(&group).copied().unwrap_or(false) {
+            continue;
         }
-        let share = if share_base > 0.0 {
-            *running / share_base
-        } else {
-            0.0
-        };
-        let class = if prior < 0.8 {
+        let share_base = totals.get(&group).copied().unwrap_or(0.0);
+        if share_base <= 0.0 {
+            continue;
+        }
+        let running = cumulative.entry(group).or_default();
+        let prior_share = *running / share_base;
+        *running += consumption;
+        let share = *running / share_base;
+        let class = if prior_share < a_through {
             "A"
-        } else if prior < 0.95 {
+        } else if prior_share < b_through {
             "B"
         } else {
             "C"
         };
         abc.push(json!({
             "item_id": item_id,
+            "category": category,
             "unit": unit,
             "consumption": consumption,
             "cumulative_share": share,
-            "class": class
+            "class": class,
+            "status": "classified"
         }));
     }
+    for ((category, unit), missing) in &missing_groups {
+        if *missing {
+            abc.push(json!({
+                "category": category,
+                "unit": unit,
+                "class": null,
+                "status": "missing_consumption"
+            }));
+        }
+    }
+    for ((category, unit), zero) in &zero_groups {
+        if *zero && !missing_groups.contains_key(&(category.clone(), unit.clone())) {
+            abc.push(json!({
+                "category": category,
+                "unit": unit,
+                "class": null,
+                "status": "unclassified_zero_total"
+            }));
+        }
+    }
+    for unit in &unmapped_missing {
+        abc.push(json!({
+            "category": null,
+            "unit": unit,
+            "class": null,
+            "status": "missing_consumption"
+        }));
+    }
+    for unit in &unmapped_units {
+        abc.push(json!({
+            "category": null,
+            "unit": unit,
+            "class": null,
+            "status": "category_unmapped"
+        }));
+    }
+    abc.extend(negative_rows);
     let mut demand_buckets = Vec::new();
     let mut projections = Vec::new();
     let mut first_warning = Value::Null;
@@ -687,6 +763,9 @@ pub(crate) fn compose_with(
     if location.is_some() {
         gaps.push("future_demand_not_scoped_to_location");
     }
+    if !unmapped_units.is_empty() || !unmapped_missing.is_empty() {
+        gaps.push("quantity_abc_category_unmapped");
+    }
     json!({
         "from_minute": from,
         "to_minute": to,
@@ -694,8 +773,9 @@ pub(crate) fn compose_with(
         "items": items,
         "quantity_abc": {
             "version": ABC_VERSION,
-            "basis": "same_unit_consumption",
-            "thresholds": {"a_through": 0.8, "b_through": 0.95},
+            "basis": "same_category_same_unit_net_consumption",
+            "window": {"from_minute": from, "to_minute": to},
+            "thresholds": {"a_through": a_through, "b_through": b_through, "boundary": "earlier_class"},
             "rows": abc
         },
         "amount_abc": null,
@@ -727,6 +807,8 @@ mod tests {
             revision: 1,
             unit: "each".into(),
             location: "RAW-01".into(),
+            category: Some("raw".into()),
+            consumption_known: true,
             complete: true,
             opening: Some(50_000),
             closing: Some(50_000),
@@ -775,6 +857,7 @@ mod tests {
         assert_eq!(result["items"][0]["book_reconciled"], true);
         assert_eq!(result["cycle_counts"][0]["count_id"], "RAW-COUNT");
         assert_eq!(result["quantity_abc"]["rows"][0]["class"], "A");
+        assert_eq!(result["quantity_abc"]["rows"][0]["cumulative_share"], 1.0);
     }
 
     #[test]
@@ -784,6 +867,8 @@ mod tests {
             revision: 1,
             unit: "each".into(),
             location: "RAW-01".into(),
+            category: Some("raw".into()),
+            consumption_known: true,
             complete: true,
             opening: Some(20_000),
             closing: Some(15_000),
@@ -819,12 +904,11 @@ mod tests {
         assert_eq!(result["items"][0]["transferred_out"], "7");
         assert!(result["items"][0]["projected_available"].is_null());
         assert_eq!(result["first_shortage"]["shortage"], "3");
-        assert!(
-            result["quantity_abc"]["rows"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            result["quantity_abc"]["rows"][0]["status"],
+            "negative_net_consumption"
         );
+        assert!(result["quantity_abc"]["rows"][0]["class"].is_null());
     }
 
     #[test]
@@ -834,6 +918,8 @@ mod tests {
             revision: 1,
             unit: "each".into(),
             location: "RAW-01".into(),
+            category: Some("raw".into()),
+            consumption_known: true,
             complete: true,
             opening: Some(20_000),
             closing: Some(13_000),
@@ -856,6 +942,8 @@ mod tests {
             revision: 1,
             unit: "each".into(),
             location: "LINE-01".into(),
+            category: Some("raw".into()),
+            consumption_known: true,
             complete: true,
             opening: Some(0),
             closing: Some(3_000),
@@ -947,6 +1035,8 @@ mod tests {
             revision: 1,
             unit: "each".into(),
             location: "RAW-01".into(),
+            category: Some("raw".into()),
+            consumption_known: true,
             complete: true,
             opening: Some(10_000),
             closing: Some(10_000),
@@ -1040,6 +1130,8 @@ mod tests {
             &events,
             Some(&calendar),
             None,
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(result["items"][0]["available"], "6");
         assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
@@ -1109,6 +1201,8 @@ mod tests {
             &events,
             None,
             None,
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "3");
         assert_eq!(result["demand_buckets"][0]["minute"], 9);
@@ -1168,6 +1262,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&posted),
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
         assert_eq!(result["items"][0]["received"], "0");
@@ -1184,6 +1280,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&posted),
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(posted_result["items"][0]["confirmed_in_transit"], "4");
     }
@@ -1221,6 +1319,8 @@ mod tests {
             &split_events,
             Some(&purchase_calendar()),
             Some(&split_posted),
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(split["items"][0]["confirmed_in_transit"], "0");
 
@@ -1299,6 +1399,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&posted),
+            ABC_A_THROUGH,
+            ABC_B_THROUGH,
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "10");
     }
@@ -1334,6 +1436,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&other_item),
+            0.8,
+            0.95,
         );
         assert_eq!(other["items"][0]["confirmed_in_transit"], "6");
         let other_unit = vec![posted_lot("IN-RAW-D0", "WA-RAW", "m", 2_000)];
@@ -1349,6 +1453,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&other_unit),
+            0.8,
+            0.95,
         );
         assert_eq!(unit["items"][0]["confirmed_in_transit"], "6");
         let same = vec![posted_lot("IN-RAW-D0", "WA-RAW", "each", 2_000)];
@@ -1364,6 +1470,8 @@ mod tests {
             &events,
             Some(&calendar),
             Some(&same),
+            0.8,
+            0.95,
         );
         assert_eq!(matched["items"][0]["confirmed_in_transit"], "4");
     }
@@ -1401,6 +1509,8 @@ mod tests {
             &events,
             None,
             Some(&rejected),
+            0.8,
+            0.95,
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "3");
         let other_item = vec![posted_lot("IN-RAW-D0", "WA-OTHER", "each", 3_000)];
@@ -1416,6 +1526,8 @@ mod tests {
             &events,
             None,
             Some(&other_item),
+            0.8,
+            0.95,
         );
         assert_eq!(mismatched["items"][0]["confirmed_in_transit"], "3");
         let posted = vec![posted_lot("IN-RAW-D0", "WA-RAW", "each", 3_000)];
@@ -1431,6 +1543,8 @@ mod tests {
             &events,
             None,
             Some(&posted),
+            0.8,
+            0.95,
         );
         assert_eq!(received["items"][0]["confirmed_in_transit"], "0");
     }
@@ -1466,5 +1580,251 @@ mod tests {
             gaps.iter()
                 .any(|gap| gap == "confirmed_in_transit_not_recorded")
         );
+    }
+
+    fn consumed(item: &str, category: Option<&str>, unit: &str, pieces_qty: i64) -> OperationFact {
+        let mut row = fact();
+        row.item_id = item.into();
+        row.category = category.map(str::to_owned);
+        row.unit = unit.into();
+        row.movements = vec![(Some(8), -pieces_qty * 1000, "issue")];
+        row.issued = pieces_qty * 1000;
+        row
+    }
+
+    #[test]
+    fn quantity_abc_uses_comparable_groups_and_earlier_boundary() {
+        let rows = [
+            consumed("ITEM-A", Some("raw"), "each", 70),
+            consumed("ITEM-B", Some("raw"), "each", 20),
+            consumed("ITEM-C", Some("raw"), "each", 10),
+        ];
+        let classified = compose_with(
+            &rows,
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.7,
+            0.9,
+        );
+        let abc = classified["quantity_abc"]["rows"].as_array().unwrap();
+        assert_eq!(classified["quantity_abc"]["version"], "quantity_abc@2");
+        assert_eq!(
+            classified["quantity_abc"]["basis"],
+            "same_category_same_unit_net_consumption"
+        );
+        assert_eq!(classified["quantity_abc"]["thresholds"]["a_through"], 0.7);
+        assert_eq!(abc[0]["item_id"], "ITEM-A");
+        assert_eq!(abc[0]["class"], "A");
+        assert_eq!(abc[0]["cumulative_share"], 0.7);
+        assert_eq!(abc[1]["class"], "B");
+        assert_eq!(abc[1]["cumulative_share"], 0.9);
+        assert_eq!(abc[2]["class"], "C");
+        assert_eq!(abc[2]["cumulative_share"], 1.0);
+        assert!(classified["amount_abc"].is_null());
+
+        let sole = compose(
+            &[consumed("ITEM-SOLE", Some("raw"), "each", 100)],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        assert_eq!(sole["quantity_abc"]["rows"][0]["cumulative_share"], 1.0);
+        assert_eq!(sole["quantity_abc"]["rows"][0]["class"], "A");
+
+        let cases = [
+            (vec![100], vec!["A"], vec![1.0]),
+            (vec![96, 4], vec!["A", "C"], vec![0.96, 1.0]),
+            (vec![60, 25, 15], vec!["A", "A", "B"], vec![0.60, 0.85, 1.0]),
+            (
+                vec![50, 30, 15, 5],
+                vec!["A", "A", "B", "C"],
+                vec![0.50, 0.80, 0.95, 1.0],
+            ),
+        ];
+        for (quantities, classes, shares) in cases {
+            let facts: Vec<_> = quantities
+                .iter()
+                .enumerate()
+                .map(|(index, quantity)| {
+                    consumed(&format!("ITEM-{index}"), Some("raw"), "each", *quantity)
+                })
+                .collect();
+            let result = compose(
+                &facts,
+                &json!({"items":[]}),
+                &json!({"items":[]}),
+                0,
+                20,
+                20,
+                None,
+                None,
+            );
+            let rows = result["quantity_abc"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), classes.len(), "{result}");
+            for (index, class) in classes.iter().enumerate() {
+                assert_eq!(rows[index]["class"], *class, "{result}");
+                assert_eq!(rows[index]["cumulative_share"], shares[index], "{result}");
+            }
+        }
+
+        let tied = [
+            consumed("ITEM-B", Some("raw"), "each", 40),
+            consumed("ITEM-A", Some("raw"), "each", 40),
+            consumed("ITEM-C", Some("raw"), "each", 20),
+        ];
+        let tied_result = compose(
+            &tied,
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        let tied_rows = tied_result["quantity_abc"]["rows"].as_array().unwrap();
+        assert_eq!(tied_rows[0]["item_id"], "ITEM-A");
+        assert_eq!(tied_rows[1]["item_id"], "ITEM-B");
+        assert_eq!(tied_rows[2]["item_id"], "ITEM-C");
+        assert_eq!(tied_rows[0]["class"], "A");
+        assert_eq!(tied_rows[1]["class"], "A");
+        assert_eq!(tied_rows[2]["class"], "B");
+
+        let mixed = [
+            consumed("ITEM-A", Some("raw"), "each", 70),
+            consumed("ITEM-B", Some("raw"), "each", 20),
+            consumed("ITEM-C", Some("raw"), "each", 10),
+            consumed("ITEM-M", Some("wire"), "m", 1000),
+            consumed("ITEM-U", Some("raw"), "m", 1000),
+        ];
+        let mixed_result = compose_with(
+            &mixed,
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.7,
+            0.9,
+        );
+        let original: Vec<_> = mixed_result["quantity_abc"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["category"] == "raw" && row["unit"] == "each")
+            .map(|row| (row["item_id"].clone(), row["class"].clone()))
+            .collect();
+        assert_eq!(
+            original,
+            vec![
+                (json!("ITEM-A"), json!("A")),
+                (json!("ITEM-B"), json!("B")),
+                (json!("ITEM-C"), json!("C"))
+            ]
+        );
+
+        let zero = compose_with(
+            &[consumed("ITEM-Z", Some("raw"), "each", 0)],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.7,
+            0.9,
+        );
+        assert_eq!(
+            zero["quantity_abc"]["rows"][0]["status"],
+            "unclassified_zero_total"
+        );
+        assert!(zero["quantity_abc"]["rows"][0]["class"].is_null());
+
+        let mut missing = consumed("ITEM-M", Some("raw"), "each", 5);
+        missing.complete = false;
+        missing.consumption_known = false;
+        let missing_result = compose(
+            &[missing],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        assert_eq!(
+            missing_result["quantity_abc"]["rows"][0]["status"],
+            "missing_consumption"
+        );
+        assert!(missing_result["quantity_abc"]["rows"][0]["class"].is_null());
+        assert_ne!(missing_result["items"][0]["consumption"], "0");
+
+        let unmapped = compose(
+            &[
+                consumed("ITEM-A", None, "each", 70),
+                consumed("ITEM-B", None, "each", 30),
+            ],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        let unmapped_rows = unmapped["quantity_abc"]["rows"].as_array().unwrap();
+        assert_eq!(unmapped_rows.len(), 1, "{unmapped}");
+        assert_eq!(unmapped_rows[0]["status"], "category_unmapped");
+        assert!(unmapped_rows[0]["class"].is_null());
+        assert_eq!(unmapped_rows[0]["unit"], "each");
+        assert!(
+            unmapped["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "quantity_abc_category_unmapped")
+        );
+
+        let mut returned = consumed("ITEM-N", Some("raw"), "each", 0);
+        returned.movements = vec![(Some(8), 4000, "return")];
+        returned.returned = 4000;
+        let negative = compose(
+            &[returned],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        assert_eq!(
+            negative["quantity_abc"]["rows"][0]["status"],
+            "negative_net_consumption"
+        );
+        assert!(negative["quantity_abc"]["rows"][0]["class"].is_null());
+        assert_eq!(negative["quantity_abc"]["rows"][0]["item_id"], "ITEM-N");
     }
 }
