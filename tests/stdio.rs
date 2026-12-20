@@ -30729,3 +30729,421 @@ async fn p25_80_cycle_count_freezes_confirmed_book_before_reversal() {
     assert!(!foreign_text.contains("WIRE-COUNT"));
     assert!(!foreign_text.contains("TR-1"));
 }
+
+#[tokio::test]
+async fn p25_80_cycle_count_corrections_include_later_receipt_issue_and_return_reversals() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "ASM-01", "QA-01"]).await;
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let definition = |count_id: &str, counted: &str| {
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/cnc-wip-split-merge.json")).unwrap();
+        definition["scenario_id"] = json!("cnc-count-corrections");
+        definition["version"] = json!(1);
+        definition["warehouse_plan"] = json!({
+            "cycle_counts":[{
+                "count_id": count_id,
+                "key":{"item_id":"WIRE","revision":1,"location":"RAW-02","unit":"m"},
+                "minute":1,
+                "counted": counted
+            }]
+        });
+        definition
+    };
+    let prepare_stock = async |host: &RunningService<RoleClient, ()>, run: &Value| {
+        let cursor = async || call(host, "get_run", json!({"run_id": run})).await["cursor"].clone();
+        let apply = async |name: &str, key: &str, mut args: Value| {
+            args["idempotency_key"] = json!(key);
+            args["expected_cursor"] = cursor().await;
+            let result = call(
+                host,
+                "call_tool",
+                json!({"run_id": run, "name": name, "authorization_ref": key, "arguments": args}),
+            )
+            .await;
+            assert_eq!(result["ok"], true, "{name}: {result}");
+            result
+        };
+        apply(
+            "create_item",
+            "item-frame",
+            json!({"item_id":"FRAME","base_unit":"each"}),
+        )
+        .await;
+        apply(
+            "create_item",
+            "item-wire",
+            json!({"item_id":"WIRE","base_unit":"m"}),
+        )
+        .await;
+        apply(
+            "create_item_revision",
+            "rev-frame",
+            json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+        )
+        .await;
+        apply(
+            "create_item_revision",
+            "rev-wire",
+            json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act-frame",
+            json!({"revision_type":"item","item_id":"FRAME","revision":1}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act-wire",
+            json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+        )
+        .await;
+        apply(
+            "create_bom_revision",
+            "bom",
+            json!({"item_id":"FRAME","revision":1}),
+        )
+        .await;
+        apply(
+            "set_bom_components",
+            "bom-parts",
+            json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":2,"unit":"m"}}}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act-bom",
+            json!({"revision_type":"bom","item_id":"FRAME","revision":1}),
+        )
+        .await;
+        apply(
+            "create_route_revision",
+            "route",
+            json!({"item_id":"FRAME","revision":1}),
+        )
+        .await;
+        apply(
+            "set_route_operations",
+            "route-ops",
+            json!({"item_id":"FRAME","revision":1,"operations":{"machining":{"work_center":"MACH-01","predecessors":[]}}}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act-route",
+            json!({"revision_type":"route","item_id":"FRAME","revision":1}),
+        )
+        .await;
+        apply(
+            "create_inspection_plan_revision",
+            "qa",
+            json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}}),
+        )
+        .await;
+        apply(
+            "activate_inspection_plan_revision",
+            "act-qa",
+            json!({"plan_id":"QA","revision":1}),
+        )
+        .await;
+        let mut release = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+        let readiness = call(
+            host,
+            "call_tool",
+            json!({"run_id": run, "name": "get_release_readiness", "arguments": release}),
+        )
+        .await;
+        assert_eq!(readiness["ready"], true, "{readiness}");
+        release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+        apply("release_work_order", "release", release).await;
+        apply(
+            "create_receipt",
+            "receipt",
+            json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+        )
+        .await;
+        apply(
+            "assign_receipt_tracking",
+            "track",
+            json!({"receipt_id":"RC-1","lot_id":"LOT-1","supplier_lot":"SUP","location":"RAW-02"}),
+        )
+        .await;
+        apply("post_receipt", "post", json!({"receipt_id":"RC-1"})).await;
+    };
+    let read_count = async |db: &Path, run: &Value, from_minute: u64| {
+        let reader = connect_mes_world(
+            db,
+            run,
+            &[site.as_slice(), &["--world-warehouse-analysis"]].concat(),
+        )
+        .await;
+        call(
+            &reader,
+            "world.query",
+            json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":from_minute,"to_minute":1}}),
+        )
+        .await
+    };
+
+    let receipt_db = directory.path().join("cycle-count-receipt.sqlite");
+    assert!(
+        register_definition(&receipt_db, definition("WIRE-RECEIPT", "2"))
+            .status
+            .success()
+    );
+    let (receipt_host, _receipt) = connect_with_flags(
+        &receipt_db,
+        "0",
+        &[&["--world-execute"][..], &site].concat(),
+    )
+    .await;
+    let receipt_run = open(&receipt_host, "cnc-count-corrections").await;
+    prepare_stock(&receipt_host, &receipt_run).await;
+    assert_eq!(
+        call(
+            &receipt_host,
+            "advance_to",
+            json!({"run_id":receipt_run,"target_minute":1})
+        )
+        .await["committed_minute"],
+        1
+    );
+    let receipt_before = read_count(&receipt_db, &receipt_run, 0).await;
+    assert_eq!(
+        receipt_before["data"]["items"][0]["book"], "2",
+        "{receipt_before}"
+    );
+    let frozen_variance = receipt_before["data"]["items"][0]["book_variance"].clone();
+    let receipt_cursor =
+        call(&receipt_host, "get_run", json!({"run_id":receipt_run})).await["cursor"].clone();
+    assert_eq!(
+        call(
+            &receipt_host,
+            "call_tool",
+            json!({"run_id":receipt_run,"name":"reverse_inventory_movement","authorization_ref":"reverse-receipt","arguments":{
+                "movement_type":"receipt","movement_id":"RC-1","reversal_id":"REV-RC",
+                "reason":"incorrect receipt","expected_cursor":receipt_cursor,"idempotency_key":"reverse-receipt"
+            }}),
+        )
+        .await["ok"],
+        true
+    );
+    let receipt_after = read_count(&receipt_db, &receipt_run, 0).await;
+    let receipt_count = &receipt_after["data"]["items"][0];
+    assert_eq!(receipt_count["book"], "2", "{receipt_count}");
+    assert_eq!(receipt_count["physical_variance"], "0");
+    assert_eq!(receipt_count["book_variance"], frozen_variance);
+    assert_eq!(receipt_count["corrections"][0]["kind"], "receipt_reversal");
+    assert_eq!(receipt_count["corrections"][0]["reversal_id"], "REV-RC");
+    assert_eq!(
+        receipt_count["corrections"][0]["reverses_movement_id"],
+        "RC-1"
+    );
+    let receipt_shifted = read_count(&receipt_db, &receipt_run, 1).await;
+    assert_eq!(
+        receipt_shifted["data"]["items"][0]["book_variance"],
+        frozen_variance
+    );
+    let receipt_balance = call(
+        &receipt_host,
+        "call_tool",
+        json!({"run_id":receipt_run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-02"}}),
+    )
+    .await;
+    assert_eq!(
+        receipt_balance["balance"]["on_hand"], "0",
+        "{receipt_balance}"
+    );
+
+    let issue_db = directory.path().join("cycle-count-issue.sqlite");
+    assert!(
+        register_definition(&issue_db, definition("WIRE-ISSUE", "0.5"))
+            .status
+            .success()
+    );
+    let (issue_host, _issue) =
+        connect_with_flags(&issue_db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let issue_run = open(&issue_host, "cnc-count-corrections").await;
+    prepare_stock(&issue_host, &issue_run).await;
+    let issue_apply = async |name: &str, key: &str, mut args: Value| {
+        args["idempotency_key"] = json!(key);
+        args["expected_cursor"] =
+            call(&issue_host, "get_run", json!({"run_id":issue_run})).await["cursor"].clone();
+        let result = call(
+            &issue_host,
+            "call_tool",
+            json!({"run_id": issue_run, "name": name, "authorization_ref": key, "arguments": args}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    issue_apply(
+        "reserve_material",
+        "reserve",
+        json!({"reservation_id":"RS-1","work_order":"WO-1","lot_id":"LOT-1","quantity":"1.5"}),
+    )
+    .await;
+    issue_apply("pick_material", "pick", json!({"reservation_id":"RS-1"})).await;
+    issue_apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    issue_apply(
+        "issue_material_to_operation",
+        "issue",
+        json!({"reservation_id":"RS-1","operation":"machining"}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &issue_host,
+            "advance_to",
+            json!({"run_id":issue_run,"target_minute":1})
+        )
+        .await["committed_minute"],
+        1
+    );
+    let issue_before = read_count(&issue_db, &issue_run, 0).await;
+    assert_eq!(
+        issue_before["data"]["items"][0]["book"], "0.5",
+        "{issue_before}"
+    );
+    let issue_cursor =
+        call(&issue_host, "get_run", json!({"run_id":issue_run})).await["cursor"].clone();
+    assert_eq!(
+        call(
+            &issue_host,
+            "call_tool",
+            json!({"run_id":issue_run,"name":"reverse_inventory_movement","authorization_ref":"reverse-issue","arguments":{
+                "movement_type":"issue","movement_id":"RS-1","reversal_id":"REV-ISSUE",
+                "reason":"incorrect issue","expected_cursor":issue_cursor,"idempotency_key":"reverse-issue"
+            }}),
+        )
+        .await["ok"],
+        true
+    );
+    let issue_after = read_count(&issue_db, &issue_run, 0).await;
+    let issue_count = &issue_after["data"]["items"][0];
+    assert_eq!(issue_count["book"], "0.5", "{issue_count}");
+    assert_eq!(issue_count["corrections"][0]["kind"], "issue_reversal");
+    assert_eq!(issue_count["corrections"][0]["reversal_id"], "REV-ISSUE");
+    assert_eq!(
+        issue_count["corrections"][0]["reverses_movement_id"],
+        "RS-1"
+    );
+    let issue_balance = call(
+        &issue_host,
+        "call_tool",
+        json!({"run_id":issue_run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-02"}}),
+    )
+    .await;
+    assert_eq!(issue_balance["balance"]["on_hand"], "2", "{issue_balance}");
+
+    let return_db = directory.path().join("cycle-count-return.sqlite");
+    assert!(
+        register_definition(&return_db, definition("WIRE-RETURN", "2"))
+            .status
+            .success()
+    );
+    let (return_host, _return) =
+        connect_with_flags(&return_db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let return_run = open(&return_host, "cnc-count-corrections").await;
+    prepare_stock(&return_host, &return_run).await;
+    let return_apply = async |name: &str, key: &str, mut args: Value| {
+        args["idempotency_key"] = json!(key);
+        args["expected_cursor"] =
+            call(&return_host, "get_run", json!({"run_id":return_run})).await["cursor"].clone();
+        let result = call(
+            &return_host,
+            "call_tool",
+            json!({"run_id": return_run, "name": name, "authorization_ref": key, "arguments": args}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    return_apply(
+        "reserve_material",
+        "reserve",
+        json!({"reservation_id":"RS-1","work_order":"WO-1","lot_id":"LOT-1","quantity":"1.5"}),
+    )
+    .await;
+    return_apply("pick_material", "pick", json!({"reservation_id":"RS-1"})).await;
+    return_apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    return_apply(
+        "issue_material_to_operation",
+        "issue",
+        json!({"reservation_id":"RS-1","operation":"machining"}),
+    )
+    .await;
+    return_apply(
+        "return_unused_material",
+        "return",
+        json!({"movement_id":"RET-1","reservation_id":"RS-1","quantity":"1.5","reason":"unused"}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &return_host,
+            "advance_to",
+            json!({"run_id":return_run,"target_minute":1})
+        )
+        .await["committed_minute"],
+        1
+    );
+    let return_before = read_count(&return_db, &return_run, 0).await;
+    assert_eq!(
+        return_before["data"]["items"][0]["book"], "2",
+        "{return_before}"
+    );
+    let return_cursor =
+        call(&return_host, "get_run", json!({"run_id":return_run})).await["cursor"].clone();
+    assert_eq!(
+        call(
+            &return_host,
+            "call_tool",
+            json!({"run_id":return_run,"name":"reverse_inventory_movement","authorization_ref":"reverse-return","arguments":{
+                "movement_type":"return","movement_id":"RET-1","reversal_id":"REV-RETURN",
+                "reason":"incorrect return","expected_cursor":return_cursor,"idempotency_key":"reverse-return"
+            }}),
+        )
+        .await["ok"],
+        true
+    );
+    let return_after = read_count(&return_db, &return_run, 0).await;
+    let return_count = &return_after["data"]["items"][0];
+    assert_eq!(return_count["book"], "2", "{return_count}");
+    assert_eq!(return_count["corrections"][0]["kind"], "return_reversal");
+    assert_eq!(return_count["corrections"][0]["reversal_id"], "REV-RETURN");
+    assert_eq!(
+        return_count["corrections"][0]["reverses_movement_id"],
+        "RET-1"
+    );
+    let return_balance = call(
+        &return_host,
+        "call_tool",
+        json!({"run_id":return_run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-02"}}),
+    )
+    .await;
+    assert_eq!(
+        return_balance["balance"]["on_hand"], "0.5",
+        "{return_balance}"
+    );
+}

@@ -484,7 +484,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 
 带冻结站点设置且配置了 `warehouse_plan` 的运行，在受信执行连接中提供 `read_warehouse_overview`、`read_stock_position`、`read_inventory_window`、`read_material_readiness` 和 `read_inventory_cycle_count`。工具支持 `search_tools`、`describe_tool`、直接调用及 `call_tool`。嵌套查询沿用外层 `run_id`。绑定只读连接沿用既有字段清单。
 
-盘点在提交盘点分钟时按当时业务提交顺序冻结账面、实点和盘差。确认后的冲销另记在 `corrections`，并写明被冲销的原凭证；更正只描述当前库存变化，不再次改写已冻结盘点。提交顺序无法还原时，`order_status` 为 `insufficient_commit_order`，账面和盘差为空。查询不推进时钟或业务游标。
+盘点在提交盘点分钟时按当时业务提交顺序冻结账面、实点、盘差和账面轧差。账面轧差按从第 0 分钟到盘点分钟的确认时点窗口冻结，之后查询改用其他 `from_minute` 也不改写该值。确认后的调拨、入库、领用和退料冲销另记在 `corrections`，并写明被冲销的原凭证；更正只描述当前库存变化，不再次改写已冻结盘点。提交顺序无法还原时，`order_status` 为 `insufficient_commit_order`，账面和盘差为空。没有生产设置的运行若用 `advance_run` 一次跨过多分钟，中间分钟的盘点同样标记为 `insufficient_commit_order`。查询不推进时钟或业务游标。
 
 仓库余额和齐套以当前已提交业务水位为准。收发存按 `from_minute` 与 `to_minute` 裁切，最长七天。续页使用 `next_offset`，同时传入上一页返回的 `business_cursor` 和 `committed_minute`，分别作为 `at_business_cursor` 与 `at_committed_minute`。续页保持筛选条件和时间窗一致。站点、运行或水位不符时拒绝。数量以业务单位的十进制字符串表示，缺少相应证据时字段为空。 [仓库口径与查询说明](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WAREHOUSE_MANAGER_DESKTOP_DESIGN.md#mock-mes-投影与查询)
 

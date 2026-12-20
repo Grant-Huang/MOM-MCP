@@ -149,6 +149,25 @@ pub(crate) fn confirm_due_counts(
     clock: u64,
     events: &[mom_des::Event],
 ) -> anyhow::Result<()> {
+    let mut due = false;
+    for count in config
+        .cycle_counts
+        .iter()
+        .filter(|count| count.minute <= clock)
+    {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM warehouse_cycle_count_freezes WHERE run=?1 AND count_id=?2)",
+            params![run, count.count_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            due = true;
+            break;
+        }
+    }
+    if !due {
+        return Ok(());
+    }
     let cursor: i64 = tx.query_row(
         "SELECT cursor FROM scenario_runs WHERE id=?1",
         [run],
@@ -239,8 +258,16 @@ fn cycle_count_corrections(
     confirmation_cursor: i64,
 ) -> anyhow::Result<Vec<Value>> {
     let mut corrections = Vec::new();
+    let args = params![
+        run,
+        key.item_id,
+        key.revision,
+        key.unit,
+        key.location,
+        confirmation_cursor
+    ];
     let mut transfers = tx.prepare(
-        "SELECT r.original, r.reversal
+        "SELECT r.original, r.reversal, reversal.posted_cursor
          FROM stock_transfer_reversals r
          JOIN stock_transfers original ON original.run=r.run AND original.transfer=r.original
          JOIN stock_transfers reversal ON reversal.run=r.run AND reversal.transfer=r.reversal
@@ -248,29 +275,83 @@ fn cycle_count_corrections(
          WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4
            AND (original.source=?5 OR original.destination=?5)
            AND original.posted_cursor IS NOT NULL AND original.posted_cursor<=?6
-           AND reversal.posted_cursor IS NOT NULL AND reversal.posted_cursor>?6
-         ORDER BY reversal.posted_cursor, r.reversal",
+           AND reversal.posted_cursor IS NOT NULL AND reversal.posted_cursor>?6",
     )?;
-    let rows = transfers.query_map(
-        params![
-            run,
-            key.item_id,
-            key.revision,
-            key.unit,
-            key.location,
-            confirmation_cursor
-        ],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    )?;
+    let rows = transfers.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            "transfer_reversal",
+        ))
+    })?;
     for row in rows {
-        let (original, reversal) = row?;
-        corrections.push(json!({
-            "reversal_id": reversal,
-            "reverses_movement_id": original,
-            "kind": "transfer_reversal"
-        }));
+        let (original, reversal, cursor, kind) = row?;
+        corrections.push((cursor, reversal, original, kind));
     }
-    Ok(corrections)
+    let mut receipts = tx.prepare(
+        "SELECT r.receipt, r.reversal, r.reversed_cursor
+         FROM stock_receipt_reversals r
+         JOIN stock_receipts s ON s.run=r.run AND s.receipt=r.receipt
+         WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4 AND s.location=?5
+           AND s.posted_cursor IS NOT NULL AND s.posted_cursor<=?6
+           AND r.reversed_cursor>?6",
+    )?;
+    let rows = receipts.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            "receipt_reversal",
+        ))
+    })?;
+    for row in rows {
+        let (original, reversal, cursor, kind) = row?;
+        corrections.push((cursor, reversal, original, kind));
+    }
+    let mut operations = tx.prepare(
+        "SELECT r.original, r.reversal, r.kind, r.reversed_cursor
+         FROM stock_operation_reversals r
+         JOIN stock_lot_origins s ON s.run=r.run AND s.lot=r.lot
+         WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4 AND r.location=?5
+           AND r.reversed_cursor>?6
+           AND (
+             (r.kind='issue' AND EXISTS(
+                SELECT 1 FROM stock_operation_issues i
+                WHERE i.run=r.run AND i.reservation=r.original AND i.issued_cursor<=?6))
+             OR (r.kind='return' AND EXISTS(
+                SELECT 1 FROM stock_operation_returns t
+                WHERE t.run=r.run AND t.movement=r.original AND t.returned_cursor<=?6))
+           )",
+    )?;
+    let rows = operations.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (original, reversal, kind, cursor) = row?;
+        let kind = if kind == "return" {
+            "return_reversal"
+        } else {
+            "issue_reversal"
+        };
+        corrections.push((cursor, reversal, original, kind));
+    }
+    corrections.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    Ok(corrections
+        .into_iter()
+        .map(|(_, reversal, original, kind)| {
+            json!({
+                "reversal_id": reversal,
+                "reverses_movement_id": original,
+                "kind": kind
+            })
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy)]
