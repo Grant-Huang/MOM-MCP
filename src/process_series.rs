@@ -6,7 +6,12 @@ use mom_des::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{process_sampling::Config, quality_facts::INSPECTION};
+use crate::{
+    equipment_facts::{CHANGEOVER_COMPLETED, CHANGEOVER_STARTED},
+    process_sampling::Config,
+    quality_facts::INSPECTION,
+    simulation::MACHINING_COMPLETED_EVENT,
+};
 
 pub(crate) use mom_mcp::mes_world::{
     PROCESS_SERIES as OPERATION, PROCESS_SERIES_CONTRACT as CONTRACT,
@@ -49,8 +54,15 @@ struct Inspection {
     minute: u64,
     work_order: String,
     equipment_id: Option<String>,
+    machining_minute: Option<u64>,
     passed: Option<bool>,
     spec_revision: Option<u64>,
+}
+
+impl Inspection {
+    fn align_minute(&self) -> u64 {
+        self.machining_minute.unwrap_or(self.minute)
+    }
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -60,16 +72,54 @@ fn text(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn machining_for(
+    events: &[Event],
+    work_order: &str,
+    inspection_minute: u64,
+) -> Option<(u64, String)> {
+    let mut latest = None;
+    for event in events {
+        if event.kind != MACHINING_COMPLETED_EVENT || event.minute > inspection_minute {
+            continue;
+        }
+        let Some(completions) = event.payload["completions"].as_array() else {
+            continue;
+        };
+        for completion in completions {
+            if text(&completion["work_order"]).as_deref() != Some(work_order) {
+                continue;
+            }
+            let Some(device) = text(&completion["device"]) else {
+                continue;
+            };
+            latest = Some((event.minute, device));
+        }
+    }
+    latest
+}
+
 fn inspections_from(events: &[Event]) -> Vec<Inspection> {
     events
         .iter()
         .filter(|event| event.kind == INSPECTION)
         .filter_map(|event| {
+            let work_order = text(&event.payload["work_order"])?;
+            let machining = machining_for(events, &work_order, event.minute);
             Some(Inspection {
                 minute: event.minute,
-                work_order: text(&event.payload["work_order"])?,
-                equipment_id: text(&event.payload["equipment_id"]),
-                passed: event.payload["passed"].as_bool(),
+                work_order,
+                equipment_id: machining
+                    .as_ref()
+                    .map(|(_, device)| device.clone())
+                    .or_else(|| text(&event.payload["equipment_id"])),
+                machining_minute: machining.map(|(minute, _)| minute),
+                passed: event.payload["passed"]
+                    .as_bool()
+                    .or_else(|| match event.payload["result"].as_str() {
+                        Some("pass") => Some(true),
+                        Some("fail") => Some(false),
+                        _ => None,
+                    }),
                 spec_revision: event.payload["measurement"]["spec_revision"].as_u64(),
             })
         })
@@ -177,10 +227,119 @@ fn orders_in(inspections: &[Inspection], equipment: &str, from: u64, to: u64) ->
     inspections
         .iter()
         .filter(|row| {
-            (from..to).contains(&row.minute) && row.equipment_id.as_deref() == Some(equipment)
+            (from..to).contains(&row.align_minute())
+                && row.equipment_id.as_deref() == Some(equipment)
         })
         .map(|row| row.work_order.clone())
         .collect()
+}
+
+fn product_segments(events: &[Event], equipment: &str, from: u64, to: u64) -> Vec<Value> {
+    let mut changes: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind.as_str(),
+                CHANGEOVER_STARTED | CHANGEOVER_COMPLETED
+            ) && text(&event.payload["equipment_id"]).as_deref() == Some(equipment)
+        })
+        .collect();
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    changes.sort_by_key(|event| (event.minute, event.cursor));
+    let mut part = changes
+        .iter()
+        .find(|event| event.kind == CHANGEOVER_STARTED)
+        .and_then(|event| text(&event.payload["from_part_number"]));
+    let mut phase_from = None;
+    let mut phase_to = None;
+    let mut open_from = from;
+    let mut segments = Vec::new();
+    let push = |segments: &mut Vec<Value>,
+                start: u64,
+                end: u64,
+                part: &Option<String>,
+                phase_from: &Option<String>,
+                phase_to: &Option<String>| {
+        if start >= end {
+            return;
+        }
+        if phase_from.is_some() {
+            segments.push(json!({
+                "from_minute": start,
+                "to_minute": end,
+                "part_number": Value::Null,
+                "phase": "changeover",
+                "from_part_number": phase_from,
+                "to_part_number": phase_to
+            }));
+        } else if let Some(part) = part {
+            segments.push(json!({
+                "from_minute": start,
+                "to_minute": end,
+                "part_number": part
+            }));
+        }
+    };
+    for event in changes {
+        if event.minute < from {
+            if event.kind == CHANGEOVER_STARTED {
+                phase_from = text(&event.payload["from_part_number"]);
+                phase_to = text(&event.payload["to_part_number"]);
+            } else if event.kind == CHANGEOVER_COMPLETED {
+                part = text(&event.payload["to_part_number"]).or(part);
+                phase_from = None;
+                phase_to = None;
+            }
+            continue;
+        }
+        if event.minute >= to {
+            break;
+        }
+        push(
+            &mut segments,
+            open_from,
+            event.minute,
+            &part,
+            &phase_from,
+            &phase_to,
+        );
+        open_from = event.minute;
+        if event.kind == CHANGEOVER_STARTED {
+            phase_from = text(&event.payload["from_part_number"]);
+            phase_to = text(&event.payload["to_part_number"]);
+            if part.is_none() {
+                part = phase_from.clone();
+            }
+        } else {
+            part = text(&event.payload["to_part_number"]).or(part);
+            phase_from = None;
+            phase_to = None;
+        }
+    }
+    push(&mut segments, open_from, to, &part, &phase_from, &phase_to);
+    segments
+}
+
+fn part_at(segments: &[Value], minute: u64) -> Value {
+    segments
+        .iter()
+        .find(|segment| {
+            let start = segment["from_minute"].as_u64().unwrap_or(0);
+            let end = segment["to_minute"].as_u64().unwrap_or(0);
+            (start..end).contains(&minute)
+        })
+        .map(|segment| segment["part_number"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn alarm_open_at(intervals: &[Value], minute: u64) -> bool {
+    intervals.iter().any(|interval| {
+        let start = interval["from_minute"].as_u64().unwrap_or(0);
+        let end = interval["to_minute"].as_u64().unwrap_or(0);
+        (start..end).contains(&minute)
+    })
 }
 
 pub(crate) fn compose(
@@ -218,7 +377,7 @@ pub(crate) fn compose(
     let scoped: Vec<_> = inspections
         .iter()
         .filter(|row| {
-            (from..to).contains(&row.minute)
+            (from..to).contains(&row.align_minute())
                 && row.equipment_id.as_deref() == Some(point.equipment_id.as_str())
                 && selection
                     .work_order
@@ -312,7 +471,7 @@ pub(crate) fn compose(
         };
         if let Some(sample) = rows
             .iter()
-            .find(|row| row.minute == inspection.minute && usable(row))
+            .find(|row| row.minute == inspection.align_minute() && usable(row))
         {
             groups.get_mut(key).unwrap().push(sample.value.unwrap());
         }
@@ -341,6 +500,33 @@ pub(crate) fn compose(
     if specs.is_empty() {
         gaps.push("no_specification_segment");
     }
+    let products = product_segments(events, &point.equipment_id, from, to);
+    if products.is_empty() {
+        gaps.push("no_product_segment");
+    }
+    let links: Vec<Value> = scoped
+        .iter()
+        .take(limit)
+        .map(|inspection| {
+            let align = inspection.align_minute();
+            let sample = rows.iter().find(|row| row.minute == align);
+            let raw_value = sample
+                .filter(|row| usable(row))
+                .and_then(|row| row.value)
+                .map_or(Value::Null, |value| json!(value));
+            json!({
+                "work_order": inspection.work_order,
+                "inspection_minute": inspection.minute,
+                "machining_minute": inspection.machining_minute,
+                "raw_minute": align,
+                "raw_value": raw_value,
+                "alarm_open": alarm_open_at(&intervals, align),
+                "passed": inspection.passed,
+                "spec_revision": inspection.spec_revision,
+                "part_number": part_at(&products, align)
+            })
+        })
+        .collect();
     json!({
         "from_minute": from,
         "to_minute": to,
@@ -360,6 +546,8 @@ pub(crate) fn compose(
         "alarm_records": alarm_records,
         "associations": associations,
         "spec_segments": specs,
+        "product_segments": products,
+        "inspection_links": links,
         "quality_groups": {
             "good": group_summary(&groups["good"]),
             "bad": group_summary(&groups["bad"])
@@ -538,5 +726,108 @@ mod tests {
         assert_eq!(result["sample_count"], 2);
         assert_eq!(result["over_limit_minutes"], 0);
         assert_eq!(result["peak"], 60.0);
+    }
+
+    #[test]
+    fn qa_inspection_follows_machining_device_across_changeover() {
+        let events = vec![
+            Event {
+                cursor: 1,
+                minute: 2,
+                kind: MACHINING_COMPLETED_EVENT.into(),
+                payload: json!({"completions":[{"work_order":"WO-1","device":"VMC-01","work_center":"WA-VMC","quantity":1}]}),
+            },
+            Event {
+                cursor: 2,
+                minute: 3,
+                kind: CHANGEOVER_STARTED.into(),
+                payload: json!({
+                    "changeover_id":"VMC-01-CO-1",
+                    "equipment_id":"VMC-01",
+                    "from_part_number":"PART-A",
+                    "to_part_number":"PART-B"
+                }),
+            },
+            Event {
+                cursor: 3,
+                minute: 4,
+                kind: INSPECTION.into(),
+                payload: json!({
+                    "work_order":"WO-1",
+                    "equipment_id":"QA-BENCH-01",
+                    "passed":false,
+                    "measurement":{"spec_revision":1}
+                }),
+            },
+            Event {
+                cursor: 4,
+                minute: 5,
+                kind: CHANGEOVER_COMPLETED.into(),
+                payload: json!({
+                    "changeover_id":"VMC-01-CO-1",
+                    "equipment_id":"VMC-01",
+                    "from_part_number":"PART-A",
+                    "to_part_number":"PART-B"
+                }),
+            },
+            Event {
+                cursor: 5,
+                minute: 6,
+                kind: MACHINING_COMPLETED_EVENT.into(),
+                payload: json!({"completions":[{"work_order":"WO-2","device":"VMC-01","work_center":"WA-VMC","quantity":1}]}),
+            },
+            Event {
+                cursor: 6,
+                minute: 7,
+                kind: INSPECTION.into(),
+                payload: json!({
+                    "work_order":"WO-2",
+                    "equipment_id":"QA-BENCH-01",
+                    "passed":true,
+                    "measurement":{"spec_revision":2}
+                }),
+            },
+        ];
+        let alarms = vec![
+            Alarm {
+                point_id: "LOAD".into(),
+                minute: 2,
+                kind: "opened".into(),
+            },
+            Alarm {
+                point_id: "LOAD".into(),
+                minute: 3,
+                kind: "closed".into(),
+            },
+        ];
+        let buckets = vec![bucket(2, Some(95.0), "good"), bucket(6, Some(60.0), "good")];
+        let mut window = selection();
+        window.to_minute = Some(8);
+        let result = compose(&config(), &buckets, &alarms, &events, 0, 8, &window);
+        assert_eq!(result["associations"][0]["work_order"], "WO-1");
+        assert_eq!(
+            result["associations"][0]["match_basis"],
+            "single_inspection"
+        );
+        assert_eq!(result["spec_segments"].as_array().unwrap().len(), 2);
+        assert_eq!(result["spec_segments"][0]["spec_revision"], 1);
+        assert_eq!(result["spec_segments"][1]["spec_revision"], 2);
+        assert_eq!(result["product_segments"][0]["part_number"], "PART-A");
+        assert_eq!(result["product_segments"][1]["phase"], "changeover");
+        assert_eq!(result["product_segments"][2]["part_number"], "PART-B");
+        let links = result["inspection_links"].as_array().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0]["work_order"], "WO-1");
+        assert_eq!(links[0]["inspection_minute"], 4);
+        assert_eq!(links[0]["machining_minute"], 2);
+        assert_eq!(links[0]["raw_value"], 95.0);
+        assert_eq!(links[0]["alarm_open"], true);
+        assert_eq!(links[0]["part_number"], "PART-A");
+        assert_eq!(links[1]["part_number"], "PART-B");
+        assert_eq!(links[1]["spec_revision"], 2);
+        assert_eq!(links[1]["raw_value"], 60.0);
+        assert_eq!(links[1]["alarm_open"], false);
+        assert_eq!(result["quality_groups"]["bad"]["mean"], 95.0);
+        assert_eq!(result["quality_groups"]["good"]["mean"], 60.0);
     }
 }

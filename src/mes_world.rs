@@ -680,6 +680,18 @@ pub fn extend_run_card(
                     false
                 ),
                 field("spec_segments", "array", "按检验时点分段的规格版本", false),
+                field(
+                    "product_segments",
+                    "array",
+                    "按设备换型时点分段的产品；换型中产品为空",
+                    false
+                ),
+                field(
+                    "inspection_links",
+                    "array",
+                    "检验与加工时点原值、告警和产品的下钻依据",
+                    false
+                ),
                 field("next_offset", "integer", "下一页偏移；末页为 null", true),
                 field("gaps", "array", "当前回包缺少且未估算的证据", false)
             ]),
