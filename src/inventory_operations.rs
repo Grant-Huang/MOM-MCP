@@ -183,6 +183,36 @@ fn lot_matches(lot_id: &str, supplier_lot: &str) -> bool {
         || lot_id == format!("{supplier_lot}-H")
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PostedReceipt {
+    pub(crate) lot: String,
+    pub(crate) item: String,
+    pub(crate) unit: String,
+    pub(crate) quantity: i64,
+}
+
+fn posted_arrived(
+    posted: &[PostedReceipt],
+    lot: &str,
+    item: &str,
+    unit: Option<&str>,
+    split: bool,
+) -> i64 {
+    posted
+        .iter()
+        .filter(|row| {
+            row.item == item
+                && unit.is_none_or(|unit| row.unit == unit)
+                && if split {
+                    lot_matches(&row.lot, lot)
+                } else {
+                    row.lot == lot
+                }
+        })
+        .map(|row| row.quantity)
+        .sum()
+}
+
 struct Transit {
     item_id: String,
     location: String,
@@ -195,18 +225,11 @@ fn confirmed_transit(
     events: &[mom_des::Event],
     calendar: Option<&crate::warehouse_calendar::Calendar>,
     clock: u64,
-    posted: Option<&BTreeMap<String, i64>>,
+    posted: Option<&[PostedReceipt]>,
 ) -> Vec<Transit> {
     let mut received: BTreeMap<String, i64> = BTreeMap::new();
     let mut commitments = Vec::new();
     let mut delays = Vec::new();
-    if let Some(posted) = posted {
-        received.extend(
-            posted
-                .iter()
-                .map(|(lot, quantity)| (lot.clone(), *quantity)),
-        );
-    }
     for event in events
         .iter()
         .filter(|event| event.kind == crate::warehouse_calendar::EVENT && event.minute <= clock)
@@ -264,11 +287,15 @@ fn confirmed_transit(
         if place_item != item || place_unit != unit {
             continue;
         }
-        let arrived = received
-            .iter()
-            .filter(|(posted, _)| lot_matches(posted, lot))
-            .map(|(_, quantity)| *quantity)
-            .sum::<i64>();
+        let arrived = if let Some(posted) = posted {
+            posted_arrived(posted, lot, item, Some(unit), true)
+        } else {
+            received
+                .iter()
+                .filter(|(posted, _)| lot_matches(posted, lot))
+                .map(|(_, quantity)| *quantity)
+                .sum::<i64>()
+        };
         lines.push(Transit {
             item_id: item.to_owned(),
             location: location.to_owned(),
@@ -289,7 +316,11 @@ fn confirmed_transit(
         ) else {
             continue;
         };
-        let arrived = received.get(lot).copied().unwrap_or(0);
+        let arrived = if let Some(posted) = posted {
+            posted_arrived(posted, lot, item, row["unit"].as_str(), false)
+        } else {
+            received.get(lot).copied().unwrap_or(0)
+        };
         lines.push(Transit {
             item_id: item.to_owned(),
             location: location.to_owned(),
@@ -380,7 +411,7 @@ pub(crate) fn compose_with(
     location: Option<&str>,
     events: &[mom_des::Event],
     calendar: Option<&crate::warehouse_calendar::Calendar>,
-    posted: Option<&BTreeMap<String, i64>>,
+    posted: Option<&[PostedReceipt]>,
 ) -> Value {
     let transit = confirmed_transit(events, calendar, clock, posted);
     let transit_known = !transit.is_empty();
@@ -935,6 +966,15 @@ mod tests {
         }
     }
 
+    fn posted_lot(lot: &str, item: &str, unit: &str, quantity: i64) -> PostedReceipt {
+        PostedReceipt {
+            lot: lot.into(),
+            item: item.into(),
+            unit: unit.into(),
+            quantity,
+        }
+    }
+
     fn purchase_calendar() -> crate::warehouse_calendar::Calendar {
         serde_json::from_value(json!({
             "receipts": {
@@ -1115,7 +1155,7 @@ mod tests {
             },
         ];
         let calendar = purchase_calendar();
-        let posted = BTreeMap::new();
+        let posted = Vec::new();
         let result = compose_with(
             &[held_fact()],
             &json!({"items":[]}),
@@ -1131,8 +1171,7 @@ mod tests {
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
         assert_eq!(result["items"][0]["received"], "0");
-        let mut posted = BTreeMap::new();
-        posted.insert("IN-RAW-D0".into(), 2_000);
+        let posted = vec![posted_lot("IN-RAW-D0", "WA-RAW", "each", 2_000)];
         let posted_result = compose_with(
             &[held_fact()],
             &json!({"items":[]}),
@@ -1166,9 +1205,10 @@ mod tests {
                 }]
             }),
         }];
-        let mut split_posted = BTreeMap::new();
-        split_posted.insert("IN-RAW-D0".into(), 2_000);
-        split_posted.insert("IN-RAW-D0-B".into(), 4_000);
+        let split_posted = vec![
+            posted_lot("IN-RAW-D0", "WA-RAW", "each", 2_000),
+            posted_lot("IN-RAW-D0-B", "WA-RAW", "each", 4_000),
+        ];
         let split = compose_with(
             &[held_fact()],
             &json!({"items":[]}),
@@ -1246,8 +1286,7 @@ mod tests {
                 ]
             }),
         }];
-        let mut posted = BTreeMap::new();
-        posted.insert("IN-RAW-D0-D0".into(), 2_000);
+        let posted = vec![posted_lot("IN-RAW-D0-D0", "WA-RAW", "each", 2_000)];
         let result = compose_with(
             &[held_fact()],
             &json!({"items":[]}),
@@ -1262,6 +1301,138 @@ mod tests {
             Some(&posted),
         );
         assert_eq!(result["items"][0]["confirmed_in_transit"], "10");
+    }
+
+    #[test]
+    fn posted_receipt_matches_commitment_item_and_unit() {
+        let events = [mom_des::Event {
+            cursor: 1,
+            minute: 5,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "commitments": [{
+                    "supplier": "SUP-A",
+                    "supplier_lot": "IN-RAW-D0",
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "due_minute": 8
+                }]
+            }),
+        }];
+        let calendar = purchase_calendar();
+        let other_item = vec![posted_lot("IN-RAW-D0", "WA-OTHER", "each", 2_000)];
+        let other = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&other_item),
+        );
+        assert_eq!(other["items"][0]["confirmed_in_transit"], "6");
+        let other_unit = vec![posted_lot("IN-RAW-D0", "WA-RAW", "m", 2_000)];
+        let unit = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&other_unit),
+        );
+        assert_eq!(unit["items"][0]["confirmed_in_transit"], "6");
+        let same = vec![posted_lot("IN-RAW-D0", "WA-RAW", "each", 2_000)];
+        let matched = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            8,
+            8,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+            Some(&same),
+        );
+        assert_eq!(matched["items"][0]["confirmed_in_transit"], "4");
+    }
+
+    #[test]
+    fn rejected_delayed_receipt_stays_in_transit_until_posted() {
+        let events = [mom_des::Event {
+            cursor: 1,
+            minute: 6,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "receipt_adjustments": [{
+                    "schedule_id": "RAW",
+                    "item_id": "WA-RAW",
+                    "lot_id": "IN-RAW-D0",
+                    "quantity": "3",
+                    "unit": "each",
+                    "location": "RAW-01",
+                    "planned_minute": 6,
+                    "action": "delayed",
+                    "revised_minute": 12
+                }]
+            }),
+        }];
+        let rejected = Vec::new();
+        let result = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            7,
+            7,
+            None,
+            None,
+            &events,
+            None,
+            Some(&rejected),
+        );
+        assert_eq!(result["items"][0]["confirmed_in_transit"], "3");
+        let other_item = vec![posted_lot("IN-RAW-D0", "WA-OTHER", "each", 3_000)];
+        let mismatched = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            7,
+            7,
+            None,
+            None,
+            &events,
+            None,
+            Some(&other_item),
+        );
+        assert_eq!(mismatched["items"][0]["confirmed_in_transit"], "3");
+        let posted = vec![posted_lot("IN-RAW-D0", "WA-RAW", "each", 3_000)];
+        let received = compose_with(
+            &[held_fact()],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            7,
+            7,
+            None,
+            None,
+            &events,
+            None,
+            Some(&posted),
+        );
+        assert_eq!(received["items"][0]["confirmed_in_transit"], "0");
     }
 
     #[test]
