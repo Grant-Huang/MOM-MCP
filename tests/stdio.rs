@@ -31147,3 +31147,86 @@ async fn p25_80_cycle_count_corrections_include_later_receipt_issue_and_return_r
         "{return_balance}"
     );
 }
+
+#[tokio::test]
+async fn p25_81_quantity_abc_keeps_comparable_groups_and_unknown_amount() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("quantity-abc.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-quantity-abc");
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+        "item_categories":{"WA-RAW":"raw","WA-WIRE":"wire"},
+        "quantity_abc":{"a_through":0.7,"b_through":0.9}
+    });
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-quantity-abc").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let first = call(
+        &enabled,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":8}}),
+    )
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["quantity_abc"]["version"], "quantity_abc@2");
+    assert_eq!(
+        first["data"]["quantity_abc"]["basis"],
+        "same_category_same_unit_net_consumption"
+    );
+    assert_eq!(
+        first["data"]["quantity_abc"]["thresholds"]["a_through"],
+        0.7
+    );
+    assert_eq!(
+        first["data"]["quantity_abc"]["thresholds"]["b_through"],
+        0.9
+    );
+    assert_eq!(
+        first["data"]["quantity_abc"]["window"],
+        json!({"from_minute":0,"to_minute":8})
+    );
+    assert!(first["data"]["amount_abc"].is_null());
+    let again = call(
+        &enabled,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":8}}),
+    )
+    .await;
+    assert_eq!(again["data"]["quantity_abc"], first["data"]["quantity_abc"]);
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+}

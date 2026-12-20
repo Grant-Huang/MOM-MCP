@@ -2274,6 +2274,14 @@ impl Scenarios {
                         warehouse.events,
                         definition.warehouse_calendar.as_ref(),
                         Some(&posted_receipt_lots(&tx, run)?),
+                        config
+                            .quantity_abc
+                            .map(|thresholds| thresholds.a_through)
+                            .unwrap_or(0.8),
+                        config
+                            .quantity_abc
+                            .map(|thresholds| thresholds.b_through)
+                            .unwrap_or(0.95),
                     );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);

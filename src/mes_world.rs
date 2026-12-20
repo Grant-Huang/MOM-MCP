@@ -569,7 +569,7 @@ pub fn extend_run_card(
                 field(
                     "quantity_abc",
                     "object",
-                    "同单位消耗量 ABC 分类与阈值",
+                    "同类同单位净消耗量 ABC 分类与阈值",
                     false
                 ),
                 field(
