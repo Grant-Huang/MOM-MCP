@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -824,9 +825,238 @@ async fn detail(State(lab): State<Lab>, RoutePath(id): RoutePath<String>) -> Rep
         } else {
             None
         };
-        jobs.push(json!({"job":job,"evidence":evidence}));
+        let reconciliation = match &evidence {
+            Some(evidence) => {
+                let folder = lab.workbench.folder(&job.plan.id).map_err(|_| INVALID_ID)?;
+                Some(reconcile_run(
+                    &experiment.input.preflight,
+                    &experiment.input.scenario,
+                    &folder,
+                    evidence,
+                )?)
+            }
+            None => None,
+        };
+        jobs.push(json!({"job":job,"evidence":evidence,"reconciliation":reconciliation}));
     }
     Ok(Json(json!({"experiment":experiment,"jobs":jobs})))
+}
+
+fn load_run_facts(folder: &Path, evidence: &Value) -> Result<(u64, Vec<(u64, String)>), Error> {
+    let run = evidence["restored_run"]
+        .as_str()
+        .or_else(|| evidence["run_id"].as_str())
+        .ok_or_else(|| storage(anyhow::anyhow!("accepted run is missing")))?;
+    let connection = Connection::open_with_flags(
+        folder.join("run").join("runs.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(storage)?;
+    let state: String = connection
+        .query_row("SELECT state FROM des_runs WHERE run=?1", [run], |row| {
+            row.get(0)
+        })
+        .map_err(storage)?;
+    let simulation: Value = serde_json::from_str(&state).map_err(storage)?;
+    let clock = simulation["timeline"]["clock"].as_u64().unwrap_or(0);
+    let events = simulation["timeline"]["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| {
+            Some((
+                event["minute"].as_u64()?,
+                event["kind"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    Ok((clock, events))
+}
+
+fn reconcile_run(
+    preflight: &Value,
+    definition: &Value,
+    folder: &Path,
+    evidence: &Value,
+) -> Result<Value, Error> {
+    let (clock, events) = load_run_facts(folder, evidence)?;
+    Ok(reconcile_preflight(preflight, definition, clock, &events))
+}
+
+fn has_event(events: &[(u64, String)], kind: &str, clock: u64) -> bool {
+    events
+        .iter()
+        .any(|(minute, event)| event == kind && *minute <= clock)
+}
+
+fn outcome(id: &str, status: &str, reason: &str) -> Value {
+    json!({"id":id,"outcome":status,"reason":reason})
+}
+
+fn reconcile_preflight(
+    preflight: &Value,
+    definition: &Value,
+    clock: u64,
+    events: &[(u64, String)],
+) -> Value {
+    let manufacturing = definition
+        .get("manufacturing")
+        .is_some_and(Value::is_object);
+    let warehouse = definition
+        .get("warehouse_plan")
+        .is_some_and(Value::is_object);
+    let counts = definition["warehouse_plan"]["cycle_counts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let due = definition["analysis_plan"]["due"]
+        .as_object()
+        .is_some_and(|due| !due.is_empty());
+    let stages = definition["work_order_stages"] == true;
+    let inspection = definition["manufacturing"]["automatic_inspection"].is_object();
+    let rework = definition["manufacturing"]["automatic_inspection"]
+        .get("quality_facts")
+        .is_some_and(Value::is_object);
+    let inspected = has_event(events, "inspection_operations_completed", clock);
+    let reworked = has_event(events, "quality_rework_started", clock);
+    let staged = has_event(events, "work_order_stage_changed", clock);
+    let arrived = has_event(events, "work_order_arrival", clock);
+    let equipped = has_event(events, "equipment_state_changes", clock)
+        || has_event(events, "equipment_planned_stop_boundaries", clock);
+    let moved = has_event(events, "receipt_arrival", clock)
+        || has_event(events, "work_order_arrival", clock);
+    let counted = counts.iter().any(|count| {
+        count["minute"]
+            .as_u64()
+            .is_some_and(|minute| minute <= clock)
+    });
+    let items = preflight["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let id = item["id"].as_str().unwrap_or("");
+            match id {
+                "mes.equipment.read_overview" | "mes.equipment.read_state_intervals" => {
+                    if !manufacturing {
+                        outcome(id, "missing_facts", "缺少制造配置，运行没有设备事实。")
+                    } else if equipped {
+                        outcome(id, "matched", "运行已提交设备状态事实。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有设备状态事件。")
+                    }
+                }
+                "mes.quality.read_overview"
+                | "mes.quality.read_cohort"
+                | "mes.quality.read_disposition_queue"
+                | "mes.quality.read_observation"
+                | "mes.quality.read_batch_impact"
+                | "mes.production.read_trend"
+                | "quality.first_pass_yield" => {
+                    if !manufacturing {
+                        outcome(id, "missing_facts", "缺少制造配置，没有质量事实。")
+                    } else if id == "mes.production.read_trend" && (!due || !inspection) {
+                        outcome(id, "missing_facts", "生产趋势缺少交期或自动终检。")
+                    } else if id == "quality.first_pass_yield" && !inspection {
+                        outcome(id, "missing_facts", "缺少自动终检，首检分母不能确认。")
+                    } else if inspected {
+                        outcome(id, "matched", "窗口内已有终检事实。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有终检事件，首检结果保持未知。")
+                    }
+                }
+                "mes.warehouse.read_stock_position" => {
+                    if warehouse {
+                        outcome(id, "matched", "仓库计划已冻结，库存余额可按运行读取。")
+                    } else {
+                        outcome(id, "missing_facts", "缺少仓库计划，没有库存余额事实。")
+                    }
+                }
+                "mes.warehouse.read_overview"
+                | "mes.warehouse.read_inventory_window"
+                | "mes.warehouse.read_material_readiness" => {
+                    if !warehouse {
+                        outcome(id, "missing_facts", "缺少仓库计划，没有收发事实。")
+                    } else if moved {
+                        outcome(id, "matched", "窗口内已有仓库收发或工单事实。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有仓库收发事件。")
+                    }
+                }
+                "mes.warehouse.read_inventory_cycle_count" => {
+                    if !warehouse || counts.is_empty() {
+                        outcome(id, "missing_facts", "没有盘点配置，盘点事实缺失。")
+                    } else if counted {
+                        outcome(id, "matched", "运行已到达盘点分钟。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有到达盘点分钟。")
+                    }
+                }
+                "mes.planning.read_overview" => {
+                    if due {
+                        outcome(id, "matched", "交期已冻结，计划总览可按运行读取。")
+                    } else {
+                        outcome(id, "missing_facts", "缺少交期，没有计划事实。")
+                    }
+                }
+                "mes.planning.read_orders" => {
+                    if !due {
+                        outcome(id, "missing_facts", "缺少交期，没有计划工单事实。")
+                    } else if arrived {
+                        outcome(id, "matched", "窗口内已有工单到达。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有工单到达。")
+                    }
+                }
+                "mes.planning.read_changes" => {
+                    if !due {
+                        outcome(id, "missing_facts", "缺少交期，没有计划变更事实。")
+                    } else if has_event(events, "work_order_due_changed", clock)
+                        || has_event(events, "work_order_priority_changed", clock)
+                    {
+                        outcome(id, "matched", "窗口内已有计划变更。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有计划变更事件。")
+                    }
+                }
+                "mes.lean.read_overview" | "mes.lean.read_work_order_flow" => {
+                    if !stages {
+                        outcome(id, "missing_facts", "缺少工单阶段，精益事实缺失。")
+                    } else if staged {
+                        outcome(id, "matched", "窗口内已有工单阶段事实。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有工单阶段事件。")
+                    }
+                }
+                "quality.rework.coverage" => {
+                    if rework {
+                        outcome(id, "matched", "返工事实已配置。")
+                    } else {
+                        outcome(id, "missing_facts", "未配置返工事实，返工指标保持未知。")
+                    }
+                }
+                "quality.rework.quantity"
+                | "quality.rework.attempts"
+                | "quality.rework.occupation_minutes" => {
+                    if !rework {
+                        outcome(id, "missing_facts", "缺少返工事实，数量保持未知。")
+                    } else if reworked {
+                        outcome(id, "matched", "窗口内已有返工实绩。")
+                    } else if inspected {
+                        outcome(id, "matched", "窗口内已有终检，返工为实测零。")
+                    } else {
+                        outcome(id, "no_events", "窗口内没有终检，返工次数不能记为零。")
+                    }
+                }
+                _ => outcome(id, "no_events", "窗口内没有对应事件。"),
+            }
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "clock": clock,
+        "items": items,
+        "note": "对账只读取已接受运行，不推进时钟，也不改变发布。",
+    })
 }
 
 async fn archive(State(lab): State<Lab>, RoutePath(id): RoutePath<String>) -> Reply<Value> {
@@ -931,4 +1161,113 @@ async fn resume(
     drop(active);
     super::launch(lab.workbench.clone(), job.plan, folder, None);
     Ok(Json(json!({"id":job_id})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn five() -> Value {
+        serde_json::from_str(FIVE_DOMAIN).unwrap()
+    }
+
+    fn item<'a>(report: &'a Value, id: &str) -> &'a Value {
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn preflight_reconciliation_separates_match_empty_window_and_missing_facts() {
+        let definition = five();
+        let preflight = preflight(&definition, 36, &[], "complete");
+        let matched = reconcile_preflight(
+            &preflight,
+            &definition,
+            500,
+            &[
+                (0, "equipment_state_changes".into()),
+                (4, "receipt_arrival".into()),
+                (12, "work_order_arrival".into()),
+                (484, "inspection_operations_completed".into()),
+                (485, "quality_rework_started".into()),
+                (480, "work_order_stage_changed".into()),
+            ],
+        );
+        assert_eq!(
+            item(&matched, "mes.quality.read_overview")["outcome"],
+            "matched"
+        );
+        assert_eq!(
+            item(&matched, "quality.rework.attempts")["outcome"],
+            "matched"
+        );
+        assert_eq!(
+            item(&matched, "mes.lean.read_overview")["outcome"],
+            "matched"
+        );
+        assert_eq!(
+            item(&matched, "mes.warehouse.read_inventory_cycle_count")["outcome"],
+            "matched"
+        );
+
+        let empty = reconcile_preflight(
+            &preflight,
+            &definition,
+            2,
+            &[(0, "equipment_state_changes".into())],
+        );
+        assert_eq!(
+            item(&empty, "mes.quality.read_overview")["outcome"],
+            "no_events"
+        );
+        assert_eq!(
+            item(&empty, "quality.first_pass_yield")["outcome"],
+            "no_events"
+        );
+        assert_eq!(
+            item(&empty, "quality.rework.attempts")["outcome"],
+            "no_events"
+        );
+        assert_eq!(
+            item(&empty, "mes.warehouse.read_inventory_cycle_count")["outcome"],
+            "no_events"
+        );
+        assert_eq!(
+            item(&empty, "mes.equipment.read_overview")["outcome"],
+            "matched"
+        );
+
+        let mut missing = definition.clone();
+        missing["work_order_stages"] = json!(false);
+        missing["manufacturing"]["automatic_inspection"]
+            .as_object_mut()
+            .unwrap()
+            .remove("quality_facts");
+        let missing_preflight = super::preflight(&missing, 36, &[], "partial");
+        let missing_report = reconcile_preflight(
+            &missing_preflight,
+            &missing,
+            500,
+            &[
+                (484, "inspection_operations_completed".into()),
+                (480, "work_order_stage_changed".into()),
+            ],
+        );
+        assert_eq!(
+            item(&missing_report, "mes.lean.read_overview")["outcome"],
+            "missing_facts"
+        );
+        assert_eq!(
+            item(&missing_report, "quality.rework.attempts")["outcome"],
+            "missing_facts"
+        );
+        assert_eq!(
+            item(&missing_report, "mes.quality.read_overview")["outcome"],
+            "matched"
+        );
+    }
 }

@@ -34,6 +34,12 @@ def group_orders(snapshot, ledger, events):
     require(set(arrivals) == created, "arrival events do not match created order IDs")
 
     orders = defaultdict(dict)
+    rework = (
+        snapshot.get("definition", {})
+        .get("manufacturing", {})
+        .get("automatic_inspection", {})
+        .get("quality_facts")
+    )
     for entry in ledger:
         order = entry.get("work_order")
         if order not in arrivals:
@@ -45,6 +51,10 @@ def group_orders(snapshot, ledger, events):
         elif kind == "operation_complete":
             orders[order][entry["operation"] + "_end"] = entry["minute"]
         elif kind in ("work_order_release", "work_order_complete", "inspection", "finished_output_receipt"):
+            # Rework records a second inspection. Keep the latest result for output reconciliation.
+            if kind == "inspection" and kind in orders[order] and isinstance(rework, dict):
+                orders[order][kind] = entry
+                continue
             require(kind not in orders[order], ("duplicate terminal event", order, kind))
             orders[order][kind] = entry
 

@@ -40,7 +40,7 @@ id = "SIMULATION-LAB-01"
 spec = "acceptance/MOCK_PREHEAT_WORKBENCH.md"
 features = ["F05", "F08", "F12", "F15"]
 workflow = ".github/workflows/acceptance.yml"
-tests = ["scripts/check-simulation-lab.mjs", "scripts/check-preheat-receipt.py", "scripts/check-default-start.mjs"]
+tests = ["scripts/check-simulation-lab.mjs", "scripts/check-lab-preflight.mjs", "scripts/check-preheat-receipt.py", "scripts/check-default-start.mjs"]
 
 [[workbench_case]]
 id = "WORKSPACE-NAVIGATION-01"
