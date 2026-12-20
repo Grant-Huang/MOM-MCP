@@ -138,7 +138,8 @@ pub(crate) fn compose(
     }
     let mut edges = public_edges(&listed);
     edges.extend(rework_edges(tx, run)?);
-    edges.extend(return_edges(tx, run)?);
+    let returns = return_edges(tx, run)?;
+    edges.extend(returns.edges);
     let mut visible = dedup_edges(edges);
     if let Some(lot) = selection.lot_id.as_deref() {
         visible = within_depth(&visible, lot, depth);
@@ -245,6 +246,15 @@ pub(crate) fn compose(
     }
     if !next_after_edge_id.is_null() || visible_nodes.len() as u64 > limit {
         gaps.push("node_limit_reached");
+    }
+    if !returns.table_present {
+        gaps.push("material_return_records_unavailable");
+    }
+    if returns.minute_missing {
+        gaps.push("material_return_minute_unavailable");
+    }
+    if returns.location_missing {
+        gaps.push("material_return_location_unavailable");
     }
     Ok(json!({
         "committed_minute": clock,
@@ -407,17 +417,56 @@ fn rework_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
     Ok(edges)
 }
 
-fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
-    let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_operation_returns')",
-        [],
+struct ReturnEdges {
+    edges: Vec<Value>,
+    table_present: bool,
+    minute_missing: bool,
+    location_missing: bool,
+}
+
+fn table_present(tx: &Transaction<'_>, name: &str) -> anyhow::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
         |row| row.get(0),
-    )?;
-    if !exists {
-        return Ok(Vec::new());
+    )
+    .map_err(Into::into)
+}
+
+fn return_commit_minute(
+    tx: &Transaction<'_>,
+    run: &str,
+    cursor: i64,
+) -> anyhow::Result<Option<i64>> {
+    if !table_present(tx, "warehouse_commit_minutes")? {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT m.minute FROM warehouse_commit_minutes m
+         WHERE m.run=?1 AND m.through_cursor>=?2
+         ORDER BY m.through_cursor LIMIT 1",
+        rusqlite::params![run, cursor],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<ReturnEdges> {
+    if !table_present(tx, "stock_operation_returns")? {
+        return Ok(ReturnEdges {
+            edges: Vec::new(),
+            table_present: false,
+            minute_missing: false,
+            location_missing: false,
+        });
     }
     let mut query = tx.prepare(
-        "SELECT t.movement, r.work_order, i.operation, r.lot, r.reservation, t.quantity, s.unit
+        "SELECT t.movement, r.work_order, i.operation, r.lot, r.reservation, t.quantity, s.unit,
+                COALESCE((SELECT m.destination FROM stock_whole_transfers m
+                          WHERE m.run=r.run AND m.lot=r.lot AND m.posted_cursor<i.issued_cursor
+                          ORDER BY m.posted_cursor DESC LIMIT 1), s.location) AS issue_location,
+                t.returned_cursor
          FROM stock_operation_returns t
          JOIN stock_reservations r ON r.run=t.run AND r.reservation=t.reservation
          JOIN stock_operation_issues i ON i.run=r.run AND i.reservation=r.reservation
@@ -438,19 +487,41 @@ fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
             row.get::<_, String>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, String>(6)?,
+            row.get::<_, Option<String>>(7)?,
+            row.get::<_, i64>(8)?,
         ))
     })?;
     let mut edges = Vec::new();
+    let mut minute_missing = false;
+    let mut location_missing = false;
     for row in rows {
-        let (movement, work_order, operation, lot, reservation, quantity, unit) = row?;
+        let (
+            movement,
+            work_order,
+            operation,
+            lot,
+            reservation,
+            quantity,
+            unit,
+            location,
+            returned_cursor,
+        ) = row?;
         if !crate::scenario::identifier(&movement)
             || !crate::scenario::identifier(&work_order)
             || !crate::scenario::identifier(&lot)
         {
             continue;
         }
+        let occurred_minute = return_commit_minute(tx, run, returned_cursor)?;
+        if occurred_minute.is_none() {
+            minute_missing = true;
+        }
+        let location = location.filter(|value| crate::scenario::identifier(value));
+        if location.is_none() {
+            location_missing = true;
+        }
         edges.push(json!({
-            "edge_id": movement,
+            "edge_id": format!("return-{movement}"),
             "kind": "material_return",
             "work_order": work_order,
             "source": {"kind": "work_order", "id": work_order},
@@ -459,10 +530,18 @@ fn return_edges(tx: &Transaction<'_>, run: &str) -> anyhow::Result<Vec<Value>> {
             "quantity": crate::inventory::quantity(quantity),
             "unit": unit,
             "reservation_id": reservation,
-            "operation": operation
+            "operation": operation,
+            "movement_id": movement,
+            "location": location,
+            "occurred_minute": occurred_minute
         }));
     }
-    Ok(edges)
+    Ok(ReturnEdges {
+        edges,
+        table_present: true,
+        minute_missing,
+        location_missing,
+    })
 }
 
 fn node_ids(edges: &[Value]) -> BTreeSet<String> {
@@ -620,6 +699,16 @@ mod tests {
         let edge = json!({"edge_id":"e1","kind":"material_split","quantity":"2"});
         let totals = dedup_quantity(&[edge.clone(), edge]);
         assert_eq!(totals["material_split"], 2000);
+    }
+
+    #[test]
+    fn namespaced_return_edge_survives_input_id_collision() {
+        let edges = dedup_edges(vec![
+            json!({"edge_id":"RPT-1-input-0","kind":"material_input","quantity":"0.5"}),
+            json!({"edge_id":"return-RPT-1-input-0","kind":"material_return","quantity":"1"}),
+        ]);
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[1]["kind"], "material_return");
     }
 
     #[test]

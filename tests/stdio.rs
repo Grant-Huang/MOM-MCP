@@ -28665,6 +28665,19 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
         json!({"reservation_id":"RS-1","operation":"machining"}),
     )
     .await;
+    assert_eq!(
+        invoke(
+            "issue_material_to_operation",
+            json!({
+                "reservation_id":"RS-1",
+                "operation":"machining",
+                "expected_cursor": cursor().await,
+                "idempotency_key": "issue-again"
+            }),
+        )
+        .await["code"],
+        "RESERVATION_STATE_INVALID"
+    );
     apply(
         "start_operation",
         "start",
@@ -28728,7 +28741,8 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
         .filter(|edge| edge["kind"] == "material_return")
         .collect();
     assert_eq!(returns.len(), 1, "{page}");
-    assert_eq!(returns[0]["edge_id"], "RET-1");
+    assert_eq!(returns[0]["edge_id"], "return-RET-1");
+    assert_eq!(returns[0]["movement_id"], "RET-1");
     assert_eq!(returns[0]["quantity"], "1");
     assert_eq!(returns[0]["unit"], "m");
     assert_eq!(returns[0]["reservation_id"], "RS-1");
@@ -28736,6 +28750,18 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
     assert_eq!(returns[0]["operation"], "machining");
     assert_eq!(returns[0]["target"]["id"], "LOT-1");
     assert_eq!(returns[0]["status"], "active");
+    assert_eq!(returns[0]["location"], "RAW-02");
+    assert!(returns[0]["occurred_minute"].as_u64().is_some(), "{page}");
+    assert!(
+        page["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|gap| gap != "material_return_records_unavailable"
+                && gap != "material_return_minute_unavailable"
+                && gap != "material_return_location_unavailable"),
+        "{page}"
+    );
     let input = edges
         .iter()
         .find(|edge| edge["kind"] == "material_input")
@@ -28811,7 +28837,7 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
         }
     }
     assert_eq!(seen.len() as u64, edge_count);
-    assert_eq!(seen.iter().filter(|id| *id == "RET-1").count(), 1);
+    assert_eq!(seen.iter().filter(|id| *id == "return-RET-1").count(), 1);
     let default = connect_mes_world(&db, &run, &site).await;
     let default_card = call(&default, "world.describe", json!({})).await;
     assert_eq!(
@@ -28958,6 +28984,328 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
         call(&host, "get_run", json!({"run_id":run})).await["clock"],
         clock
     );
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DROP TABLE stock_operation_returns", [])
+        .unwrap();
+    let missing = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    assert_eq!(missing["ok"], true, "{missing}");
+    assert!(
+        missing["data"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge["kind"] != "material_return"),
+        "{missing}"
+    );
+    assert!(
+        missing["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "material_return_records_unavailable"),
+        "{missing}"
+    );
+}
+
+#[tokio::test]
+async fn p25_74_partial_return_reversal_and_split_child_return() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lot-genealogy-return-gaps.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "ASM-01", "QA-01"]).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-wip-split-merge.json")).unwrap();
+    definition["scenario_id"] = json!("cnc-genealogy-return-gaps");
+    definition["version"] = json!(1);
+    definition["warehouse_plan"] = json!({});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--scenario-tools"][..], &site].concat()).await;
+    let run = open(&host, "cnc-genealogy-return-gaps").await;
+    let invoke = async |name: &str, args| business(&host, &run, name, args).await;
+    let cursor = async || call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let apply = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] = cursor().await;
+        args["idempotency_key"] = json!(key);
+        let result = invoke(name, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    let route = json!({
+        "machining":{"work_center":"MACH-01","predecessors":[]},
+        "assembly":{"work_center":"ASM-01","predecessors":["machining"]}
+    });
+    for (index, (name, args)) in [
+        ("create_item", json!({"item_id":"FRAME","base_unit":"each"})),
+        ("create_item", json!({"item_id":"WIRE","base_unit":"m"})),
+        (
+            "create_item_revision",
+            json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+        ),
+        (
+            "create_item_revision",
+            json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+        ),
+        (
+            "create_bom_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_bom_components",
+            json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":2,"unit":"m"}}}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"bom","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_route_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_route_operations",
+            json!({"item_id":"FRAME","revision":1,"operations":route}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"route","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}}),
+        ),
+        (
+            "activate_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        apply(name, &format!("setup-{index}"), args).await;
+    }
+    let mut release = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let readiness = invoke("get_release_readiness", release.clone()).await;
+    assert_eq!(readiness["ready"], true, "{readiness}");
+    release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    apply("release_work_order", "release", release).await;
+    apply(
+        "create_receipt",
+        "receipt",
+        json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+    )
+    .await;
+    apply(
+        "assign_receipt_tracking",
+        "track",
+        json!({"receipt_id":"RC-1","lot_id":"LOT-1","supplier_lot":"SUP","location":"RAW-02"}),
+    )
+    .await;
+    apply("post_receipt", "post", json!({"receipt_id":"RC-1"})).await;
+    apply(
+        "create_stock_transfer",
+        "split",
+        json!({
+            "transfer_id":"TR-1",
+            "lot_id":"LOT-1",
+            "child_lot_id":"LOT-2",
+            "quantity":"0.75",
+            "source_location":"RAW-02",
+            "destination_location":"RAW-01",
+            "reason":"split stock"
+        }),
+    )
+    .await;
+    apply(
+        "post_stock_transfer",
+        "split-post",
+        json!({"transfer_id":"TR-1"}),
+    )
+    .await;
+    apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    apply(
+        "reserve_material",
+        "reserve-parent",
+        json!({"reservation_id":"RS-1","work_order":"WO-1","lot_id":"LOT-1","quantity":"1"}),
+    )
+    .await;
+    apply(
+        "pick_material",
+        "pick-parent",
+        json!({"reservation_id":"RS-1"}),
+    )
+    .await;
+    apply(
+        "issue_material_to_operation",
+        "issue-parent",
+        json!({"reservation_id":"RS-1","operation":"machining"}),
+    )
+    .await;
+    apply(
+        "reserve_material",
+        "reserve-child",
+        json!({"reservation_id":"RS-2","work_order":"WO-1","lot_id":"LOT-2","quantity":"0.5"}),
+    )
+    .await;
+    apply(
+        "pick_material",
+        "pick-child",
+        json!({"reservation_id":"RS-2"}),
+    )
+    .await;
+    apply(
+        "issue_material_to_operation",
+        "issue-child",
+        json!({"reservation_id":"RS-2","operation":"machining"}),
+    )
+    .await;
+    apply(
+        "start_operation",
+        "start",
+        json!({"work_order":"WO-1","operation":"machining"}),
+    )
+    .await;
+    apply(
+        "post_operation_report",
+        "report",
+        json!({"work_order":"WO-1","operation":"machining","quantity":4,"material_inputs":{"RS-1":"0.1"}}),
+    )
+    .await;
+    let genealogy_client = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let query = async |arguments| {
+        call(
+            &genealogy_client,
+            "world.query",
+            json!({"operation":"mes.quality.read_lot_genealogy","arguments":arguments}),
+        )
+        .await
+    };
+    let before = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    assert_eq!(before["ok"], true, "{before}");
+    let input_id = before["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "material_input")
+        .and_then(|edge| edge["edge_id"].as_str())
+        .unwrap_or_else(|| panic!("parent input edge: {before}"))
+        .to_owned();
+    apply(
+        "return_unused_material",
+        "return-parent-a",
+        json!({"reservation_id":"RS-1","movement_id":input_id,"quantity":"0.25","reason":"unused"}),
+    )
+    .await;
+    apply(
+        "return_unused_material",
+        "return-parent-b",
+        json!({"reservation_id":"RS-1","movement_id":"RET-2","quantity":"0.25","reason":"unused"}),
+    )
+    .await;
+    apply(
+        "return_unused_material",
+        "return-child",
+        json!({"reservation_id":"RS-2","movement_id":"RET-CHILD","quantity":"0.5","reason":"unused"}),
+    )
+    .await;
+    let parent = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    assert_eq!(parent["ok"], true, "{parent}");
+    let parent_returns: Vec<_> = parent["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["kind"] == "material_return" && edge["target"]["id"] == "LOT-1")
+        .cloned()
+        .collect();
+    assert_eq!(parent_returns.len(), 2, "{parent}");
+    assert!(
+        parent["data"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "material_input"),
+        "{parent}"
+    );
+    assert!(
+        parent_returns
+            .iter()
+            .any(|edge| edge["movement_id"] == input_id
+                && edge["edge_id"] == format!("return-{input_id}")
+                && edge["quantity"] == "0.25"),
+        "{parent}"
+    );
+    assert!(
+        parent_returns.iter().any(|edge| {
+            edge["edge_id"] == "return-RET-2" && edge["quantity"] == "0.25" && edge["unit"] == "m"
+        }),
+        "{parent}"
+    );
+    let child = query(json!({"lot_id":"LOT-2","limit":100})).await;
+    assert_eq!(child["ok"], true, "{child}");
+    let child_return = child["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "material_return" && edge["target"]["id"] == "LOT-2")
+        .unwrap();
+    assert_eq!(child_return["edge_id"], "return-RET-CHILD", "{child}");
+    assert_eq!(child_return["quantity"], "0.5", "{child}");
+    assert_eq!(child_return["unit"], "m", "{child}");
+    assert_eq!(child_return["target"]["id"], "LOT-2", "{child}");
+    assert_eq!(child_return["location"], "RAW-01", "{child}");
+    apply(
+        "reverse_inventory_movement",
+        "reverse-one",
+        json!({
+            "movement_type":"return",
+            "movement_id":"RET-2",
+            "reversal_id":"REV-2",
+            "reason":"incorrect return"
+        }),
+    )
+    .await;
+    let after = query(json!({"lot_id":"LOT-1","limit":100})).await;
+    let remaining: Vec<_> = after["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["kind"] == "material_return" && edge["target"]["id"] == "LOT-1")
+        .cloned()
+        .collect();
+    assert_eq!(remaining.len(), 1, "{after}");
+    assert_eq!(remaining[0]["movement_id"], input_id, "{after}");
+    assert_eq!(remaining[0]["quantity"], "0.25", "{after}");
 }
 
 #[tokio::test]
