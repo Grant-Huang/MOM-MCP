@@ -27418,6 +27418,37 @@ async fn p25_79_inventory_operations_net_confirmed_transit_before_receipt() {
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after["committed_minute"], before["committed_minute"]);
     assert_eq!(after["cursor"], before["cursor"]);
+    for minute in 6..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before_rejected = call(&host, "get_run", json!({"run_id":run})).await;
+    let rejected = call(
+        &enabled,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":8,"item_id":"WA-RAW"}}),
+    )
+    .await;
+    assert_eq!(rejected["ok"], true, "{rejected}");
+    let rejected_raw = rejected["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["location"] == "RAW-01")
+        .unwrap();
+    assert_eq!(rejected_raw["received"], "0", "{rejected_raw}");
+    assert_eq!(rejected_raw["confirmed_in_transit"], "6", "{rejected_raw}");
+    let after_rejected = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(
+        after_rejected["committed_minute"],
+        before_rejected["committed_minute"]
+    );
+    assert_eq!(after_rejected["cursor"], before_rejected["cursor"]);
 }
 
 #[tokio::test]

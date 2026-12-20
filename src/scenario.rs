@@ -1117,6 +1117,28 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     Ok(definition)
 }
 
+fn posted_receipt_lots(tx: &Transaction<'_>, run: &str) -> anyhow::Result<BTreeMap<String, i64>> {
+    let mut statement = tx.prepare(
+        "SELECT s.lot, s.quantity FROM stock_receipts s
+         WHERE s.run=?1
+           AND s.lot IS NOT NULL
+           AND s.posted_cursor IS NOT NULL
+           AND NOT EXISTS(
+             SELECT 1 FROM stock_receipt_reversals r
+             WHERE r.run=s.run AND r.receipt=s.receipt
+           )",
+    )?;
+    let rows = statement.query_map([run], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut posted = BTreeMap::new();
+    for row in rows {
+        let (lot, quantity) = row?;
+        *posted.entry(lot).or_default() += quantity;
+    }
+    Ok(posted)
+}
+
 fn read_work_order(
     tx: &rusqlite::Transaction<'_>,
     run: &str,
@@ -2232,6 +2254,7 @@ impl Scenarios {
                         selection.location.as_deref(),
                         warehouse.events,
                         definition.warehouse_calendar.as_ref(),
+                        Some(&posted_receipt_lots(&tx, run)?),
                     );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
