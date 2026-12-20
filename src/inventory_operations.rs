@@ -547,11 +547,12 @@ pub(crate) fn compose_with(
             continue;
         }
         let running = cumulative.entry(group).or_default();
+        let prior_share = *running / share_base;
         *running += consumption;
         let share = *running / share_base;
-        let class = if share <= a_through {
+        let class = if prior_share < a_through {
             "A"
-        } else if share <= b_through {
+        } else if prior_share < b_through {
             "B"
         } else {
             "C"
@@ -820,7 +821,7 @@ mod tests {
         assert!(result["amount_abc"].is_null());
         assert_eq!(result["items"][0]["book_reconciled"], true);
         assert_eq!(result["cycle_counts"][0]["count_id"], "RAW-COUNT");
-        assert_eq!(result["quantity_abc"]["rows"][0]["class"], "C");
+        assert_eq!(result["quantity_abc"]["rows"][0]["class"], "A");
         assert_eq!(result["quantity_abc"]["rows"][0]["cumulative_share"], 1.0);
     }
 
@@ -1606,7 +1607,66 @@ mod tests {
             None,
         );
         assert_eq!(sole["quantity_abc"]["rows"][0]["cumulative_share"], 1.0);
-        assert_eq!(sole["quantity_abc"]["rows"][0]["class"], "C");
+        assert_eq!(sole["quantity_abc"]["rows"][0]["class"], "A");
+
+        let cases = [
+            (vec![100], vec!["A"], vec![1.0]),
+            (vec![96, 4], vec!["A", "C"], vec![0.96, 1.0]),
+            (vec![60, 25, 15], vec!["A", "A", "B"], vec![0.60, 0.85, 1.0]),
+            (
+                vec![50, 30, 15, 5],
+                vec!["A", "A", "B", "C"],
+                vec![0.50, 0.80, 0.95, 1.0],
+            ),
+        ];
+        for (quantities, classes, shares) in cases {
+            let facts: Vec<_> = quantities
+                .iter()
+                .enumerate()
+                .map(|(index, quantity)| {
+                    consumed(&format!("ITEM-{index}"), Some("raw"), "each", *quantity)
+                })
+                .collect();
+            let result = compose(
+                &facts,
+                &json!({"items":[]}),
+                &json!({"items":[]}),
+                0,
+                20,
+                20,
+                None,
+                None,
+            );
+            let rows = result["quantity_abc"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), classes.len(), "{result}");
+            for (index, class) in classes.iter().enumerate() {
+                assert_eq!(rows[index]["class"], *class, "{result}");
+                assert_eq!(rows[index]["cumulative_share"], shares[index], "{result}");
+            }
+        }
+
+        let tied = [
+            consumed("ITEM-B", Some("raw"), "each", 40),
+            consumed("ITEM-A", Some("raw"), "each", 40),
+            consumed("ITEM-C", Some("raw"), "each", 20),
+        ];
+        let tied_result = compose(
+            &tied,
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        let tied_rows = tied_result["quantity_abc"]["rows"].as_array().unwrap();
+        assert_eq!(tied_rows[0]["item_id"], "ITEM-A");
+        assert_eq!(tied_rows[1]["item_id"], "ITEM-B");
+        assert_eq!(tied_rows[2]["item_id"], "ITEM-C");
+        assert_eq!(tied_rows[0]["class"], "A");
+        assert_eq!(tied_rows[1]["class"], "A");
+        assert_eq!(tied_rows[2]["class"], "B");
 
         let mixed = [
             consumed("ITEM-A", Some("raw"), "each", 70),
