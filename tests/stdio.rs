@@ -28749,12 +28749,156 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
             .any(|row| row["kind"] == "material_return" && row["quantity"] == "1"),
         "{page}"
     );
-    apply(
-        "reverse_inventory_movement",
-        "reverse-return",
-        json!({"movement_type":"return","movement_id":"RET-1","reversal_id":"REV-R","reason":"incorrect return"}),
+    let reports = invoke(
+        "list_operation_reports",
+        json!({"work_order":"WO-1","operation":"machining"}),
     )
     .await;
+    assert_eq!(reports["ok"], true, "{reports}");
+    assert_eq!(
+        reports["reports"][0]["material_inputs"][0]["quantity"], "0.5",
+        "{reports}"
+    );
+    let requirements = invoke("get_material_requirements", json!({"work_order":"WO-1"})).await;
+    assert_eq!(
+        requirements["requirements"][0]["issued"], "0.5",
+        "{requirements}"
+    );
+    assert_eq!(
+        requirements["requirements"][0]["available"], "1.5",
+        "{requirements}"
+    );
+    let returns = invoke(
+        "list_inventory_movements",
+        json!({"movement_type":"return"}),
+    )
+    .await;
+    assert_eq!(
+        returns["movements"].as_array().unwrap().len(),
+        1,
+        "{returns}"
+    );
+    assert_eq!(returns["movements"][0]["quantity"], "1", "{returns}");
+    let balance = invoke(
+        "get_stock_balance",
+        json!({"item_id":"WIRE","revision":1,"location":"RAW-02"}),
+    )
+    .await;
+    assert_eq!(balance["balance"]["on_hand"], "1.5", "{balance}");
+    let edge_count = page["data"]["edge_count"].as_u64().unwrap();
+    assert!(edge_count >= 2, "{page}");
+    let mut seen = Vec::new();
+    let mut cursor_edge = None;
+    loop {
+        let slice = if let Some(after) = cursor_edge.as_deref() {
+            query(json!({"lot_id":"LOT-1","limit":2,"after_edge_id":after})).await
+        } else {
+            query(json!({"lot_id":"LOT-1","limit":2})).await
+        };
+        assert_eq!(slice["ok"], true, "{slice}");
+        assert_eq!(slice["data"]["edge_count"], edge_count, "{slice}");
+        for edge in slice["data"]["edges"].as_array().unwrap() {
+            let id = edge["edge_id"].as_str().unwrap().to_owned();
+            assert!(!seen.contains(&id), "duplicate edge {id}");
+            seen.push(id);
+        }
+        match slice["data"]["next_after_edge_id"].as_str() {
+            Some(next) => cursor_edge = Some(next.to_owned()),
+            None => {
+                assert!(slice["data"]["next_after_edge_id"].is_null(), "{slice}");
+                break;
+            }
+        }
+    }
+    assert_eq!(seen.len() as u64, edge_count);
+    assert_eq!(seen.iter().filter(|id| *id == "RET-1").count(), 1);
+    let default = connect_mes_world(&db, &run, &site).await;
+    let default_card = call(&default, "world.describe", json!({})).await;
+    assert_eq!(
+        default_card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28,
+        "{default_card}"
+    );
+    assert_eq!(
+        call(
+            &default,
+            "world.query",
+            json!({"operation":"mes.quality.read_lot_genealogy","arguments":{"lot_id":"LOT-1"}}),
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+    let (foreign, _foreign) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let denied = call(&foreign, "get_run", json!({"run_id":run})).await;
+    assert_eq!(denied["code"], "RUN_NOT_FOUND", "{denied}");
+    let denied_text = denied.to_string();
+    for id in ["SITE-A", "LOT-1", "RET-1", "SUP", "WO-1"] {
+        assert!(!denied_text.contains(id), "{denied}");
+    }
+    let foreign_world = Command::new(acceptance_binary())
+        .args(["mes-world", "--db"])
+        .arg(&db)
+        .args([
+            "--world-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+            "--world-lot-genealogy",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!foreign_world.status.success());
+    let stderr = String::from_utf8_lossy(&foreign_world.stderr);
+    assert!(stderr.contains("Cannot bind the world"), "{stderr}");
+    for id in ["SITE-A", "LOT-1", "RET-1", "SUP", "WO-1"] {
+        assert!(!stderr.contains(id), "{stderr}");
+    }
+    let reverse_args = json!({
+        "movement_type":"return",
+        "movement_id":"RET-1",
+        "reversal_id":"REV-R",
+        "reason":"incorrect return",
+        "expected_cursor": cursor().await,
+        "idempotency_key": "reverse-return"
+    });
+    let reversed = invoke("reverse_inventory_movement", reverse_args.clone()).await;
+    assert_eq!(reversed["ok"], true, "{reversed}");
+    assert_eq!(
+        invoke("reverse_inventory_movement", reverse_args).await,
+        reversed
+    );
+    assert_eq!(
+        invoke(
+            "reverse_inventory_movement",
+            json!({
+                "movement_type":"return",
+                "movement_id":"RET-1",
+                "reversal_id":"REV-R2",
+                "reason":"repeat reverse",
+                "expected_cursor": cursor().await,
+                "idempotency_key": "reverse-return-again"
+            }),
+        )
+        .await["code"],
+        "MOVEMENT_ALREADY_REVERSED"
+    );
     let after_reversal = query(json!({"lot_id":"LOT-1","limit":100})).await;
     assert_eq!(after_reversal["ok"], true, "{after_reversal}");
     assert!(
@@ -28764,6 +28908,55 @@ async fn p25_74_unused_return_publishes_genealogy_edge() {
             .iter()
             .all(|edge| edge["kind"] != "material_return"),
         "{after_reversal}"
+    );
+    let input_after = after_reversal["data"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "material_input")
+        .unwrap();
+    assert_eq!(input_after["quantity"], "0.5", "{after_reversal}");
+    let reports_after = invoke(
+        "list_operation_reports",
+        json!({"work_order":"WO-1","operation":"machining"}),
+    )
+    .await;
+    assert_eq!(
+        reports_after["reports"][0]["material_inputs"][0]["quantity"], "0.5",
+        "{reports_after}"
+    );
+    let requirements_after =
+        invoke("get_material_requirements", json!({"work_order":"WO-1"})).await;
+    assert_eq!(
+        requirements_after["requirements"][0]["issued"], "1.5",
+        "{requirements_after}"
+    );
+    assert_eq!(
+        requirements_after["requirements"][0]["available"], "0.5",
+        "{requirements_after}"
+    );
+    let balance_after = invoke(
+        "get_stock_balance",
+        json!({"item_id":"WIRE","revision":1,"location":"RAW-02"}),
+    )
+    .await;
+    assert_eq!(
+        balance_after["balance"]["on_hand"], "0.5",
+        "{balance_after}"
+    );
+    let reversals = invoke(
+        "list_inventory_movements",
+        json!({"movement_type":"operation_reversal"}),
+    )
+    .await;
+    assert_eq!(
+        reversals["movements"].as_array().unwrap().len(),
+        1,
+        "{reversals}"
+    );
+    assert_eq!(
+        call(&host, "get_run", json!({"run_id":run})).await["clock"],
+        clock
     );
 }
 
