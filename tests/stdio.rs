@@ -31229,4 +31229,67 @@ async fn p25_81_quantity_abc_keeps_comparable_groups_and_unknown_amount() {
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after["clock"], before["clock"]);
     assert_eq!(after["cursor"], before["cursor"]);
+
+    let unmapped_db = directory.path().join("quantity-abc-unmapped.sqlite");
+    let mut unmapped_definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    unmapped_definition["scenario_id"] = json!("wa-quantity-abc-unmapped");
+    unmapped_definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    assert!(
+        register_definition(&unmapped_db, unmapped_definition)
+            .status
+            .success()
+    );
+    let (unmapped_host, _unmapped) = connect_with_flags(
+        &unmapped_db,
+        "0",
+        &[&["--world-execute"][..], &site].concat(),
+    )
+    .await;
+    let unmapped_run = open(&unmapped_host, "wa-quantity-abc-unmapped").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &unmapped_host,
+            "advance_to",
+            json!({"run_id":unmapped_run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let unmapped_reader = connect_mes_world(
+        &unmapped_db,
+        &unmapped_run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let unmapped = call(
+        &unmapped_reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":8}}),
+    )
+    .await;
+    assert_eq!(unmapped["ok"], true, "{unmapped}");
+    let unmapped_rows = unmapped["data"]["quantity_abc"]["rows"].as_array().unwrap();
+    assert!(
+        unmapped_rows
+            .iter()
+            .any(|row| row["status"] == "category_unmapped" && row["class"].is_null()),
+        "{unmapped}"
+    );
+    assert!(
+        unmapped_rows
+            .iter()
+            .all(|row| row["status"] != "classified"),
+        "{unmapped}"
+    );
+    assert!(
+        unmapped["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "quantity_abc_category_unmapped"),
+        "{unmapped}"
+    );
 }

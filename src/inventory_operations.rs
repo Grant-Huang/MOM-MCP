@@ -1,6 +1,6 @@
 //! Inventory turnover, ABC/XYZ, idle stock and shortage warnings from warehouse ledgers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -427,6 +427,9 @@ pub(crate) fn compose_with(
     let mut by_group: BTreeMap<(String, String, String), f64> = BTreeMap::new();
     let mut missing_groups: BTreeMap<(String, String), bool> = BTreeMap::new();
     let mut zero_groups: BTreeMap<(String, String), bool> = BTreeMap::new();
+    let mut unmapped_units = BTreeSet::new();
+    let mut unmapped_missing = BTreeSet::new();
+    let mut negative_rows = Vec::new();
     let mut available_by_item: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for fact in facts.iter().filter(|fact| {
         item_id.is_none_or(|item| item == fact.item_id)
@@ -465,8 +468,20 @@ pub(crate) fn compose_with(
                         .or_default() += pieces(consumption);
                 } else if consumption < 0 {
                     zero_groups.insert(group, false);
+                    negative_rows.push(json!({
+                        "item_id": fact.item_id,
+                        "category": category,
+                        "unit": fact.unit,
+                        "consumption": pieces(consumption),
+                        "class": null,
+                        "status": "negative_net_consumption"
+                    }));
                 }
             }
+        } else if !fact.complete || !fact.consumption_known {
+            unmapped_missing.insert(fact.unit.clone());
+        } else {
+            unmapped_units.insert(fact.unit.clone());
         }
         let row_transit = transit
             .iter()
@@ -587,6 +602,23 @@ pub(crate) fn compose_with(
             }));
         }
     }
+    for unit in &unmapped_missing {
+        abc.push(json!({
+            "category": null,
+            "unit": unit,
+            "class": null,
+            "status": "missing_consumption"
+        }));
+    }
+    for unit in &unmapped_units {
+        abc.push(json!({
+            "category": null,
+            "unit": unit,
+            "class": null,
+            "status": "category_unmapped"
+        }));
+    }
+    abc.extend(negative_rows);
     let mut demand_buckets = Vec::new();
     let mut projections = Vec::new();
     let mut first_warning = Value::Null;
@@ -731,6 +763,9 @@ pub(crate) fn compose_with(
     if location.is_some() {
         gaps.push("future_demand_not_scoped_to_location");
     }
+    if !unmapped_units.is_empty() || !unmapped_missing.is_empty() {
+        gaps.push("quantity_abc_category_unmapped");
+    }
     json!({
         "from_minute": from,
         "to_minute": to,
@@ -869,12 +904,11 @@ mod tests {
         assert_eq!(result["items"][0]["transferred_out"], "7");
         assert!(result["items"][0]["projected_available"].is_null());
         assert_eq!(result["first_shortage"]["shortage"], "3");
-        assert!(
-            result["quantity_abc"]["rows"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            result["quantity_abc"]["rows"][0]["status"],
+            "negative_net_consumption"
         );
+        assert!(result["quantity_abc"]["rows"][0]["class"].is_null());
     }
 
     #[test]
@@ -1746,5 +1780,51 @@ mod tests {
         );
         assert!(missing_result["quantity_abc"]["rows"][0]["class"].is_null());
         assert_ne!(missing_result["items"][0]["consumption"], "0");
+
+        let unmapped = compose(
+            &[
+                consumed("ITEM-A", None, "each", 70),
+                consumed("ITEM-B", None, "each", 30),
+            ],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        let unmapped_rows = unmapped["quantity_abc"]["rows"].as_array().unwrap();
+        assert_eq!(unmapped_rows.len(), 1, "{unmapped}");
+        assert_eq!(unmapped_rows[0]["status"], "category_unmapped");
+        assert!(unmapped_rows[0]["class"].is_null());
+        assert_eq!(unmapped_rows[0]["unit"], "each");
+        assert!(
+            unmapped["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "quantity_abc_category_unmapped")
+        );
+
+        let mut returned = consumed("ITEM-N", Some("raw"), "each", 0);
+        returned.movements = vec![(Some(8), 4000, "return")];
+        returned.returned = 4000;
+        let negative = compose(
+            &[returned],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            20,
+            20,
+            None,
+            None,
+        );
+        assert_eq!(
+            negative["quantity_abc"]["rows"][0]["status"],
+            "negative_net_consumption"
+        );
+        assert!(negative["quantity_abc"]["rows"][0]["class"].is_null());
+        assert_eq!(negative["quantity_abc"]["rows"][0]["item_id"], "ITEM-N");
     }
 }
