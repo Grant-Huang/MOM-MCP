@@ -26915,6 +26915,62 @@ async fn p25_71_quality_yield_keeps_default_card_and_read_only_scope() {
         .map(|row| row["defect_count"].as_u64().unwrap())
         .sum();
     assert_eq!(pareto_total, defects);
+    let products = first["data"]["layers"]["product"].as_array().unwrap();
+    assert_eq!(products.len(), 1, "{first}");
+    assert_eq!(products[0]["key"], "WA-PART");
+    assert_eq!(products[0]["inspected_quantity"], inspected);
+    assert_eq!(products[0]["defect_count"], defects);
+    let shifts = first["data"]["layers"]["shift"].as_array().unwrap();
+    assert!(!shifts.is_empty(), "{first}");
+    let shift_inspected: u64 = shifts
+        .iter()
+        .map(|row| row["inspected_quantity"].as_u64().unwrap())
+        .sum();
+    let shift_defects: u64 = shifts
+        .iter()
+        .map(|row| row["defect_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(shift_inspected, inspected);
+    assert_eq!(shift_defects, defects);
+    assert!(
+        !first["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "product" || gap == "shift"),
+        "{first}"
+    );
+    assert_eq!(first["data"]["disposition_aging"]["as_of_minute"], 40);
+    let outstanding = first["data"]["disposition_aging"]["outstanding_count"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        first["data"]["disposition_aging"]["items"]
+            .as_array()
+            .unwrap()
+            .len() as u64,
+        outstanding
+    );
+    if outstanding == 0 {
+        assert!(first["data"]["disposition_aging"]["oldest_age_minutes"].is_null());
+    } else {
+        let oldest = first["data"]["disposition_aging"]["oldest_age_minutes"]
+            .as_u64()
+            .unwrap();
+        let recomputed = first["data"]["disposition_aging"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let first_minute = row["first_minute"].as_u64().unwrap();
+                let age = row["age_minutes"].as_u64().unwrap();
+                assert_eq!(age, 40 - first_minute);
+                age
+            })
+            .max()
+            .unwrap();
+        assert_eq!(oldest, recomputed);
+    }
     let again = query(&enabled, json!({"from_minute":0,"to_minute":41})).await;
     assert_eq!(again["data"], first["data"]);
     assert_eq!(

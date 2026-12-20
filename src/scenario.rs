@@ -2114,7 +2114,34 @@ impl Scenarios {
                     let events = simulation
                         .as_ref()
                         .map_or(&[][..], |state| state.timeline.events.as_slice());
-                    let mut result = crate::quality_yield::compose(events, from, to, &selection);
+                    let mut equipment_centers = BTreeMap::new();
+                    if let Some(topology) = &definition.production_flow {
+                        for device in topology.equipment_list() {
+                            if let (Some(id), Some(center)) = (
+                                device["equipment_id"].as_str(),
+                                device["work_center_id"].as_str(),
+                            ) {
+                                equipment_centers.insert(id.to_owned(), center.to_owned());
+                            }
+                        }
+                    }
+                    let finished_item = definition
+                        .manufacturing
+                        .as_ref()
+                        .and_then(|setup| setup.automatic_inspection.as_ref())
+                        .map(|inspection| inspection.item_id.as_str());
+                    let mut result = crate::quality_yield::compose_with(
+                        events,
+                        from,
+                        to,
+                        &selection,
+                        &crate::quality_yield::Context {
+                            finished_item,
+                            equipment_centers: &equipment_centers,
+                            settings: Some(&settings),
+                            clock,
+                        },
+                    );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)

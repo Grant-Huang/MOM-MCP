@@ -523,6 +523,18 @@ pub fn extend_run_card(
                 field("pareto", "array", "缺陷代码及累计占比", false),
                 field("funnel", "object", "首次检验、返工、报废和结案良率", false),
                 field(
+                    "layers",
+                    "object",
+                    "按工序、设备、批次、产品和班次分层",
+                    false
+                ),
+                field(
+                    "disposition_aging",
+                    "object",
+                    "窗口内未结处置的账龄；已完成返工不计入",
+                    false
+                ),
+                field(
                     "sigma_level",
                     "number",
                     "缺机会定义时不转换西格玛等级",
