@@ -27183,7 +27183,6 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
         .await;
         assert_eq!(ack["committed_minute"], minute, "{ack}");
     }
-    let before = call(&host, "get_run", json!({"run_id":run})).await;
     let query = async |client: &RunningService<RoleClient, ()>, arguments| {
         call(
             client,
@@ -27227,7 +27226,7 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
         query(&enabled, json!({"limit":1})).await["code"],
         "INVALID_ARGUMENT"
     );
-    let first = query(&enabled, json!({})).await;
+    let mut first = query(&enabled, json!({})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 8);
     assert_eq!(first["data"]["time_base"], "run_virtual_minute");
@@ -27250,6 +27249,61 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
     {
         assert!(first["data"]["incoming"]["ppm"].is_null(), "{first}");
     }
+    if first["data"]["incoming"]["status"] == "sample_denominator_required" {
+        assert!(first["data"]["incoming"]["sample_denominator"].is_null());
+        assert!(first["data"]["incoming"]["denominator"].is_null());
+        assert_eq!(
+            first["data"]["incoming"]["batch_quantity"],
+            first["data"]["incoming"]["received"]
+        );
+        assert!(
+            first["data"]["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap == "sample_denominator_unavailable")
+        );
+    }
+    let mut committed = 8;
+    while first["data"]["edge_count"].as_u64().unwrap_or(0) == 0 && committed < 36 {
+        committed += 1;
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":committed}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], committed, "{ack}");
+        first = query(&enabled, json!({})).await;
+        assert_eq!(first["ok"], true, "{first}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let edge_count = first["data"]["edge_count"].as_u64().unwrap();
+    assert!(edge_count > 0, "{first}");
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = if let Some(after) = cursor.as_deref() {
+            query(&enabled, json!({"limit":2,"after_edge_id":after})).await
+        } else {
+            query(&enabled, json!({"limit":2})).await
+        };
+        assert_eq!(page["ok"], true, "{page}");
+        assert_eq!(page["data"]["edge_count"], edge_count, "{page}");
+        for edge in page["data"]["edges"].as_array().unwrap() {
+            let id = edge["edge_id"].as_str().unwrap().to_owned();
+            assert!(!seen.contains(&id), "duplicate edge {id}");
+            seen.push(id);
+        }
+        match page["data"]["next_after_edge_id"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => {
+                assert!(page["data"]["next_after_edge_id"].is_null(), "{page}");
+                break;
+            }
+        }
+    }
+    assert_eq!(seen.len() as u64, edge_count);
     let empty = query(&enabled, json!({"lot_id":"NO-SUCH"})).await;
     assert_eq!(empty["ok"], true, "{empty}");
     assert_eq!(empty["data"]["lots"], json!([]));
@@ -27259,6 +27313,59 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after["committed_minute"], before["committed_minute"]);
     assert_eq!(after["cursor"], before["cursor"]);
+
+    let visible_ids: Vec<_> = first["data"]["lots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|lot| {
+            [lot["lot_id"].as_str(), lot["supplier_lot"].as_str()]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+        })
+        .collect();
+    let (foreign, _foreign) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-read-only",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let denied = call(&foreign, "get_run", json!({"run_id":run})).await;
+    assert_eq!(denied["code"], "RUN_NOT_FOUND", "{denied}");
+    let denied_text = denied.to_string();
+    assert!(!denied_text.contains("SITE-A"), "{denied}");
+    for id in &visible_ids {
+        assert!(!denied_text.contains(id), "{denied}");
+    }
+    let foreign_world = Command::new(acceptance_binary())
+        .args(["mes-world", "--db"])
+        .arg(&db)
+        .args([
+            "--world-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+            "--world-lot-genealogy",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!foreign_world.status.success());
+    let stderr = String::from_utf8_lossy(&foreign_world.stderr);
+    assert!(stderr.contains("Cannot bind the world"), "{stderr}");
+    assert!(!stderr.contains("SITE-A"), "{stderr}");
+    for id in &visible_ids {
+        assert!(!stderr.contains(id), "{stderr}");
+    }
 
     let mut bare: Value = serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
     bare["scenario_id"] = json!("wa-genealogy-no-plan");
@@ -27282,6 +27389,345 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
         query(&missing, json!({})).await["code"],
         "UNSUPPORTED_CAPABILITY"
     );
+}
+
+#[tokio::test]
+async fn p25_74_split_merge_rework_and_sample_denominator() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("lot-genealogy-gaps.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "ASM-01", "QA-01"]).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-wip-split-merge.json")).unwrap();
+    definition["scenario_id"] = json!("cnc-genealogy-split");
+    definition["version"] = json!(1);
+    definition["warehouse_plan"] = json!({});
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--scenario-tools"][..], &site].concat()).await;
+    let run = open(&host, "cnc-genealogy-split").await;
+    let invoke = async |name: &str, args| business(&host, &run, name, args).await;
+    let cursor = async || call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let write = async |name: &str, key: &str, mut args: Value| {
+        args["expected_cursor"] = cursor().await;
+        args["idempotency_key"] = json!(key);
+        invoke(name, args).await
+    };
+    let apply = async |name: &str, key: &str, args| {
+        let result = write(name, key, args).await;
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        result
+    };
+    let route = json!({
+        "machining":{"work_center":"MACH-01","predecessors":[]},
+        "assembly":{"work_center":"ASM-01","predecessors":["machining"]}
+    });
+    for (index, (name, args)) in [
+        ("create_item", json!({"item_id":"FRAME","base_unit":"each"})),
+        ("create_item", json!({"item_id":"WIRE","base_unit":"m"})),
+        (
+            "create_item_revision",
+            json!({"item_id":"FRAME","revision":1,"name":"Frame"}),
+        ),
+        (
+            "create_item_revision",
+            json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+        ),
+        (
+            "create_bom_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_bom_components",
+            json!({"item_id":"FRAME","revision":1,"components":{"WIRE":{"revision":1,"quantity":2,"unit":"m"}}}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"bom","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_route_revision",
+            json!({"item_id":"FRAME","revision":1}),
+        ),
+        (
+            "set_route_operations",
+            json!({"item_id":"FRAME","revision":1,"operations":route}),
+        ),
+        (
+            "activate_revision",
+            json!({"revision_type":"route","item_id":"FRAME","revision":1}),
+        ),
+        (
+            "create_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1,"characteristics":{"width":{"unit":"mm","lower_limit":1,"upper_limit":2}}}),
+        ),
+        (
+            "activate_inspection_plan_revision",
+            json!({"plan_id":"QA","revision":1}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        apply(name, &format!("setup-{index}"), args).await;
+    }
+    let mut release = json!({"work_order":"WO-1","definition_selection":{"item_id":"FRAME","inspection_plan_id":"QA"}});
+    let readiness = invoke("get_release_readiness", release.clone()).await;
+    assert_eq!(readiness["ready"], true, "{readiness}");
+    release["snapshot_fingerprint"] = readiness["definition_snapshot"]["fingerprint"].clone();
+    apply("release_work_order", "release", release).await;
+    apply(
+        "create_receipt",
+        "sample-receipt",
+        json!({"receipt_id":"RC-S","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+    )
+    .await;
+    apply(
+        "assign_receipt_tracking",
+        "sample-track",
+        json!({"receipt_id":"RC-S","lot_id":"LOT-SAMPLE","supplier_lot":"SUP-SAMPLE","location":"RAW-02"}),
+    )
+    .await;
+    apply("post_receipt", "sample-post", json!({"receipt_id":"RC-S"})).await;
+    apply(
+        "create_receipt",
+        "receipt",
+        json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+    )
+    .await;
+    apply(
+        "assign_receipt_tracking",
+        "track",
+        json!({"receipt_id":"RC-1","lot_id":"LOT-1","supplier_lot":"SUP","location":"RAW-02"}),
+    )
+    .await;
+    apply("post_receipt", "post", json!({"receipt_id":"RC-1"})).await;
+    apply(
+        "dispatch_operation",
+        "dispatch",
+        json!({"work_order":"WO-1","operation":"machining","work_center":"MACH-01"}),
+    )
+    .await;
+    apply(
+        "reserve_material",
+        "reserve",
+        json!({"reservation_id":"RS-1","work_order":"WO-1","lot_id":"LOT-1","quantity":"1.5"}),
+    )
+    .await;
+    apply("pick_material", "pick", json!({"reservation_id":"RS-1"})).await;
+    apply(
+        "issue_material_to_operation",
+        "issue",
+        json!({"reservation_id":"RS-1","operation":"machining"}),
+    )
+    .await;
+    apply(
+        "start_operation",
+        "start",
+        json!({"work_order":"WO-1","operation":"machining"}),
+    )
+    .await;
+    let report = apply(
+        "post_operation_report",
+        "report",
+        json!({"work_order":"WO-1","operation":"machining","quantity":4,"material_inputs":{"RS-1":"0.5"}}),
+    )
+    .await;
+    let serial = report["report"]["serial_numbers"][0].clone();
+    let split = apply(
+        "split_wip",
+        "split",
+        json!({"work_order":"WO-1","wip_id":report["report"]["id"],"selected_serial_numbers":[serial],"reason":"stage by origin"}),
+    )
+    .await;
+    apply(
+        "merge_wip",
+        "merge",
+        json!({"work_order":"WO-1","wip_id":report["report"]["id"],"split_cursor":split["partition"]["split_cursor"],"reason":"return to one lot"}),
+    )
+    .await;
+    let genealogy_client = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-lot-genealogy"]].concat(),
+    )
+    .await;
+    let query = async |arguments| {
+        call(
+            &genealogy_client,
+            "world.query",
+            json!({"operation":"mes.quality.read_lot_genealogy","arguments":arguments}),
+        )
+        .await
+    };
+    let sample = query(json!({"lot_id":"LOT-SAMPLE"})).await;
+    assert_eq!(sample["ok"], true, "{sample}");
+    assert_eq!(
+        sample["data"]["incoming"]["status"], "sample_denominator_required",
+        "{sample}"
+    );
+    assert!(sample["data"]["incoming"]["ppm"].is_null(), "{sample}");
+    assert!(
+        sample["data"]["incoming"]["denominator"].is_null(),
+        "{sample}"
+    );
+    assert!(
+        sample["data"]["incoming"]["sample_denominator"].is_null(),
+        "{sample}"
+    );
+    assert_eq!(sample["data"]["incoming"]["batch_quantity"], "2");
+    assert!(
+        sample["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "sample_denominator_unavailable")
+    );
+    let mut kinds = Vec::new();
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    let mut expected_edges = None;
+    loop {
+        let genealogy = if let Some(after) = cursor.as_deref() {
+            query(json!({"lot_id":"LOT-1","limit":100,"after_edge_id":after})).await
+        } else {
+            query(json!({"lot_id":"LOT-1","limit":100})).await
+        };
+        assert_eq!(genealogy["ok"], true, "{genealogy}");
+        let page_count = genealogy["data"]["edge_count"].as_u64();
+        if let Some(expected) = expected_edges {
+            assert_eq!(page_count, Some(expected), "{genealogy}");
+        } else {
+            expected_edges = page_count;
+        }
+        for edge in genealogy["data"]["edges"].as_array().unwrap() {
+            let id = edge["edge_id"].as_str().unwrap().to_owned();
+            assert!(!ids.contains(&id), "{genealogy}");
+            ids.push(id);
+            kinds.push(edge["kind"].as_str().unwrap().to_owned());
+        }
+        match genealogy["data"]["next_after_edge_id"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    assert!(kinds.iter().any(|kind| kind == "wip_split"), "{kinds:?}");
+    assert!(kinds.iter().any(|kind| kind == "wip_merge"), "{kinds:?}");
+    assert_eq!(Some(ids.len() as u64), expected_edges);
+
+    let wa_settings_path = directory.path().join("wa-settings.sqlite");
+    let wa_settings = wa_settings_path.to_str().unwrap();
+    configure_wa_site_a(wa_settings).await;
+    let mut rework = wa_automatic_rework_definition("wa-genealogy-rework");
+    rework["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    assert!(register_definition(&db, rework).status.success());
+    let (wa, _wa) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-A",
+            "--production-settings-db",
+            wa_settings,
+        ],
+    )
+    .await;
+    let rework_run = open(&wa, "wa-genealogy-rework").await;
+    let mut found = false;
+    for minute in 1..=40 {
+        let ack = call(
+            &wa,
+            "advance_to",
+            json!({"run_id":rework_run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+        let reader = connect_mes_world(
+            &db,
+            &rework_run,
+            &[
+                "--production-site",
+                "SITE-A",
+                "--production-settings-db",
+                wa_settings,
+                "--world-lot-genealogy",
+            ],
+        )
+        .await;
+        let mut kinds = Vec::new();
+        let mut ids = Vec::new();
+        let mut cursor = None;
+        let mut expected_edges = None;
+        loop {
+            let page = if let Some(after) = cursor.as_deref() {
+                call(
+                    &reader,
+                    "world.query",
+                    json!({"operation":"mes.quality.read_lot_genealogy","arguments":{"lot_id":"LOT-1","limit":100,"after_edge_id":after}}),
+                )
+                .await
+            } else {
+                call(
+                    &reader,
+                    "world.query",
+                    json!({"operation":"mes.quality.read_lot_genealogy","arguments":{"lot_id":"LOT-1","limit":100}}),
+                )
+                .await
+            };
+            assert_eq!(page["ok"], true, "{page}");
+            let page_count = page["data"]["edge_count"].as_u64();
+            if let Some(expected) = expected_edges {
+                assert_eq!(page_count, Some(expected), "{page}");
+            } else {
+                expected_edges = page_count;
+            }
+            for edge in page["data"]["edges"].as_array().unwrap() {
+                let id = edge["edge_id"].as_str().unwrap().to_owned();
+                assert!(!ids.contains(&id), "{page}");
+                ids.push(id);
+                kinds.push(edge["kind"].as_str().unwrap().to_owned());
+            }
+            match page["data"]["next_after_edge_id"].as_str() {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        let entry = kinds.iter().any(|kind| kind == "rework_entry");
+        let returned = kinds.iter().any(|kind| kind == "rework_return");
+        if entry && returned {
+            assert_eq!(Some(ids.len() as u64), expected_edges);
+            found = true;
+            break;
+        }
+        assert!(
+            !returned || entry,
+            "rework return appeared without an entry at minute {minute}"
+        );
+    }
+    assert!(found, "rework loop edges were not published");
 }
 
 #[tokio::test]
