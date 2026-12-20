@@ -1982,14 +1982,24 @@ pub fn project_receipts(
     if state.receipt_cursor.is_none() {
         state.stock += QUANTITY;
         state.receipt_cursor = Some(event.cursor);
-        state.ledger.push(
-            json!({"kind":"receipt","batch":LOT,"delta":QUANTITY,"event_cursor":event.cursor,"minute":event.minute}),
-        );
-        store(tx, run, &state)?;
         tx.execute(
             "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
             [run],
         )?;
+        let cursor: i64 = tx.query_row(
+            "SELECT cursor FROM scenario_runs WHERE id=?1",
+            [run],
+            |row| row.get(0),
+        )?;
+        state.ledger.push(json!({
+            "kind":"receipt",
+            "batch":LOT,
+            "delta":QUANTITY,
+            "event_cursor":event.cursor,
+            "minute":event.minute,
+            "cursor":cursor
+        }));
+        store(tx, run, &state)?;
     }
     Ok(())
 }

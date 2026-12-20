@@ -888,16 +888,24 @@ fn warehouse(fields: &mut Fields, tool: &str) {
         fields.nullable(
             "items",
             &[
-                ("book", Text, "账面数量，十进制字符串"),
-                ("physical_variance", Text, "实盘减账面，十进制字符串"),
+                ("book", Text, "确认时冻结的账面数量，十进制字符串"),
+                ("physical_variance", Text, "实盘减确认账面，十进制字符串"),
                 (
                     "movements_before_count",
                     Text,
-                    "盘点前净移动量，十进制字符串",
+                    "确认前净移动量，十进制字符串",
                 ),
                 ("book_variance", Text, "账面差异，十进制字符串"),
             ],
             NO_EVIDENCE,
+        );
+        fields.add(
+            "items",
+            &[
+                ("confirmation_basis", Text, "盘点账面按确认时提交顺序冻结"),
+                ("order_status", Text, "冻结或提交顺序不足"),
+                ("corrections", Array, "确认后关联原凭证的冲销更正"),
+            ],
         );
         return;
     }

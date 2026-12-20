@@ -140,6 +140,220 @@ pub(crate) fn finish_postings(tx: &Transaction<'_>, run: &str) -> rusqlite::Resu
     Ok(())
 }
 
+pub(crate) fn confirm_due_counts(
+    tx: &Transaction<'_>,
+    run: &str,
+    site: &str,
+    config: &Config,
+    setup: Option<&Setup>,
+    clock: u64,
+    events: &[mom_des::Event],
+) -> anyhow::Result<()> {
+    let mut due = false;
+    for count in config
+        .cycle_counts
+        .iter()
+        .filter(|count| count.minute <= clock)
+    {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM warehouse_cycle_count_freezes WHERE run=?1 AND count_id=?2)",
+            params![run, count.count_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            due = true;
+            break;
+        }
+    }
+    if !due {
+        return Ok(());
+    }
+    let cursor: i64 = tx.query_row(
+        "SELECT cursor FROM scenario_runs WHERE id=?1",
+        [run],
+        |row| row.get(0),
+    )?;
+    let reader = Run {
+        id: run,
+        site,
+        clock,
+        business_cursor: cursor,
+        config,
+        setup,
+        shared_smt: None,
+        orders: &[],
+        plan: None,
+        events,
+    };
+    let positions = reader.positions(tx)?;
+    for count in config
+        .cycle_counts
+        .iter()
+        .filter(|count| count.minute <= clock)
+    {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM warehouse_cycle_count_freezes WHERE run=?1 AND count_id=?2)",
+            params![run, count.count_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            continue;
+        }
+        let counted = parse_nonnegative(&count.counted).expect("validated cycle count");
+        let position = positions.get(&count.key);
+        let on_time = count.minute == clock;
+        let ordered = on_time
+            && position.is_some_and(|position| position.confirmation_order_complete(count.minute));
+        let book = ordered
+            .then(|| {
+                position
+                    .and_then(|position| position.book_through_confirmation(count.minute, cursor))
+            })
+            .flatten();
+        let before = book.and_then(|book| {
+            position
+                .and_then(|position| position.book_through_confirmation(0, cursor))
+                .map(|opening| book - opening)
+        });
+        let book_variance = (count.minute == clock)
+            .then(|| {
+                position.and_then(|position| {
+                    position.window(0, count.minute, clock)["book_variance"]
+                        .as_str()
+                        .and_then(parse_signed)
+                })
+            })
+            .flatten();
+        let status = if book.is_some() {
+            "frozen"
+        } else {
+            "insufficient_commit_order"
+        };
+        tx.execute(
+            "INSERT INTO warehouse_cycle_count_freezes
+             (run,count_id,site,minute,confirmation_cursor,counted,book,physical_variance,movements_before_count,book_variance,status)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                run,
+                count.count_id,
+                site,
+                count.minute as i64,
+                cursor,
+                counted,
+                book,
+                book.map(|book| counted - book),
+                before,
+                book_variance,
+                status
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn cycle_count_corrections(
+    tx: &Transaction<'_>,
+    run: &str,
+    key: &StockKey,
+    confirmation_cursor: i64,
+) -> anyhow::Result<Vec<Value>> {
+    let mut corrections = Vec::new();
+    let args = params![
+        run,
+        key.item_id,
+        key.revision,
+        key.unit,
+        key.location,
+        confirmation_cursor
+    ];
+    let mut transfers = tx.prepare(
+        "SELECT r.original, r.reversal, reversal.posted_cursor
+         FROM stock_transfer_reversals r
+         JOIN stock_transfers original ON original.run=r.run AND original.transfer=r.original
+         JOIN stock_transfers reversal ON reversal.run=r.run AND reversal.transfer=r.reversal
+         JOIN stock_lot_origins s ON s.run=original.run AND s.lot=original.lot
+         WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4
+           AND (original.source=?5 OR original.destination=?5)
+           AND original.posted_cursor IS NOT NULL AND original.posted_cursor<=?6
+           AND reversal.posted_cursor IS NOT NULL AND reversal.posted_cursor>?6",
+    )?;
+    let rows = transfers.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            "transfer_reversal",
+        ))
+    })?;
+    for row in rows {
+        let (original, reversal, cursor, kind) = row?;
+        corrections.push((cursor, reversal, original, kind));
+    }
+    let mut receipts = tx.prepare(
+        "SELECT r.receipt, r.reversal, r.reversed_cursor
+         FROM stock_receipt_reversals r
+         JOIN stock_receipts s ON s.run=r.run AND s.receipt=r.receipt
+         WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4 AND s.location=?5
+           AND s.posted_cursor IS NOT NULL AND s.posted_cursor<=?6
+           AND r.reversed_cursor>?6",
+    )?;
+    let rows = receipts.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            "receipt_reversal",
+        ))
+    })?;
+    for row in rows {
+        let (original, reversal, cursor, kind) = row?;
+        corrections.push((cursor, reversal, original, kind));
+    }
+    let mut operations = tx.prepare(
+        "SELECT r.original, r.reversal, r.kind, r.reversed_cursor
+         FROM stock_operation_reversals r
+         JOIN stock_lot_origins s ON s.run=r.run AND s.lot=r.lot
+         WHERE r.run=?1 AND s.item=?2 AND s.revision=?3 AND s.unit=?4 AND r.location=?5
+           AND r.reversed_cursor>?6
+           AND (
+             (r.kind='issue' AND EXISTS(
+                SELECT 1 FROM stock_operation_issues i
+                WHERE i.run=r.run AND i.reservation=r.original AND i.issued_cursor<=?6))
+             OR (r.kind='return' AND EXISTS(
+                SELECT 1 FROM stock_operation_returns t
+                WHERE t.run=r.run AND t.movement=r.original AND t.returned_cursor<=?6))
+           )",
+    )?;
+    let rows = operations.query_map(args, |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (original, reversal, kind, cursor) = row?;
+        let kind = if kind == "return" {
+            "return_reversal"
+        } else {
+            "issue_reversal"
+        };
+        corrections.push((cursor, reversal, original, kind));
+    }
+    corrections.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    Ok(corrections
+        .into_iter()
+        .map(|(_, reversal, original, kind)| {
+            json!({
+                "reversal_id": reversal,
+                "reverses_movement_id": original,
+                "kind": kind
+            })
+        })
+        .collect())
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Receipt,
@@ -171,6 +385,7 @@ struct Movement {
     minute: Option<u64>,
     amount: i64,
     kind: Kind,
+    cursor: Option<i64>,
 }
 
 struct Lot {
@@ -206,6 +421,29 @@ impl Position {
             }
         }
         Some(book)
+    }
+
+    fn book_through_confirmation(&self, minute: u64, cursor: i64) -> Option<i64> {
+        self.complete.then_some(())?;
+        let mut book = self.opening_balance;
+        for movement in &self.movements {
+            let movement_minute = movement.minute?;
+            let movement_cursor = movement.cursor?;
+            if movement_minute <= minute && movement_cursor <= cursor {
+                book += movement.amount;
+            }
+        }
+        Some(book)
+    }
+
+    fn confirmation_order_complete(&self, minute: u64) -> bool {
+        self.complete
+            && self.movements.iter().all(|movement| {
+                movement
+                    .minute
+                    .is_none_or(|movement_minute| movement_minute > minute)
+                    || (movement.minute.is_some() && movement.cursor.is_some())
+            })
     }
 
     fn window(&self, from: u64, to: u64, clock: u64) -> Value {
@@ -430,7 +668,8 @@ impl Run<'_> {
             position.movements.push(Movement {
                 amount: row.get(4)?,
                 kind: Kind::read(row.get::<_, String>(5)?.as_str()),
-                minute: row.get::<_, Option<i64>>(6)?.map(|n| n as u64),
+                cursor: row.get(6)?,
+                minute: row.get::<_, Option<i64>>(7)?.map(|n| n as u64),
             });
         }
         if let Some(raw) = &self.config.legacy_raw
@@ -489,6 +728,7 @@ impl Run<'_> {
                             kind,
                             amount: amount * 1000,
                             minute,
+                            cursor: entry["cursor"].as_i64(),
                         })
                     })
                     .collect();
@@ -550,37 +790,33 @@ impl Run<'_> {
                     .is_none_or(|location| location == key.location)
         };
         let positions = self.positions(tx)?;
-        let mut items = if name == "read_material_readiness" {
-            if args.contains_key("location") {
-                return Ok(Err(reject("INVALID_ARGUMENT", "location")));
-            }
-            self.orders(tx, args, &positions)?
-        } else if name == "read_inventory_cycle_count" {
-            self.config.cycle_counts.iter().filter(|count| {
-                count.minute >= from && count.minute <= to && matches(&count.key)
-            }).map(|count| {
-                let book = positions.get(&count.key).and_then(|p| p.book(count.minute));
-                let counted = parse_nonnegative(&count.counted).expect("validated cycle count");
-                let before = positions.get(&count.key).and_then(|p| p.book(from));
-                json!({"count_id":count.count_id,"position":count.key,"minute":count.minute,
-                    "counted":quantity(counted),"book":book.map(quantity),
-                    "physical_variance":book.map(|n| quantity(counted-n)),
-                    "movements_before_count":book.zip(before).map(|(book, before)| quantity(book-before)),
-                    "book_variance":positions.get(&count.key).map(|p| p.window(from,count.minute,self.clock)["book_variance"].clone())})
-            }).collect()
-        } else {
-            positions
-                .iter()
-                .filter(|(key, _)| matches(key))
-                .map(|(key, position)| {
-                    if name == "read_inventory_window" {
-                        json!({"position":key,"window":position.window(from,to,self.clock)})
-                    } else {
-                        position.view(key, from, to, self.clock)
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
+        let mut items =
+            if name == "read_material_readiness" {
+                if args.contains_key("location") {
+                    return Ok(Err(reject("INVALID_ARGUMENT", "location")));
+                }
+                self.orders(tx, args, &positions)?
+            } else if name == "read_inventory_cycle_count" {
+                let mut rows = Vec::new();
+                for count in self.config.cycle_counts.iter().filter(|count| {
+                    count.minute >= from && count.minute <= to && matches(&count.key)
+                }) {
+                    rows.push(self.cycle_count_row(tx, count, from, &positions)?);
+                }
+                rows
+            } else {
+                positions
+                    .iter()
+                    .filter(|(key, _)| matches(key))
+                    .map(|(key, position)| {
+                        if name == "read_inventory_window" {
+                            json!({"position":key,"window":position.window(from,to,self.clock)})
+                        } else {
+                            position.view(key, from, to, self.clock)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
         if after > items.len() {
             return Ok(Err(reject("INVALID_CURSOR", "offset")));
         }
@@ -638,6 +874,79 @@ impl Run<'_> {
             );
         }
         Ok(Ok(data))
+    }
+
+    fn cycle_count_row(
+        &self,
+        tx: &Transaction<'_>,
+        count: &CycleCount,
+        from: u64,
+        positions: &BTreeMap<StockKey, Position>,
+    ) -> anyhow::Result<Value> {
+        let counted = parse_nonnegative(&count.counted).expect("validated cycle count");
+        let freeze = tx
+            .query_row(
+                "SELECT confirmation_cursor,book,physical_variance,movements_before_count,book_variance,status
+                 FROM warehouse_cycle_count_freezes
+                 WHERE run=?1 AND count_id=?2 AND site=?3",
+                params![self.id, count.count_id, self.site],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (book, variance, before, book_variance, status, corrections) = match freeze {
+            Some((cursor, book, variance, _before, book_variance, status))
+                if status == "frozen" =>
+            {
+                let before = book.and_then(|book| {
+                    positions.get(&count.key).and_then(|position| {
+                        position
+                            .book_through_confirmation(from, cursor)
+                            .map(|opening| book - opening)
+                    })
+                });
+                (
+                    book,
+                    variance,
+                    before,
+                    book_variance
+                        .map(quantity)
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                    "frozen",
+                    cycle_count_corrections(tx, self.id, &count.key, cursor)?,
+                )
+            }
+            Some(_) | None => (
+                None,
+                None,
+                None,
+                Value::Null,
+                "insufficient_commit_order",
+                Vec::new(),
+            ),
+        };
+        Ok(json!({
+            "count_id": count.count_id,
+            "position": count.key,
+            "minute": count.minute,
+            "counted": quantity(counted),
+            "book": book.map(quantity),
+            "physical_variance": variance.map(quantity),
+            "movements_before_count": before.map(quantity),
+            "book_variance": book_variance,
+            "confirmation_basis": "frozen_at_confirmation",
+            "order_status": status,
+            "corrections": corrections
+        }))
     }
 
     fn orders(
@@ -1039,6 +1348,7 @@ mod tests {
                 amount: 1500,
                 minute: None,
                 kind: Kind::Receipt,
+                cursor: None,
             }],
             ..Position::default()
         };

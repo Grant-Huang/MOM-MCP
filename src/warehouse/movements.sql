@@ -39,7 +39,7 @@ WITH issues AS (
     UNION ALL
     SELECT item,revision,unit,destination,quantity,posted_cursor,'transfer_in' FROM transfers
 )
-SELECT l.item,l.revision,l.unit,l.location,l.amount,l.kind,(
+SELECT l.item,l.revision,l.unit,l.location,l.amount,l.kind,l.cursor,(
     SELECT m.minute FROM warehouse_commit_minutes m
     WHERE m.run=?1 AND m.through_cursor>=l.cursor
     ORDER BY m.through_cursor LIMIT 1

@@ -2425,6 +2425,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_70_equipment_losses_keep_default_card_and_read_only_scope" }
 
 [[case]]
+id = "P25-80"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_80_cycle_count_freezes_confirmed_book_before_reversal" }
+
+[[case]]
 id = "P25-73"
 phase = "P25"
 spec = "acceptance/P25.md"
