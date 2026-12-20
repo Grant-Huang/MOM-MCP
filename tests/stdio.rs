@@ -26953,6 +26953,82 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
 }
 
 #[tokio::test]
+async fn p25_79_inventory_operations_net_confirmed_transit_before_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("inventory-transit.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["manufacturing"]["initial_stock"] = json!(10);
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    definition["warehouse_calendar"] = json!({
+        "receipts":{"RAW":{"item_id":"WA-RAW","quantity":"6","unit":"each","location":"RAW-01",
+            "first_day":0,"last_day":0,"minute_of_day":8,
+            "purchase":{"supplier":"SUP-A","lead_minutes":3,"first_each":2,"balance_delay":4,"defective_each":0}}}
+    });
+    definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":20}]}});
+    definition["event_rules"] = json!([
+        {"event":"work_order_arrival","repeat":false,
+            "delay":{"distribution":"uniform","min_minutes":40.1,"max_minutes":40.2}}
+    ]);
+    definition["scenario_id"] = json!("wa-inventory-transit");
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-inventory-transit").await;
+    for minute in 1..=5 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let enabled = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let result = call(
+        &enabled,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{"from_minute":0,"to_minute":5,"item_id":"WA-RAW"}}),
+    )
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let raw = result["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["location"] == "RAW-01")
+        .unwrap();
+    assert_eq!(raw["confirmed_in_transit"], "6", "{raw}");
+    assert_eq!(raw["received"], "0");
+    assert!(result["data"]["demand_buckets"].is_array(), "{result}");
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["committed_minute"], before["committed_minute"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+}
+
+#[tokio::test]
 async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("quality-spc.sqlite");

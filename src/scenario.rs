@@ -2193,7 +2193,7 @@ impl Scenarios {
                     };
                     let readiness = page("read_material_readiness")?;
                     let counts = page("read_inventory_cycle_count")?;
-                    let mut result = crate::inventory_operations::compose(
+                    let mut result = crate::inventory_operations::compose_with(
                         &facts,
                         &readiness,
                         &counts,
@@ -2202,6 +2202,8 @@ impl Scenarios {
                         clock,
                         selection.item_id.as_deref(),
                         selection.location.as_deref(),
+                        warehouse.events,
+                        definition.warehouse_calendar.as_ref(),
                     );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);

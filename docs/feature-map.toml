@@ -2432,6 +2432,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_73_inventory_operations_keep_default_card_and_read_only_scope" }
 
 [[case]]
+id = "P25-79"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_79_inventory_operations_net_confirmed_transit_before_receipt" }
+
+[[case]]
 id = "P25-74"
 phase = "P25"
 spec = "acceptance/P25.md"

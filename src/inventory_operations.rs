@@ -143,6 +143,7 @@ fn daily_demand(fact: &OperationFact, from: u64, to: u64) -> (Vec<f64>, bool) {
     (days, missing)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compose(
     facts: &[OperationFact],
     readiness: &Value,
@@ -153,8 +154,230 @@ pub(crate) fn compose(
     item_id: Option<&str>,
     location: Option<&str>,
 ) -> Value {
+    compose_with(
+        facts,
+        readiness,
+        counts,
+        from,
+        to,
+        clock,
+        item_id,
+        location,
+        &[],
+        None,
+    )
+}
+
+fn schedule_of(lot_id: &str) -> Option<&str> {
+    let rest = lot_id.strip_prefix("IN-")?;
+    let (schedule, day) = rest.rsplit_once("-D")?;
+    let day = day.split('-').next()?;
+    day.parse::<u32>().ok()?;
+    Some(schedule)
+}
+
+fn lot_matches(lot_id: &str, supplier_lot: &str) -> bool {
+    lot_id == supplier_lot
+        || lot_id
+            .strip_prefix(supplier_lot)
+            .is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+struct Transit {
+    item_id: String,
+    location: String,
+    expected_minute: u64,
+    remaining: i64,
+    basis: &'static str,
+}
+
+fn confirmed_transit(
+    events: &[mom_des::Event],
+    calendar: Option<&crate::warehouse_calendar::Calendar>,
+    clock: u64,
+) -> Vec<Transit> {
+    let mut received: BTreeMap<String, i64> = BTreeMap::new();
+    let mut commitments = Vec::new();
+    let mut delays = Vec::new();
+    for event in events
+        .iter()
+        .filter(|event| event.kind == crate::warehouse_calendar::EVENT && event.minute <= clock)
+    {
+        if let Some(rows) = event.payload["receipts"].as_array() {
+            for row in rows {
+                let Some(lot) = row["lot_id"].as_str() else {
+                    continue;
+                };
+                let Some(quantity) = row["quantity"]
+                    .as_str()
+                    .and_then(crate::inventory::parse_quantity)
+                else {
+                    continue;
+                };
+                *received.entry(lot.to_owned()).or_default() += quantity;
+            }
+        }
+        if let Some(rows) = event.payload["commitments"].as_array() {
+            for row in rows {
+                commitments.push((event.minute, row.clone()));
+            }
+        }
+        if let Some(rows) = event.payload["receipt_adjustments"].as_array() {
+            for row in rows {
+                if row["action"] == "delayed" {
+                    delays.push(row.clone());
+                }
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for (_, row) in commitments {
+        let (Some(item), Some(unit), Some(lot), Some(quantity), Some(due)) = (
+            row["item_id"].as_str(),
+            row["unit"].as_str(),
+            row["supplier_lot"].as_str(),
+            row["quantity"]
+                .as_str()
+                .and_then(crate::inventory::parse_quantity),
+            row["due_minute"].as_u64(),
+        ) else {
+            continue;
+        };
+        let Some(schedule) = schedule_of(lot) else {
+            continue;
+        };
+        let Some((place_item, place_unit, location)) =
+            calendar.and_then(|calendar| calendar.receipt_place(schedule))
+        else {
+            continue;
+        };
+        if place_item != item || place_unit != unit {
+            continue;
+        }
+        let arrived = received
+            .iter()
+            .filter(|(posted, _)| lot_matches(posted, lot))
+            .map(|(_, quantity)| *quantity)
+            .sum::<i64>();
+        lines.push(Transit {
+            item_id: item.to_owned(),
+            location: location.to_owned(),
+            expected_minute: due,
+            remaining: (quantity - arrived).max(0),
+            basis: "purchase_commitment",
+        });
+    }
+    for row in delays {
+        let (Some(item), Some(location), Some(lot), Some(quantity), Some(revised)) = (
+            row["item_id"].as_str(),
+            row["location"].as_str(),
+            row["lot_id"].as_str(),
+            row["quantity"]
+                .as_str()
+                .and_then(crate::inventory::parse_quantity),
+            row["revised_minute"].as_u64(),
+        ) else {
+            continue;
+        };
+        let arrived = received.get(lot).copied().unwrap_or(0);
+        lines.push(Transit {
+            item_id: item.to_owned(),
+            location: location.to_owned(),
+            expected_minute: revised,
+            remaining: (quantity - arrived).max(0),
+            basis: "delayed_receipt",
+        });
+    }
+    lines
+}
+
+fn parse_qty(value: &Value) -> Option<i64> {
+    let text = value.as_str()?;
+    if text == "0" {
+        Some(0)
+    } else {
+        crate::inventory::parse_quantity(text)
+    }
+}
+
+struct Demand {
+    minute: u64,
+    item_id: String,
+    uncovered: i64,
+    work_order: String,
+}
+
+fn demand_lines(readiness: &Value, item_id: Option<&str>) -> (Vec<Demand>, bool) {
+    let mut lines = Vec::new();
+    let mut missing_due = false;
+    let Some(orders) = readiness["items"].as_array() else {
+        return (lines, true);
+    };
+    for order in orders {
+        let Some(work_order) = order["work_order"].as_str() else {
+            missing_due = true;
+            continue;
+        };
+        let Some(requirements) = order["requirements"].as_array() else {
+            continue;
+        };
+        for line in requirements {
+            let Some(item) = line["item_id"].as_str() else {
+                continue;
+            };
+            if item_id.is_some_and(|wanted| wanted != item) {
+                continue;
+            }
+            let uncovered = match (
+                parse_qty(&line["required"]),
+                parse_qty(&line["issued"]),
+                parse_qty(&line["reserved"]),
+            ) {
+                (Some(required), Some(issued), Some(reserved)) => {
+                    (required - issued - reserved).max(0)
+                }
+                _ => {
+                    missing_due = true;
+                    continue;
+                }
+            };
+            if uncovered == 0 {
+                continue;
+            }
+            let Some(minute) = order["due_minute"].as_u64() else {
+                missing_due = true;
+                continue;
+            };
+            lines.push(Demand {
+                minute,
+                item_id: item.to_owned(),
+                uncovered,
+                work_order: work_order.to_owned(),
+            });
+        }
+    }
+    (lines, missing_due)
+}
+
+pub(crate) fn compose_with(
+    facts: &[OperationFact],
+    readiness: &Value,
+    counts: &Value,
+    from: u64,
+    to: u64,
+    clock: u64,
+    item_id: Option<&str>,
+    location: Option<&str>,
+    events: &[mom_des::Event],
+    calendar: Option<&crate::warehouse_calendar::Calendar>,
+) -> Value {
+    let transit = confirmed_transit(events, calendar, clock);
+    let transit_known = !transit.is_empty();
+    let (demands, demand_incomplete) = demand_lines(readiness, item_id);
+    let demand_known = location.is_none() && !demand_incomplete && readiness["items"].is_array();
     let mut items = Vec::new();
     let mut by_unit: BTreeMap<(String, String), f64> = BTreeMap::new();
+    let mut available_by_item: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for fact in facts.iter().filter(|fact| {
         item_id.is_none_or(|item| item == fact.item_id)
             && location.is_none_or(|location| location == fact.location)
@@ -184,6 +407,21 @@ pub(crate) fn compose(
                 .entry((fact.item_id.clone(), fact.unit.clone()))
                 .or_default() += pieces(consumption);
         }
+        let row_transit = transit
+            .iter()
+            .filter(|line| line.item_id == fact.item_id && line.location == fact.location)
+            .map(|line| line.remaining)
+            .sum::<i64>();
+        let confirmed = transit
+            .iter()
+            .any(|line| line.item_id == fact.item_id && line.location == fact.location)
+            .then(|| qty(row_transit));
+        available_by_item
+            .entry(fact.item_id.clone())
+            .and_modify(|total| {
+                *total = total.zip(fact.available).map(|(left, right)| left + right);
+            })
+            .or_insert(fact.available);
         items.push(json!({
             "item_id": fact.item_id,
             "revision": fact.revision,
@@ -211,7 +449,7 @@ pub(crate) fn compose(
             "cost_status": "missing_cost_basis",
             "idle_days": idle_days,
             "xyz": xyz(&daily, missing_day || !fact.complete),
-            "confirmed_in_transit": null,
+            "confirmed_in_transit": confirmed,
             "projected_available": null,
             "safety_stock": {"value":null,"status":"missing_service_target"},
             "reorder_point": {"value":null,"status":"missing_lead_time_basis"},
@@ -263,6 +501,115 @@ pub(crate) fn compose(
             "class": class
         }));
     }
+    let mut demand_buckets = Vec::new();
+    let mut projections = Vec::new();
+    let mut first_warning = Value::Null;
+    if demand_known && transit_known {
+        let mut item_ids: Vec<_> = available_by_item.keys().cloned().collect();
+        item_ids.sort();
+        for item in item_ids {
+            let Some(available) = available_by_item.get(&item).copied().flatten() else {
+                continue;
+            };
+            let mut minutes: Vec<u64> = demands
+                .iter()
+                .filter(|line| line.item_id == item)
+                .map(|line| line.minute.max(clock))
+                .chain(
+                    transit
+                        .iter()
+                        .filter(|line| line.item_id == item && line.remaining > 0)
+                        .map(|line| line.expected_minute.max(clock)),
+                )
+                .collect();
+            minutes.sort_unstable();
+            minutes.dedup();
+            if minutes.is_empty() {
+                minutes.push(clock);
+            }
+            let mut balance = available;
+            let mut item_warning = None;
+            for minute in minutes {
+                let incoming = transit
+                    .iter()
+                    .filter(|line| {
+                        line.item_id == item
+                            && line.remaining > 0
+                            && line.expected_minute.max(clock) == minute
+                    })
+                    .map(|line| line.remaining)
+                    .sum::<i64>();
+                let due: Vec<_> = demands
+                    .iter()
+                    .filter(|line| line.item_id == item && line.minute.max(clock) == minute)
+                    .collect();
+                let uncovered = due.iter().map(|line| line.uncovered).sum::<i64>();
+                balance += incoming;
+                balance -= uncovered;
+                let work_orders: Vec<_> = due.iter().map(|line| line.work_order.clone()).collect();
+                demand_buckets.push(json!({
+                    "minute": minute,
+                    "item_id": item,
+                    "available_before": qty(balance - incoming + uncovered),
+                    "confirmed_in_transit": qty(incoming),
+                    "uncovered_demand": qty(uncovered),
+                    "projected_available": qty(balance),
+                    "work_orders": work_orders,
+                    "delayed": transit.iter().any(|line| {
+                        line.item_id == item
+                            && line.remaining > 0
+                            && line.expected_minute < clock
+                            && line.expected_minute.max(clock) == minute
+                    }),
+                    "basis": transit
+                        .iter()
+                        .filter(|line| {
+                            line.item_id == item
+                                && line.remaining > 0
+                                && line.expected_minute.max(clock) == minute
+                        })
+                        .map(|line| line.basis)
+                        .collect::<Vec<_>>()
+                }));
+                if balance < 0 && item_warning.is_none() {
+                    item_warning = Some(json!({
+                        "minute": minute,
+                        "item_id": item,
+                        "projected_available": qty(balance),
+                        "work_orders": work_orders
+                    }));
+                }
+            }
+            projections.push(json!({
+                "item_id": item,
+                "projected_available": qty(balance)
+            }));
+            if let Some(warning) = item_warning {
+                let earlier = first_warning["minute"]
+                    .as_u64()
+                    .is_none_or(|minute| warning["minute"].as_u64() < Some(minute));
+                if earlier {
+                    first_warning = warning;
+                }
+            }
+        }
+        let mut location_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for row in &items {
+            if let Some(item) = row["item_id"].as_str() {
+                *location_counts.entry(item.to_owned()).or_default() += 1;
+            }
+        }
+        for row in &mut items {
+            let Some(item) = row["item_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if location_counts.get(&item) == Some(&1)
+                && let Some(projection) = projections.iter().find(|row| row["item_id"] == item)
+            {
+                row["projected_available"] = projection["projected_available"].clone();
+            }
+        }
+    }
     let shortages = readiness["items"].as_array().cloned().unwrap_or_default();
     let first_shortage = shortages.iter().find_map(|order| {
         order["requirements"].as_array().and_then(|lines| {
@@ -282,6 +629,22 @@ pub(crate) fn compose(
             })
         })
     });
+    let mut gaps = vec!["amount_turnover_requires_same_currency_cost"];
+    if items
+        .iter()
+        .any(|row| row["confirmed_in_transit"].is_null())
+    {
+        gaps.push("confirmed_in_transit_not_recorded");
+    }
+    if !(demand_known && transit_known) {
+        gaps.push("future_demand_buckets_unavailable");
+    }
+    if demand_incomplete {
+        gaps.push("future_demand_missing_due");
+    }
+    if location.is_some() {
+        gaps.push("future_demand_not_scoped_to_location");
+    }
     json!({
         "from_minute": from,
         "to_minute": to,
@@ -297,11 +660,18 @@ pub(crate) fn compose(
         "cycle_counts": counts["items"].clone(),
         "shortages": shortages,
         "first_shortage": first_shortage,
-        "gaps": [
-            "amount_turnover_requires_same_currency_cost",
-            "confirmed_in_transit_not_recorded",
-            "future_demand_buckets_unavailable"
-        ]
+        "demand_buckets": if demand_known && transit_known {
+            json!(demand_buckets)
+        } else {
+            Value::Null
+        },
+        "projections": if demand_known && transit_known {
+            json!(projections)
+        } else {
+            Value::Null
+        },
+        "first_warning": first_warning,
+        "gaps": gaps
     })
 }
 
@@ -527,5 +897,206 @@ mod tests {
         assert_eq!(xyz(&[1.0, 1.0], false)["status"], "insufficient_history");
         assert_eq!(xyz(&[1.0, 1.1, 0.9], true)["status"], "missing_day");
         assert_eq!(xyz(&[1.0, 1.0, 1.0], false)["class"], "X");
+    }
+
+    fn held_fact() -> OperationFact {
+        OperationFact {
+            item_id: "WA-RAW".into(),
+            revision: 1,
+            unit: "each".into(),
+            location: "RAW-01".into(),
+            complete: true,
+            opening: Some(10_000),
+            closing: Some(10_000),
+            on_hand: 10_000,
+            reserved: 4_000,
+            quality_held: 0,
+            available: Some(6_000),
+            received: 0,
+            issued: 0,
+            returned: 0,
+            transferred_in: 0,
+            transferred_out: 0,
+            adjustments: 0,
+            book_variance: Some(0),
+            movements: vec![],
+            last_consumption_minute: None,
+        }
+    }
+
+    fn purchase_calendar() -> crate::warehouse_calendar::Calendar {
+        serde_json::from_value(json!({
+            "receipts": {
+                "RAW": {
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "location": "RAW-01",
+                    "first_day": 0,
+                    "last_day": 0,
+                    "minute_of_day": 8,
+                    "purchase": {
+                        "supplier": "SUP-A",
+                        "lead_minutes": 3,
+                        "first_each": 2,
+                        "balance_delay": 4,
+                        "defective_each": 0
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn confirmed_transit_and_uncovered_demand_net_without_double_reserving() {
+        let events = [mom_des::Event {
+            cursor: 1,
+            minute: 5,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "commitments": [{
+                    "supplier": "SUP-A",
+                    "supplier_lot": "IN-RAW-D0",
+                    "item_id": "WA-RAW",
+                    "quantity": "6",
+                    "unit": "each",
+                    "due_minute": 8
+                }]
+            }),
+        }];
+        let calendar = purchase_calendar();
+        let readiness = json!({"items":[{
+            "work_order":"WO-1",
+            "due_minute":8,
+            "requirements":[{
+                "item_id":"WA-RAW",
+                "required":"12",
+                "issued":"0",
+                "reserved":"4",
+                "shortage":"2"
+            }]
+        }]});
+        let result = compose_with(
+            &[held_fact()],
+            &readiness,
+            &json!({"items":[]}),
+            0,
+            5,
+            5,
+            None,
+            None,
+            &events,
+            Some(&calendar),
+        );
+        assert_eq!(result["items"][0]["available"], "6");
+        assert_eq!(result["items"][0]["confirmed_in_transit"], "6");
+        assert_eq!(result["items"][0]["projected_available"], "4");
+        assert_eq!(result["demand_buckets"][0]["minute"], 8);
+        assert_eq!(result["demand_buckets"][0]["uncovered_demand"], "8");
+        assert_eq!(result["demand_buckets"][0]["confirmed_in_transit"], "6");
+        assert_eq!(result["demand_buckets"][0]["projected_available"], "4");
+        assert_eq!(result["demand_buckets"][0]["work_orders"][0], "WO-1");
+        assert!(result["first_warning"].is_null());
+        let gaps = result["gaps"].as_array().unwrap();
+        assert!(
+            !gaps
+                .iter()
+                .any(|gap| gap == "confirmed_in_transit_not_recorded")
+        );
+        assert!(
+            !gaps
+                .iter()
+                .any(|gap| gap == "future_demand_buckets_unavailable")
+        );
+    }
+
+    #[test]
+    fn delayed_receipt_stays_in_transit_until_posted_and_warns_on_the_due_bucket() {
+        let events = [mom_des::Event {
+            cursor: 1,
+            minute: 6,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload: json!({
+                "receipt_adjustments": [{
+                    "schedule_id": "RAW",
+                    "item_id": "WA-RAW",
+                    "lot_id": "IN-RAW-D0",
+                    "quantity": "3",
+                    "unit": "each",
+                    "location": "RAW-01",
+                    "planned_minute": 6,
+                    "action": "delayed",
+                    "revised_minute": 12
+                }]
+            }),
+        }];
+        let readiness = json!({"items":[{
+            "work_order":"WO-2",
+            "due_minute":9,
+            "requirements":[{
+                "item_id":"WA-RAW",
+                "required":"10",
+                "issued":"0",
+                "reserved":"0",
+                "shortage":"4"
+            }]
+        }]});
+        let mut fact = held_fact();
+        fact.reserved = 0;
+        fact.available = Some(6_000);
+        let result = compose_with(
+            &[fact],
+            &readiness,
+            &json!({"items":[]}),
+            0,
+            7,
+            7,
+            None,
+            None,
+            &events,
+            None,
+        );
+        assert_eq!(result["items"][0]["confirmed_in_transit"], "3");
+        assert_eq!(result["demand_buckets"][0]["minute"], 9);
+        assert_eq!(result["demand_buckets"][0]["projected_available"], "-4");
+        assert_eq!(result["demand_buckets"][1]["minute"], 12);
+        assert_eq!(result["demand_buckets"][1]["confirmed_in_transit"], "3");
+        assert_eq!(result["demand_buckets"][1]["projected_available"], "-1");
+        assert_eq!(result["first_warning"]["minute"], 9);
+        assert_eq!(result["first_warning"]["work_orders"][0], "WO-2");
+    }
+
+    #[test]
+    fn missing_due_or_uncommitted_schedule_keeps_projection_unknown() {
+        let readiness = json!({"items":[{
+            "work_order":"WO-3",
+            "requirements":[{
+                "item_id":"WA-RAW",
+                "required":"4",
+                "issued":"0",
+                "reserved":"0",
+                "shortage":"0"
+            }]
+        }]});
+        let result = compose(
+            &[held_fact()],
+            &readiness,
+            &json!({"items":[]}),
+            0,
+            5,
+            5,
+            None,
+            None,
+        );
+        assert!(result["items"][0]["confirmed_in_transit"].is_null());
+        assert!(result["items"][0]["projected_available"].is_null());
+        assert!(result["demand_buckets"].is_null());
+        let gaps = result["gaps"].as_array().unwrap();
+        assert!(gaps.iter().any(|gap| gap == "future_demand_missing_due"));
+        assert!(
+            gaps.iter()
+                .any(|gap| gap == "confirmed_in_transit_not_recorded")
+        );
     }
 }
