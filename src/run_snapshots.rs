@@ -90,6 +90,7 @@ const OPTIONAL_TABLES: &[&str] = &[
     "process_sample_buckets",
     "process_alarm_events",
     "process_meter_minutes",
+    "stock_operation_return_recording",
 ];
 
 impl SavedState {
