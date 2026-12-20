@@ -702,11 +702,18 @@ pub fn extend_run_card(
             ]),
             json!([
                 field("lots", "array", "可见批次、供应商批和检验占用", false),
-                field("edges", "array", "投入、拆并、产出和耗用关系", false),
+                field("edges", "array", "投入、拆并、返工、产出和耗用关系", false),
+                field("edge_count", "integer", "去重后的可见谱系边总数", false),
+                field(
+                    "next_after_edge_id",
+                    "string",
+                    "下一页游标；末页为 null",
+                    true
+                ),
                 field(
                     "incoming",
                     "object",
-                    "来料不合格件 PPM；检验未完成或非全检时为 null",
+                    "来料不合格件 PPM；检验未完成、抽样分母未知或非全检时为 null",
                     true
                 ),
                 field("gaps", "array", "缺少且未估算的证据", false)
