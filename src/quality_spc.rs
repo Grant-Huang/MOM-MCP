@@ -399,7 +399,105 @@ fn xbar_chart(
     })
 }
 
-fn attribute_chart(events: &[Event], from: u64, to: u64, selection: &Selection) -> Value {
+struct AttributeSample {
+    minute: u64,
+    work_order: String,
+    inspection_id: Option<String>,
+    inspected: u64,
+    defective: u64,
+    defects: u64,
+}
+
+fn attribute_samples(
+    events: &[Event],
+    from: u64,
+    to: u64,
+    selection: &Selection,
+) -> (Vec<AttributeSample>, Vec<&'static str>) {
+    let mut samples = Vec::new();
+    let mut limitations = Vec::new();
+    for event in events {
+        if event.kind != crate::quality_facts::INSPECTION || !(from..to).contains(&event.minute) {
+            continue;
+        }
+        let payload = &event.payload;
+        if payload["stage"].as_str() == Some("reinspection") {
+            continue;
+        }
+        if selection
+            .operation
+            .as_deref()
+            .is_some_and(|value| payload["operation"].as_str() != Some(value))
+            || selection
+                .equipment_id
+                .as_deref()
+                .is_some_and(|value| payload["equipment_id"].as_str() != Some(value))
+            || selection
+                .work_order
+                .as_deref()
+                .is_some_and(|value| payload["work_order"].as_str() != Some(value))
+        {
+            continue;
+        }
+        let Some(work_order) = payload["work_order"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+        else {
+            limitations.push("attribute_denominator_missing");
+            continue;
+        };
+        let Some(inspected) = payload["quantity"]
+            .as_u64()
+            .filter(|quantity| *quantity > 0)
+        else {
+            limitations.push("attribute_denominator_missing");
+            continue;
+        };
+        let defective = match payload["result"].as_str() {
+            Some("fail") => inspected,
+            Some("pass") => 0,
+            _ => {
+                limitations.push("attribute_result_missing");
+                continue;
+            }
+        };
+        let defects = payload["failed_characteristics"]
+            .as_array()
+            .map(|items| items.len() as u64)
+            .unwrap_or(0);
+        samples.push(AttributeSample {
+            minute: event.minute,
+            work_order: work_order.to_owned(),
+            inspection_id: payload["inspection_id"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            inspected,
+            defective,
+            defects,
+        });
+    }
+    (samples, limitations)
+}
+
+fn constant_sample(samples: &[AttributeSample]) -> Option<u64> {
+    let mut sizes = samples.iter().map(|sample| sample.inspected);
+    let first = sizes.next()?;
+    sizes.all(|size| size == first).then_some(first)
+}
+
+fn beyond(value: f64, lcl: f64, ucl: f64) -> bool {
+    value > ucl || value < lcl
+}
+
+fn attribute_chart(
+    events: &[Event],
+    from: u64,
+    to: u64,
+    baseline_from: u64,
+    baseline_to: u64,
+    selection: &Selection,
+) -> Value {
     let yield_read = crate::quality_yield::compose(
         events,
         from,
@@ -427,15 +525,191 @@ fn attribute_chart(events: &[Event], from: u64, to: u64, selection: &Selection) 
             None
         }
     };
+    let (baseline, baseline_limits) =
+        attribute_samples(events, baseline_from, baseline_to, selection);
+    let (monitor, monitor_limits) = attribute_samples(events, from, to, selection);
+    limitations.extend(baseline_limits);
+    limitations.extend(monitor_limits);
+    let baseline_inspected: u64 = baseline.iter().map(|sample| sample.inspected).sum();
+    let baseline_defective: u64 = baseline.iter().map(|sample| sample.defective).sum();
+    let baseline_defects: u64 = baseline.iter().map(|sample| sample.defects).sum();
+    let p_bar =
+        (baseline_inspected > 0).then_some(baseline_defective as f64 / baseline_inspected as f64);
+    let u_bar =
+        (baseline_inspected > 0).then_some(baseline_defects as f64 / baseline_inspected as f64);
+    if baseline.is_empty() {
+        limitations.push("attribute_baseline_missing");
+    }
+    let p_points: Vec<Value> = monitor
+        .iter()
+        .map(|sample| {
+            let value = sample.defective as f64 / sample.inspected as f64;
+            let (lcl, ucl, flag) = match p_bar {
+                Some(center) => {
+                    let sigma = (center * (1.0 - center) / sample.inspected as f64).sqrt();
+                    let lcl = (center - 3.0 * sigma).max(0.0);
+                    let ucl = center + 3.0 * sigma;
+                    (json!(lcl), json!(ucl), json!(beyond(value, lcl, ucl)))
+                }
+                None => (Value::Null, Value::Null, Value::Null),
+            };
+            json!({
+                "minute": sample.minute,
+                "work_order": sample.work_order,
+                "inspection_id": sample.inspection_id,
+                "inspected": sample.inspected,
+                "defective": sample.defective,
+                "value": value,
+                "lcl": lcl,
+                "ucl": ucl,
+                "beyond_limit": flag
+            })
+        })
+        .collect();
+    let u_points: Vec<Value> = monitor
+        .iter()
+        .map(|sample| {
+            let value = sample.defects as f64 / sample.inspected as f64;
+            let (lcl, ucl, flag) = match u_bar {
+                Some(center) => {
+                    let sigma = (center / sample.inspected as f64).sqrt();
+                    let lcl = (center - 3.0 * sigma).max(0.0);
+                    let ucl = center + 3.0 * sigma;
+                    (json!(lcl), json!(ucl), json!(beyond(value, lcl, ucl)))
+                }
+                None => (Value::Null, Value::Null, Value::Null),
+            };
+            json!({
+                "minute": sample.minute,
+                "work_order": sample.work_order,
+                "inspection_id": sample.inspection_id,
+                "inspected": sample.inspected,
+                "defects": sample.defects,
+                "value": value,
+                "lcl": lcl,
+                "ucl": ucl,
+                "beyond_limit": flag
+            })
+        })
+        .collect();
+    let baseline_n = constant_sample(&baseline);
+    let monitor_n = constant_sample(&monitor);
+    let constant_n = baseline_n.filter(|size| monitor_n == Some(*size) || monitor.is_empty());
+    if !baseline.is_empty() && constant_n.is_none() {
+        limitations.push("variable_sample_size");
+    }
+    let np_limits = match (p_bar, constant_n) {
+        (Some(center), Some(n)) => {
+            let np_bar = n as f64 * center;
+            let sigma = (n as f64 * center * (1.0 - center)).sqrt();
+            Some((
+                np_bar,
+                (np_bar - 3.0 * sigma).max(0.0),
+                np_bar + 3.0 * sigma,
+            ))
+        }
+        _ => None,
+    };
+    let c_bar = (!baseline.is_empty()).then_some(baseline_defects as f64 / baseline.len() as f64);
+    let c_limits = match (c_bar, constant_n) {
+        (Some(center), Some(_)) => {
+            let sigma = center.sqrt();
+            Some((
+                center,
+                (center - 3.0 * sigma).max(0.0),
+                center + 3.0 * sigma,
+            ))
+        }
+        _ => None,
+    };
+    let np_points: Vec<Value> = monitor
+        .iter()
+        .map(|sample| {
+            let (lcl, ucl, flag) = match np_limits {
+                Some((_, lcl, ucl)) => (
+                    json!(lcl),
+                    json!(ucl),
+                    json!(beyond(sample.defective as f64, lcl, ucl)),
+                ),
+                None => (Value::Null, Value::Null, Value::Null),
+            };
+            json!({
+                "minute": sample.minute,
+                "work_order": sample.work_order,
+                "inspection_id": sample.inspection_id,
+                "inspected": sample.inspected,
+                "value": sample.defective,
+                "lcl": lcl,
+                "ucl": ucl,
+                "beyond_limit": flag
+            })
+        })
+        .collect();
+    let c_points: Vec<Value> = monitor
+        .iter()
+        .map(|sample| {
+            let (lcl, ucl, flag) = match c_limits {
+                Some((_, lcl, ucl)) => (
+                    json!(lcl),
+                    json!(ucl),
+                    json!(beyond(sample.defects as f64, lcl, ucl)),
+                ),
+                None => (Value::Null, Value::Null, Value::Null),
+            };
+            json!({
+                "minute": sample.minute,
+                "work_order": sample.work_order,
+                "inspection_id": sample.inspection_id,
+                "inspected": sample.inspected,
+                "value": sample.defects,
+                "lcl": lcl,
+                "ucl": ucl,
+                "beyond_limit": flag
+            })
+        })
+        .collect();
+    limitations.sort_unstable();
+    limitations.dedup();
     json!({
-        "p": {"chart":"p","inspected": inspected, "defective": defective, "proportion": p},
-        "np": {"chart":"np","inspected": inspected, "defective": defective},
-        "c": {"chart":"c","defects": defects},
-        "u": {"chart":"u","inspected": inspected, "defects": defects,
+        "p": {
+            "chart":"p",
+            "inspected": inspected,
+            "defective": defective,
+            "proportion": p,
+            "center": p_bar,
+            "variable_limits": true,
+            "points": p_points
+        },
+        "np": {
+            "chart":"np",
+            "inspected": inspected,
+            "defective": defective,
+            "center": np_limits.map(|limits| limits.0),
+            "lcl": np_limits.map(|limits| limits.1),
+            "ucl": np_limits.map(|limits| limits.2),
+            "points": np_points
+        },
+        "c": {
+            "chart":"c",
+            "defects": defects,
+            "center": c_limits.map(|limits| limits.0),
+            "lcl": c_limits.map(|limits| limits.1),
+            "ucl": c_limits.map(|limits| limits.2),
+            "points": c_points
+        },
+        "u": {
+            "chart":"u",
+            "inspected": inspected,
+            "defects": defects,
             "per_unit": match (inspected, defects) {
                 (Some(n), Some(d)) if n > 0 => Some(d as f64 / n as f64),
                 _ => None
-            }},
+            },
+            "center": u_bar,
+            "variable_limits": true,
+            "points": u_points
+        },
+        "rule_version": RULE_VERSION,
         "limitations": limitations
     })
 }
@@ -731,7 +1005,7 @@ pub(crate) fn compose(
         },
         "chart": chart,
         "capability": capability,
-        "attributes": attribute_chart(events, from, to, selection),
+        "attributes": attribute_chart(events, from, to, baseline_from, baseline_to, selection),
         "comparison": compared,
         "specification": {
             "lower": spec_of(&baseline_points).0,
@@ -887,5 +1161,126 @@ mod tests {
             lower: Some(0.0),
             upper: Some(30.0),
         }
+    }
+
+    fn inspection(
+        minute: u64,
+        work_order: &str,
+        quantity: u64,
+        result: &str,
+        defects: usize,
+    ) -> Event {
+        let failed: Vec<&str> = ["diameter", "height", "width"]
+            .into_iter()
+            .take(defects)
+            .collect();
+        Event {
+            cursor: minute as usize,
+            minute,
+            kind: crate::quality_facts::INSPECTION.into(),
+            payload: json!({
+                "work_order": work_order,
+                "inspection_id": format!("I{minute}"),
+                "quantity": quantity,
+                "result": result,
+                "failed_characteristics": failed,
+                "stage": "first"
+            }),
+        }
+    }
+
+    fn spc_selection() -> Selection {
+        Selection {
+            from_minute: Some(1),
+            to_minute: Some(4),
+            baseline_from_minute: Some(1),
+            baseline_to_minute: Some(4),
+            before_from_minute: None,
+            before_to_minute: None,
+            after_from_minute: None,
+            after_to_minute: None,
+            characteristic: None,
+            operation: None,
+            equipment_id: None,
+            work_order: None,
+            unit: None,
+        }
+    }
+
+    #[test]
+    fn variable_sample_attribute_limits_match_independent_points() {
+        let events = vec![
+            inspection(1, "WO-1", 10, "pass", 0),
+            inspection(2, "WO-2", 20, "fail", 2),
+            inspection(3, "WO-3", 5, "fail", 3),
+        ];
+        let chart = attribute_chart(&events, 1, 4, 1, 4, &spc_selection());
+        let p_bar = 25.0 / 35.0;
+        let u_bar = 5.0 / 35.0;
+        assert!((chart["p"]["center"].as_f64().unwrap() - p_bar).abs() < 1e-12);
+        assert!((chart["u"]["center"].as_f64().unwrap() - u_bar).abs() < 1e-12);
+        let samples = [
+            (10_u64, 0.0, 0.0),
+            (20, 1.0, 2.0 / 20.0),
+            (5, 1.0, 3.0 / 5.0),
+        ];
+        for (index, (inspected, p_value, u_value)) in samples.into_iter().enumerate() {
+            let p_point = &chart["p"]["points"][index];
+            let p_sigma = (p_bar * (1.0 - p_bar) / inspected as f64).sqrt();
+            let p_lcl = (p_bar - 3.0 * p_sigma).max(0.0);
+            let p_ucl = p_bar + 3.0 * p_sigma;
+            assert_eq!(p_point["inspected"], inspected);
+            assert_eq!(p_point["value"], p_value);
+            assert!((p_point["lcl"].as_f64().unwrap() - p_lcl).abs() < 1e-12);
+            assert!((p_point["ucl"].as_f64().unwrap() - p_ucl).abs() < 1e-12);
+            assert_eq!(p_point["beyond_limit"], p_value > p_ucl || p_value < p_lcl);
+            let u_point = &chart["u"]["points"][index];
+            let u_sigma = (u_bar / inspected as f64).sqrt();
+            let u_lcl = (u_bar - 3.0 * u_sigma).max(0.0);
+            let u_ucl = u_bar + 3.0 * u_sigma;
+            assert_eq!(u_point["inspected"], inspected);
+            assert!((u_point["value"].as_f64().unwrap() - u_value).abs() < 1e-12);
+            assert!((u_point["lcl"].as_f64().unwrap() - u_lcl).abs() < 1e-12);
+            assert!((u_point["ucl"].as_f64().unwrap() - u_ucl).abs() < 1e-12);
+            assert_eq!(u_point["beyond_limit"], u_value > u_ucl || u_value < u_lcl);
+            assert_eq!(chart["np"]["points"][index]["lcl"], Value::Null);
+            assert_eq!(chart["c"]["points"][index]["ucl"], Value::Null);
+            assert_eq!(chart["np"]["points"][index]["beyond_limit"], Value::Null);
+            assert_eq!(chart["c"]["points"][index]["beyond_limit"], Value::Null);
+        }
+        assert_eq!(chart["np"]["center"], Value::Null);
+        assert_eq!(chart["c"]["ucl"], Value::Null);
+        assert!(
+            chart["limitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "variable_sample_size")
+        );
+    }
+
+    #[test]
+    fn frozen_attribute_baseline_does_not_follow_monitor_window() {
+        let events = vec![
+            inspection(1, "WO-1", 10, "pass", 0),
+            inspection(2, "WO-2", 10, "fail", 1),
+            inspection(3, "WO-3", 10, "fail", 2),
+            inspection(8, "WO-8", 10, "fail", 3),
+        ];
+        let mut selection = spc_selection();
+        selection.baseline_from_minute = Some(1);
+        selection.baseline_to_minute = Some(4);
+        let frozen = attribute_chart(&events, 8, 9, 1, 4, &selection);
+        let later = attribute_chart(&events, 8, 9, 1, 4, &selection);
+        let p_bar = 20.0 / 30.0;
+        assert!((frozen["p"]["center"].as_f64().unwrap() - p_bar).abs() < 1e-12);
+        assert_eq!(frozen["p"]["center"], later["p"]["center"]);
+        assert!((frozen["np"]["center"].as_f64().unwrap() - 10.0 * p_bar).abs() < 1e-12);
+        let sigma = (p_bar * (1.0 - p_bar) / 10.0).sqrt();
+        let ucl = p_bar + 3.0 * sigma;
+        assert_eq!(frozen["p"]["points"][0]["beyond_limit"], 1.0 > ucl);
+        let monitor_only = attribute_chart(&events, 8, 9, 8, 9, &selection);
+        assert_eq!(monitor_only["p"]["center"], 1.0);
+        assert_ne!(monitor_only["p"]["center"], frozen["p"]["center"]);
     }
 }
