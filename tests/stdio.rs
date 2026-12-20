@@ -30337,3 +30337,395 @@ async fn p25_78_energy_efficiency_keeps_default_card_and_read_only_scope() {
         "UNSUPPORTED_CAPABILITY"
     );
 }
+
+#[tokio::test]
+async fn p25_80_cycle_count_freezes_confirmed_book_before_reversal() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("cycle-count-freeze.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_site_a(settings, &["MACH-01", "ASM-01", "QA-01"]).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/cnc-wip-split-merge.json")).unwrap();
+    definition["scenario_id"] = json!("cnc-count-freeze");
+    definition["version"] = json!(1);
+    definition["warehouse_plan"] = json!({
+        "cycle_counts":[{
+            "count_id":"WIRE-COUNT",
+            "key":{"item_id":"WIRE","revision":1,"location":"RAW-01","unit":"m"},
+            "minute":1,
+            "counted":"2"
+        }]
+    });
+    let registered = register_definition(&db, definition.clone());
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let prepare = async |host: &RunningService<RoleClient, ()>, run: &Value| {
+        let cursor = async || call(host, "get_run", json!({"run_id": run})).await["cursor"].clone();
+        let apply = async |name: &str, key: &str, mut args: Value| {
+            args["idempotency_key"] = json!(key);
+            args["expected_cursor"] = cursor().await;
+            let result = call(
+                host,
+                "call_tool",
+                json!({"run_id": run, "name": name, "authorization_ref": key, "arguments": args}),
+            )
+            .await;
+            assert_eq!(result["ok"], true, "{name}: {result}");
+            result
+        };
+        apply(
+            "create_item",
+            "item",
+            json!({"item_id":"WIRE","base_unit":"m"}),
+        )
+        .await;
+        apply(
+            "create_item_revision",
+            "rev",
+            json!({"item_id":"WIRE","revision":1,"name":"Wire"}),
+        )
+        .await;
+        apply(
+            "activate_revision",
+            "act",
+            json!({"revision_type":"item","item_id":"WIRE","revision":1}),
+        )
+        .await;
+        apply(
+            "create_receipt",
+            "receipt",
+            json!({"receipt_id":"RC-1","item_id":"WIRE","revision":1,"quantity":"2","requires_inspection":false}),
+        )
+        .await;
+        apply(
+            "assign_receipt_tracking",
+            "track",
+            json!({"receipt_id":"RC-1","lot_id":"LOT-1","supplier_lot":"SUP","location":"RAW-02"}),
+        )
+        .await;
+        apply("post_receipt", "post", json!({"receipt_id":"RC-1"})).await;
+        apply(
+            "create_stock_transfer",
+            "draft",
+            json!({"transfer_id":"TR-1","lot_id":"LOT-1","source_location":"RAW-02","destination_location":"RAW-01","reason":"reposition"}),
+        )
+        .await;
+        apply("post_stock_transfer", "move", json!({"transfer_id":"TR-1"})).await;
+    };
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "cnc-count-freeze").await;
+    prepare(&host, &run).await;
+    let confirmed = call(&host, "advance_to", json!({"run_id":run,"target_minute":1})).await;
+    assert_eq!(confirmed["committed_minute"], 1, "{confirmed}");
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let reader = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-warehouse-analysis"]].concat(),
+    )
+    .await;
+    let page = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":1}}),
+    )
+    .await;
+    assert_eq!(page["ok"], true, "{page}");
+    let counted = page["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["count_id"] == "WIRE-COUNT")
+        .unwrap();
+    assert_eq!(counted["book"], "2", "{counted}");
+    assert_eq!(counted["counted"], "2");
+    assert_eq!(counted["physical_variance"], "0");
+    assert_eq!(counted["order_status"], "frozen");
+    assert_eq!(counted["corrections"], json!([]));
+    let after_read = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after_read["clock"], before["clock"]);
+    assert_eq!(after_read["cursor"], before["cursor"]);
+
+    let cursor = call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let reversed = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-same","arguments":{
+            "movement_type":"transfer","movement_id":"TR-1","reversal_id":"TR-2",
+            "reason":"incorrect move","expected_cursor":cursor,"idempotency_key":"reverse-same"
+        }}),
+    )
+    .await;
+    assert_eq!(reversed["ok"], true, "{reversed}");
+    let dest = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-01"}}),
+    )
+    .await;
+    let source = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-02"}}),
+    )
+    .await;
+    assert_eq!(dest["balance"]["on_hand"], "0", "{dest}");
+    assert_eq!(source["balance"]["on_hand"], "2", "{source}");
+    let frozen_page = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":1}}),
+    )
+    .await;
+    let frozen = &frozen_page["data"]["items"][0];
+    assert_eq!(frozen["book"], "2", "{frozen}");
+    assert_eq!(frozen["physical_variance"], "0");
+    assert_eq!(frozen["corrections"][0]["reversal_id"], "TR-2");
+    assert_eq!(frozen["corrections"][0]["reverses_movement_id"], "TR-1");
+    let retry = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-same","arguments":{
+            "movement_type":"transfer","movement_id":"TR-1","reversal_id":"TR-2",
+            "reason":"incorrect move","expected_cursor":cursor,"idempotency_key":"reverse-same"
+        }}),
+    )
+    .await;
+    assert_eq!(retry["ok"], true, "{retry}");
+    let replay_cursor = call(&host, "get_run", json!({"run_id":run})).await["cursor"].clone();
+    let replay = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"reverse_inventory_movement","authorization_ref":"reverse-again","arguments":{
+            "movement_type":"transfer","movement_id":"TR-1","reversal_id":"TR-3",
+            "reason":"incorrect move","expected_cursor":replay_cursor,"idempotency_key":"reverse-again"
+        }}),
+    )
+    .await;
+    assert_eq!(replay["code"], "TRANSFER_ALREADY_REVERSED", "{replay}");
+    let dest_again = call(
+        &host,
+        "call_tool",
+        json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-01"}}),
+    )
+    .await;
+    assert_eq!(dest_again["balance"]["on_hand"], "0");
+
+    let status = call(&host, "get_run", json!({"run_id":run})).await;
+    let saved = call(
+        &host,
+        "save_snapshot",
+        json!({
+            "run_id":run,
+            "expected_committed_minute":status["clock"],
+            "expected_event_cursor":status["event_cursor"],
+            "expected_business_cursor":status["cursor"],
+            "idempotency_key":"count-freeze"
+        }),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let restored = call(
+        &host,
+        "open_from_snapshot",
+        json!({"snapshot_id":saved["snapshot_id"],"idempotency_key":"count-restore"}),
+    )
+    .await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    let restored_run = restored["run_id"].clone();
+    let restored_reader = connect_mes_world(
+        &db,
+        &restored_run,
+        &[site.as_slice(), &["--world-warehouse-analysis"]].concat(),
+    )
+    .await;
+    let restored_page = call(
+        &restored_reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":1}}),
+    )
+    .await;
+    assert_eq!(
+        restored_page["data"]["items"][0]["book"], "2",
+        "{restored_page}"
+    );
+    assert_eq!(restored_page["data"]["items"][0]["physical_variance"], "0");
+
+    host.cancel().await.unwrap();
+    let (reopened, _reopened) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let restarted = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":1}}),
+    )
+    .await;
+    assert_eq!(restarted["data"]["items"][0]["book"], "2", "{restarted}");
+    let reopened_dest = call(
+        &reopened,
+        "call_tool",
+        json!({"run_id":run,"name":"get_stock_balance","arguments":{"item_id":"WIRE","revision":1,"location":"RAW-01"}}),
+    )
+    .await;
+    assert_eq!(reopened_dest["balance"]["on_hand"], "0");
+
+    let later_db = directory.path().join("cycle-count-later.sqlite");
+    assert!(
+        register_definition(&later_db, definition.clone())
+            .status
+            .success()
+    );
+    let (later_host, _later) =
+        connect_with_flags(&later_db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let later_run = open(&later_host, "cnc-count-freeze").await;
+    prepare(&later_host, &later_run).await;
+    assert_eq!(
+        call(
+            &later_host,
+            "advance_to",
+            json!({"run_id":later_run,"target_minute":1})
+        )
+        .await["committed_minute"],
+        1
+    );
+    assert_eq!(
+        call(
+            &later_host,
+            "advance_to",
+            json!({"run_id":later_run,"target_minute":2})
+        )
+        .await["committed_minute"],
+        2
+    );
+    let later_cursor =
+        call(&later_host, "get_run", json!({"run_id":later_run})).await["cursor"].clone();
+    assert_eq!(
+        call(
+            &later_host,
+            "call_tool",
+            json!({"run_id":later_run,"name":"reverse_inventory_movement","authorization_ref":"reverse-later","arguments":{
+                "movement_type":"transfer","movement_id":"TR-1","reversal_id":"TR-2",
+                "reason":"incorrect move","expected_cursor":later_cursor,"idempotency_key":"reverse-later"
+            }}),
+        )
+        .await["ok"],
+        true
+    );
+    let later_reader = connect_mes_world(
+        &later_db,
+        &later_run,
+        &[site.as_slice(), &["--world-warehouse-analysis"]].concat(),
+    )
+    .await;
+    let later_page = call(
+        &later_reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":2}}),
+    )
+    .await;
+    assert_eq!(later_page["data"]["items"][0]["book"], "2", "{later_page}");
+    assert_eq!(later_page["data"]["items"][0]["physical_variance"], "0");
+
+    let early_db = directory.path().join("cycle-count-before.sqlite");
+    assert!(register_definition(&early_db, definition).status.success());
+    let (early_host, _early) =
+        connect_with_flags(&early_db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let early_run = open(&early_host, "cnc-count-freeze").await;
+    prepare(&early_host, &early_run).await;
+    let early_cursor =
+        call(&early_host, "get_run", json!({"run_id":early_run})).await["cursor"].clone();
+    assert_eq!(
+        call(
+            &early_host,
+            "call_tool",
+            json!({"run_id":early_run,"name":"reverse_inventory_movement","authorization_ref":"reverse-before","arguments":{
+                "movement_type":"transfer","movement_id":"TR-1","reversal_id":"TR-2",
+                "reason":"incorrect move","expected_cursor":early_cursor,"idempotency_key":"reverse-before"
+            }}),
+        )
+        .await["ok"],
+        true
+    );
+    assert_eq!(
+        call(
+            &early_host,
+            "advance_to",
+            json!({"run_id":early_run,"target_minute":1})
+        )
+        .await["committed_minute"],
+        1
+    );
+    let early_reader = connect_mes_world(
+        &early_db,
+        &early_run,
+        &[site.as_slice(), &["--world-warehouse-analysis"]].concat(),
+    )
+    .await;
+    let early_page = call(
+        &early_reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_cycle_count","arguments":{"from_minute":0,"to_minute":1}}),
+    )
+    .await;
+    let early_count = &early_page["data"]["items"][0];
+    assert_eq!(early_count["book"], "0", "{early_count}");
+    assert_eq!(early_count["counted"], "2");
+    assert_eq!(early_count["physical_variance"], "2");
+
+    let (other, _other) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            "--world-execute",
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+        ],
+    )
+    .await;
+    let denied = call(
+        &other,
+        "read_inventory_cycle_count",
+        json!({"run_id":run,"from_minute":0,"to_minute":1}),
+    )
+    .await;
+    assert_eq!(denied["code"], "RUN_NOT_FOUND", "{denied}");
+    let denied_text = denied.to_string();
+    assert!(!denied_text.contains("WIRE-COUNT"));
+    assert!(!denied_text.contains("TR-1"));
+    let foreign_world = Command::new(acceptance_binary())
+        .args(["mes-world", "--db"])
+        .arg(&db)
+        .args([
+            "--world-run",
+            run.as_str().unwrap(),
+            "--production-site",
+            "SITE-B",
+            "--production-settings-db",
+            settings,
+            "--world-warehouse-analysis",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!foreign_world.status.success());
+    let foreign_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&foreign_world.stdout),
+        String::from_utf8_lossy(&foreign_world.stderr)
+    );
+    assert!(!foreign_text.contains("WIRE-COUNT"));
+    assert!(!foreign_text.contains("TR-1"));
+}

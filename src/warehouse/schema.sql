@@ -35,3 +35,18 @@ CREATE TABLE IF NOT EXISTS warehouse_event_postings (
     reference TEXT NOT NULL,
     PRIMARY KEY(run,event_cursor,ordinal)
 );
+
+CREATE TABLE IF NOT EXISTS warehouse_cycle_count_freezes (
+    run TEXT NOT NULL,
+    count_id TEXT NOT NULL,
+    site TEXT NOT NULL,
+    minute INTEGER NOT NULL,
+    confirmation_cursor INTEGER NOT NULL,
+    counted INTEGER NOT NULL,
+    book INTEGER,
+    physical_variance INTEGER,
+    movements_before_count INTEGER,
+    book_variance INTEGER,
+    status TEXT NOT NULL,
+    PRIMARY KEY (run, count_id)
+);

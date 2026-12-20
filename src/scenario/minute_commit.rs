@@ -113,6 +113,18 @@ pub(super) fn project(
     }
     if definition.warehouse_plan.is_some() {
         crate::warehouse::finish_postings(tx, run)?;
+        if let Some(config) = definition.warehouse_plan.as_ref() {
+            let site = settings.map(RunSettings::site).unwrap_or("");
+            crate::warehouse::confirm_due_counts(
+                tx,
+                run,
+                site,
+                config,
+                definition.manufacturing.as_ref(),
+                clock,
+                &state.timeline.events,
+            )?;
+        }
     }
     Ok(Ok(()))
 }
