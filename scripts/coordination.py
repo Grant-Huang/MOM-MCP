@@ -152,6 +152,11 @@ def audit_table(table, section):
                            f"{WEB}/issues/{CONTROL}", end+"Z（到期）")
 
 
+def sha_refs(text):
+    # Compare the entire supplied token, even when two revisions share a prefix.
+    return re.findall(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])", text)
+
+
 def verdict(c, n, sha):
     if not trusted(c) or c.get("state") in {"DISMISSED", "PENDING"} or not stamp(c):
         return None
@@ -164,7 +169,7 @@ def verdict(c, n, sha):
         if int(heading[2]) == n and sha.startswith(heading[3]):
             return heading[1]
         return None
-    if not c.get("commit_id") and sha[:7] not in body:
+    if not c.get("commit_id") and not any(sha.startswith(ref) for ref in sha_refs(body)):
         return None
     if c.get("state") == "CHANGES_REQUESTED" or re.search(
             r"review-state: request-changes|【请求修改】|^请求修改|^阻塞项[：:][ \t]*(?![ \t无])\S", body, re.M):
@@ -189,10 +194,10 @@ def developer_ack(c, n, sha):
     if re.search(r"#\d+", title) and not re.search(fr"#{n}\b", title):
         return False
     # An older revision named in a takeover title cannot acknowledge a later request.
-    refs = re.findall(r"(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])", title)
+    refs = sha_refs(title)
     if refs:
         return any(sha.startswith(ref) for ref in refs)
-    return sha[:7] in c["body"]
+    return any(sha.startswith(ref) for ref in sha_refs(c["body"]))
 
 
 def pr_notice(p, row, events, comments, head_time):
