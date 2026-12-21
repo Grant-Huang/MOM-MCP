@@ -26562,6 +26562,22 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     assert_eq!(losses["produces"], "equipment_losses@1");
     assert_eq!(losses["analysis"]["contract"], "analysis_read@1");
 
+    let boundary = query(
+        &enabled,
+        json!({
+            "micro_stop_threshold_minutes": 1, "threshold_version": "版".repeat(64)
+        }),
+    )
+    .await;
+    assert_eq!(boundary["ok"], true, "{boundary}");
+    for invalid in [
+        json!({"micro_stop_threshold_minutes": 0}),
+        json!({"threshold_version": "版".repeat(65)}),
+    ] {
+        let response = query(&enabled, invalid).await;
+        assert_eq!(response["code"], "INVALID_ARGUMENT", "{response}");
+    }
+
     let first = query(
         &enabled,
         json!({"from_minute":0,"to_minute":8,"equipment_id":"VMC-01"}),
@@ -27247,6 +27263,15 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
     assert_eq!(inventory["status"], "enabled", "{inventory}");
     assert_eq!(inventory["produces"], "inventory_operations@1");
     assert_eq!(inventory["analysis"]["contract"], "analysis_read@1");
+
+    for key in ["item_id", "location"] {
+        for symbol in ["x", "料"] {
+            let boundary = query(&enabled, json!({(key): symbol.repeat(128)})).await;
+            assert_eq!(boundary["ok"], true, "{key}: {boundary}");
+            let too_long = query(&enabled, json!({(key): symbol.repeat(129)})).await;
+            assert_eq!(too_long["code"], "INVALID_ARGUMENT", "{key}: {too_long}");
+        }
+    }
 
     let first = query(&enabled, json!({"from_minute":0,"to_minute":8})).await;
     assert_eq!(first["ok"], true, "{first}");
