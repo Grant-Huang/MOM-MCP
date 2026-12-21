@@ -61,7 +61,8 @@ def rows(issue):
         table.append(fields)
     if not table:
         raise ValueError("#491 无有效责任行")
-    return table, section
+    # Completed rows belong to the historical index, never to the active owner check.
+    return [r for r in table if r[1] != "已验收归档"], section
 
 
 def original(row):
@@ -420,6 +421,7 @@ def run(write=False):
     found = {item.key: item for item in scan(write)}
     print(f"待核线索 {len(found)}")
     if not write:
+        print("只读扫描，未发出协调评论" if found else "空候选，无需投递")
         for item in found.values():
             print(f"- {item.level} · #{item.subject} · {item.owner} · [证据]({item.link})")
         if os.getenv("GITHUB_OUTPUT"):
