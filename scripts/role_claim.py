@@ -24,8 +24,6 @@ SCOPES = ("S3-450", "S3-451")
 # Reviewed public receipts, not targets or credentials. An edited receipt needs revalidation.
 PINS = {
     7892275645: (516, "c0b81280360958bc6532e77a1a095cdc76952b7a216dcc37138942d7cbe51310"),
-    7902036661: (516, "8d0dfc2bfdfe585583ba392e5d2d6274b9bd33ec1e9ac7cbd4947f8aa441b88a"),
-    7892360651: (457, "155925bd8302779030dffcbf59b39a7a4f90852f9ab0546891289ff71501d2a5"),
 }
 
 
@@ -96,27 +94,48 @@ def receipts(entries, scope, since, event=EVENT):
 
 
 def authorized_event(row, entries, scope):
-    """A later invitation needs both an owner-authored issue record and its control link."""
-    original = epoch(row[-1])
-    if original == epoch("2026-12-20T18:42:11Z"):
-        if "#issuecomment-7892360651" in row[4] and "#issuecomment-7902036661" in row[5]:
-            return EVENT, original
+    """Resolve one immutable #457 task. A newer reminder or table edit has no authority."""
+    links = re.findall(re.escape(b.WEB) + r"/issues/457#issuecomment-([1-9][0-9]{0,11})\)", row[4])
+    if len(links) != 1:
         return None
-    if not 0 <= utc() - original <= 86400:
+    source = int(links[0])
+    if source <= 7902158427:  # v1.4's final manual receipt, including the old task and reminders
         return None
-    approved = []
-    for c in entries:
-        if not b.trusted(c) or c["author_association"] != "OWNER" or c["created_at"] != row[-1]:
-            continue
-        if c["updated_at"] != c["created_at"]:
-            continue
-        title = re.fullmatch(fr"## 只读通知授权｜(S3-457-[1-9][0-9]{{0,11}})｜{scope}", c["body"].partition(chr(10))[0])
-        if (title and title[1] != EVENT and
-                f"({b.WEB}/issues/457#issuecomment-{c['id']})" in row[4]):
-            approved.append(title[1])
-    if len(approved) == 1:
-        return approved[0], original
-    return None
+    linked = [c for c in entries if c["id"] == source]
+    if len(linked) != 1:
+        return None
+    c = linked[0]
+    if (not b.trusted(c) or c["issue_url"] != f"https://api.github.com/{b.ROOT}issues/457"
+            or c["updated_at"] != c["created_at"]):
+        return None
+    original = epoch(c["created_at"])
+    if not 0 <= utc() - original <= 86400 or not original <= epoch(row[-1]) <= utc():
+        return None
+    text = c["body"].strip()
+    title = text.partition("\n")[0]
+    if EVENT in text or re.search(r"提醒|催办|协调|巡检|请接管|回执|归档|转述|撤销|停止|取消|暂停", title):
+        return None
+    # One scope only. Optional explicit authorization remains available, never required.
+    scopes = set(re.findall(r"S3-(?:450|451)\b", text))
+    scopes.update("S3-"+n for n in re.findall(r"#(450|451)\b", text))
+    if scopes != {scope}:
+        return None
+    explicit = re.fullmatch(fr"## 只读通知授权｜S3-457-[1-9][0-9]{{0,11}}｜{scope}", title)
+    if explicit:
+        if c["author_association"] != "OWNER":
+            return None
+    elif not (re.search(r"只读|核对|复验|核查|核实|检查", text)
+              and re.search(r"任务|验收|复验|核对|核查|核实|检查", title)):
+        return None
+    if re.search(r"待授权|禁止投递|停止催办|已接管|暂停|撤销|取消|已完成", text):
+        return None
+    for later in entries:
+        if (b.trusted(later) and later["created_at"] > c["created_at"]
+                and (scope in later["body"] or f"#{scope[-3:]}" in later["body"])
+                and re.search(r"禁止投递|撤销|取消|暂停|停止催办", later["body"])):
+            return None
+    # Only the immutable numeric ID, never words from the task, is copied to the session.
+    return f"S3-457-{source}", original
 
 
 def snapshot():
@@ -145,6 +164,12 @@ def snapshot():
         matches = [row for row in table if row[0].startswith(f"#457 / #{n} ")]
         if any(issues[k]["state"] != "open" for k in (457, n, 516, 491)):
             print(scope, "closed")
+            continue
+        if len(matches) == 1 and matches[0][1] == "待部署授权":
+            print(scope, "awaiting-authorization")
+            continue
+        if len(matches) == 1 and any(str(i) in matches[0][4] for i in (7892360651, 7896065284, 7902158427)):
+            print(scope, "historical-manual-takeover")
             continue
         if len(matches) != 1 or matches[0][1:4] != ("待部署复验", ROLE, VERSION):
             print(scope, "inactive-or-ambiguous")
@@ -194,7 +219,7 @@ def binding(db):
     item = targets[0]
     if item["expires"] <= utc() or item["revoked"]:
         raise Stop("expired-or-revoked")
-    if (item["repo"], item["role"], item["scopes"], item["event"]) != (b.REPO, ROLE, list(SCOPES), EVENT):
+    if (item["repo"], item["role"], item["scopes"], item["policy"]) != (b.REPO, ROLE, list(SCOPES), "v1.5"):
         raise Stop("incorrect-binding")
     if str(uuid.UUID(item["thread"])) != item["thread"]:
         raise Stop("invalid-thread")
@@ -234,7 +259,7 @@ def bind(db, hours):
         raise Stop("authorization-declined")
     set_local(db, "selection", None)
     set_local(db, "bindings", [dict(thread=thread, repo=b.REPO, role=ROLE, scopes=SCOPES,
-                                    event=EVENT, expires=utc()+hours*3600, revoked=False)])
+                                    policy="v1.5", expires=utc()+hours*3600, revoked=False)])
 
 
 def notification(tasks):
@@ -244,7 +269,8 @@ def notification(tasks):
         raise Stop("no-allowlisted-scope")
     if any(not re.fullmatch(r"S3-457-[1-9][0-9]{0,11}", t.event) for t in tasks):
         raise Stop("invalid-event")
-    ids = " ".join(f"{t.scope} 事件 {t.event}" for t in tasks)
+    ids = " ".join(f"{t.scope} 事件 {t.event} {b.WEB}/issues/457#issuecomment-{t.event.split('-')[-1]}"
+                   for t in tasks)
     return (f"MOM-MCP #457 {ids} 版本 {VERSION} {b.WEB}/issues/457 "
                "仅限只读核对现有证据，禁止操作现场。请按范围在原单确认接管并记录首项动作。")
 
@@ -264,13 +290,11 @@ def queue(item, tasks):
     if not all(opt in help_text for opt in ("--thread", "--message")):
         raise Stop("queue-unavailable")
     args = ["codex", "queue", "--thread", item["thread"], "--message", message]
-    resume = bool(re.search(r"(?m)^\s*--resume(?:\s|$)", help_text))
-    if resume:
-        args.append("--resume")
+    # The CLI does not prove the original session is idle. Never resume it.
     result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     if result.returncode or result.stderr:
         return "delivery-uncertain"
-    return "queued-resume-requested" if resume else "queued-no-wake"
+    return "queued-no-wake"
 
 
 def record(db, task):
@@ -311,7 +335,8 @@ def tick(db, mode, fetch=snapshot, send=queue):
             task, _, _ = candidate
             if (candidate != confirmed.get(scope) or task.repo != route["repo"] or task.role != route["role"]
                     or task.scope not in route["scopes"] or task.issue != 457 or task.version != VERSION
-                    or not re.fullmatch(r"S3-457-[1-9][0-9]{0,11}", task.event) or task.scope != scope):
+                    or not re.fullmatch(r"S3-457-[1-9][0-9]{0,11}", task.event)
+                    or int(task.event.split("-")[-1]) <= 7902158427 or task.scope != scope):
                 print(scope, "changed-or-unauthorized")
                 continue
             state = record(db, task)
