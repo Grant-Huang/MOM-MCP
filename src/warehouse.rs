@@ -389,6 +389,7 @@ enum Kind {
     Adjustment,
     IssueReversal,
     ReturnReversal,
+    ReceiptReversal,
 }
 
 impl Kind {
@@ -401,6 +402,7 @@ impl Kind {
             "transfer_out" => Self::TransferOut,
             "issue_reversal" => Self::IssueReversal,
             "return_reversal" => Self::ReturnReversal,
+            "receipt_reversal" => Self::ReceiptReversal,
             _ => Self::Adjustment,
         }
     }
@@ -486,7 +488,9 @@ impl Position {
                 .is_some_and(|minute| from < minute && minute <= to)
             {
                 let index = match movement.kind {
-                    Kind::IssueReversal | Kind::ReturnReversal => Kind::Adjustment as usize,
+                    Kind::IssueReversal | Kind::ReturnReversal | Kind::ReceiptReversal => {
+                        Kind::Adjustment as usize
+                    }
                     _ => movement.kind as usize,
                 };
                 totals[index] += movement.amount;
@@ -628,6 +632,7 @@ impl Run<'_> {
                         Kind::Adjustment => "adjustment",
                         Kind::IssueReversal => "issue_reversal",
                         Kind::ReturnReversal => "return_reversal",
+                        Kind::ReceiptReversal => "receipt_reversal",
                     };
                     if matches!(
                         movement.kind,

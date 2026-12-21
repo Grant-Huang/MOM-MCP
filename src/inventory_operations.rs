@@ -492,6 +492,15 @@ pub(crate) fn compose_with(
             .iter()
             .any(|line| line.item_id == fact.item_id && line.location == fact.location)
             .then(|| qty(row_transit));
+        let receipt_reversals: i64 = -fact
+            .movements
+            .iter()
+            .filter(|(minute, _, kind)| {
+                *kind == "receipt_reversal"
+                    && minute.is_some_and(|minute| from < minute && minute <= to)
+            })
+            .map(|(_, amount, _)| *amount)
+            .sum::<i64>();
         available_by_item
             .entry(fact.item_id.clone())
             .and_modify(|total| {
@@ -511,6 +520,8 @@ pub(crate) fn compose_with(
             "transferred_in": fact.complete.then(|| qty(fact.transferred_in)),
             "transferred_out": fact.complete.then(|| qty(fact.transferred_out)),
             "adjustments": fact.complete.then(|| qty(fact.adjustments)),
+            "receipt_reversals": fact.complete.then(|| qty(receipt_reversals)),
+            "net_received": fact.complete.then(|| qty(fact.received - receipt_reversals)),
             "book_reconciled": reconciled,
             "book_variance": fact.book_variance.map(qty),
             "on_hand": fact.complete.then(|| qty(fact.on_hand)),
@@ -1027,6 +1038,83 @@ mod tests {
         assert_eq!(xyz(&[1.0, 1.0], false)["status"], "insufficient_history");
         assert_eq!(xyz(&[1.0, 1.1, 0.9], true)["status"], "missing_day");
         assert_eq!(xyz(&[1.0, 1.0, 1.0], false)["class"], "X");
+    }
+
+    #[test]
+    fn net_received_deducts_window_receipt_reversals_only() {
+        let mut posted = held_fact();
+        posted.received = 2_000;
+        posted.movements = vec![
+            (Some(8), 2_000, "receipt"),
+            (Some(9), -2_000, "receipt_reversal"),
+        ];
+        let result = compose_with(
+            &[posted],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            9,
+            9,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.8,
+            0.95,
+        );
+        let row = &result["items"][0];
+        assert_eq!(row["received"], "2", "{row}");
+        assert_eq!(row["receipt_reversals"], "2", "{row}");
+        assert_eq!(row["net_received"], "0", "{row}");
+
+        let mut only_reversal = held_fact();
+        only_reversal.received = 0;
+        only_reversal.adjustments = -2_000;
+        only_reversal.movements = vec![(Some(9), -2_000, "receipt_reversal")];
+        let result = compose_with(
+            &[only_reversal],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            8,
+            9,
+            9,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.8,
+            0.95,
+        );
+        let row = &result["items"][0];
+        assert_eq!(row["received"], "0", "{row}");
+        assert_eq!(row["adjustments"], "-2", "{row}");
+        assert_eq!(row["receipt_reversals"], "2", "{row}");
+        assert_eq!(row["net_received"], "-2", "{row}");
+
+        let mut incomplete = held_fact();
+        incomplete.complete = false;
+        incomplete.movements = vec![(Some(9), -2_000, "receipt_reversal")];
+        let result = compose_with(
+            &[incomplete],
+            &json!({"items":[]}),
+            &json!({"items":[]}),
+            0,
+            9,
+            9,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            0.8,
+            0.95,
+        );
+        let row = &result["items"][0];
+        assert!(row["received"].is_null(), "{row}");
+        assert!(row["receipt_reversals"].is_null(), "{row}");
+        assert!(row["net_received"].is_null(), "{row}");
     }
 
     fn held_fact() -> OperationFact {
