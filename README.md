@@ -325,6 +325,8 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 ## 每小时任务协调
 
+原部署操作员可按[本机只读领取指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/ROLE_CLAIM.md)绑定唯一已有 Codex 会话，在本机接收 #457 两个 S3 范围的通知。先运行 `python3 -B scripts/role_claim.py` 预演。排队成功不等于实际唤醒或接管。总控内的已验收归档行不再触发责任冲突。
+
 [四方协作规范 B](https://github.com/Grant-Huang/MOM-MCP/issues/491#issuecomment-7895593347) 的入口为 [总控 #491](https://github.com/Grant-Huang/MOM-MCP/issues/491) 八列状态表。将原单编号放在范围开头，同一行写明对应 PR 编号。按可独立验收范围分行。责任冲突、显式循环等待或版本不明时由规划设计核实。设计与实测标准见 [#538 主动协调 v1.1](https://github.com/Grant-Huang/MOM-MCP/pull/538#issuecomment-7898501458)。
 
 [Hourly coordination B](https://github.com/Grant-Huang/MOM-MCP/blob/master/.github/workflows/hourly-coordination.yml) 在默认分支每小时 UTC 第 14 分钟计划触发，GitHub 排队可能延迟。先在只读作业分页核对开放单、所有开放 PR、最近 24 小时更新的合并记录和表内关联 PR，读取评审、普通评论和行内讨论。按 SHA 核实明确结论。请求修改满 1 小时提示开发接管，满 2 小时仍无回执时协调，满 4 小时仍未接管时请规划设计核实解锁条件。新提交满 1 小时、缺首次交接满 1 小时、缺技术验收满 2 小时以及临期窗口按各自判据处理。计时使用 UTC。开发应在对应 PR 回复，例如 `## 开发 Agent｜确认接管｜#538｜4959bc9` 或 `## 修改回复｜开发 Agent`，接管与逐项回复均注明当前 SHA。规划设计复核交接时可用 `## 规划设计 Agent｜确认接管｜#478` 并附原交接链接。开发移交中提及下一位执行人不会替代规划设计回执。协调提醒和机器人评论不算开发回执。
