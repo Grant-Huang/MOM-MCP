@@ -323,6 +323,19 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 运行 `cargo build --locked` 后执行 `python3 -B scripts/check_desktop_handoff.py`。脚本新建两组临时仿真绑定，核对班次、返工、分页与切源恢复，退出时清理。仅输出脱敏统计。真实桌面及 HTTP 授权验收另见 #470。
 
+## 每小时任务协调
+
+[四方协作规范 B](https://github.com/Grant-Huang/MOM-MCP/issues/491#issuecomment-7895593347) 的入口为 [总控 #491](https://github.com/Grant-Huang/MOM-MCP/issues/491) 八列状态表。将原单编号放在范围开头，同一行写明对应 PR 编号。按可独立验收范围分行。责任冲突、显式循环等待或版本不明时由规划设计核实。设计与实测标准见 [#538 主动协调 v1.1](https://github.com/Grant-Huang/MOM-MCP/pull/538#issuecomment-7898501458)。
+
+[Hourly coordination B](.github/workflows/hourly-coordination.yml) 在默认分支每小时 UTC 第 14 分钟计划触发，GitHub 排队可能延迟。先在只读作业分页核对开放单、所有开放 PR、最近 24 小时更新的合并记录和表内关联 PR，读取评审、普通评论和行内讨论。按 SHA 核实明确结论。请求修改满 1 小时提示开发接管，满 2 小时仍无回执时协调，满 4 小时仍未接管时请规划设计核实解锁条件。新提交满 1 小时、缺首次交接满 1 小时、缺技术验收满 2 小时以及临期窗口按各自判据处理。计时使用 UTC。开发应在对应 PR 回复，例如 `## 开发 Agent｜确认接管｜#538｜4959bc9` 或 `## 修改回复｜开发 Agent`，逐项回复注明当前 SHA。协调提醒和机器人评论不算开发回执。
+
+仅定时执行或明确关闭手动预览时，第二个作业才会对候选指纹重新取证，使用 `issues: write` 仅向本仓受信开放原单和 #491 追加协调评论。原单即总控时只发一次。写前复查，写后核实，由每个目标上的机器人事件标记跨运行去重。单侧失败或限流可重跑，仍有效时只补缺侧。不要删除机器人标记。无候选时不写入。流程不执行评论中的命令，不修改状态、评审、合并、关单、改绑或部署。
+
+- 本地使用已获授权的 GitHub CLI 在仓库根目录运行 `python3 -B scripts/coordination.py`，只生成摘要。离线测试运行 `python3 -B scripts/test_coordination.py`。
+- 合入后运行 `gh workflow run hourly-coordination.yml --ref master -f dry_run=true` 预览，显式设为 `false` 才走完整协调路径。核对 [运行记录](https://github.com/Grant-Huang/MOM-MCP/actions/workflows/hourly-coordination.yml) 的事件类型、SHA、摘要和实际评论。手动运行不替代定时验收。
+- 停止时禁用该工作流并取消在途运行。恢复前先核实原单和总控已有标记。工作流失败时保留既有评论供下一轮复核。
+- 局限包括无法唤醒离线 Agent、自由文本可能漏判、提交时间取创建与提交者时间的较晚者、状态表时间不足以证明实际停滞。无法可信映射、人工已处理但未结构化记录、隐含依赖与授权边界需规划设计复核。无明确证据不自动扩大权限或越过签收。
+
 ## Issue 交接检查
 
 总控 #491。自 2026-12-19 18:18:44 UTC 起以完成方式关闭的 Issue 均需交接，包括合并 PR 联动关闭的 Issue。历史结案、PR 本身和取消（not_planned）不计入完成。总控还要求计划内 #467–490 全部完成。新增计划任务时同步维护 scripts/issue-handoff.mjs 的 tasks。
