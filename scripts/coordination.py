@@ -109,12 +109,22 @@ def planning(issue, subject, event, level, action, link, time):
 
 def audit_table(table, section):
     waits = {}
+    conflicts = set()
     for row in table:
         scope, state, owner, version, proof, action, done, time = row
         n = original(row)
         if inconsistent(row) or sum(r[0] == scope for r in table) > 1:
-            yield planning(CONTROL, n, digest(row), "责任冲突", "核对同一验收范围的重复认领或缺失执行人",
-                           f"{WEB}/issues/{CONTROL}", "见总控对应行")
+            if scope not in conflicts:
+                conflicts.add(scope)
+                # Do not forward arbitrary Markdown, user mentions or external URLs.
+                label = re.sub(r"[^# A-Za-z0-9\u4e00-\u9fff/]", "", scope)[:90]
+                participants = sorted({(r[1], r[2], r[3]) for r in table if r[0] == scope})
+                times = [r[-1] for r in table if r[0] == scope and
+                         re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r[-1])]
+                yield planning(CONTROL, n, digest((scope, participants)), "责任冲突",
+                               f"核对「{label}」重复认领或缺失执行人", f"{WEB}/issues/{CONTROL}",
+                               max(times, default=NOW.strftime("%Y-%m-%dT%H:00:00Z（发现）")))
+            continue
         for dep in re.findall(r"(?:等待|依赖|阻塞于|须先完成)\s*#(\d+)", action):
             if int(dep) != n:
                 waits.setdefault(n, set()).add(int(dep))
@@ -171,6 +181,19 @@ def developer(c):
         r"(?:修改回复|逐项回复|确认接管)[｜|].*开发 Agent)", title))
 
 
+def developer_ack(c, n, sha):
+    if not developer(c):
+        return False
+    title = c["body"].strip().splitlines()[0]
+    if re.search(r"#\d+", title) and not re.search(fr"#{n}\b", title):
+        return False
+    # An older revision named in a takeover title cannot acknowledge a later request.
+    refs = re.findall(r"(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])", title)
+    if refs:
+        return any(sha.startswith(ref) for ref in refs)
+    return sha[:7] in c["body"]
+
+
 def pr_notice(p, row, events, comments, head_time):
     n, issue, sha = p["number"], original(row), p["head"]["sha"]
     link = f"{WEB}/pull/{n}"
@@ -183,9 +206,12 @@ def pr_notice(p, row, events, comments, head_time):
                     and re.match(fr"^## 交接[｜|]#{issue}[｜|]", c["body"])
                     and (re.search(fr"#{n}\b", c["body"]) or p["merge_commit_sha"][:7] in c["body"])]
         if handoffs:
+            if state == "待部署复验" and re.search(r"等(?:待)?[^。；，\n]{0,32}合并|待合并", row[5]):
+                return planning(issue, n, merged, "部署依赖已合并",
+                                "核对已交接的合并版本与部署授权，移除过期等待但不得扩大授权", link, merged)
             if state in {"待评审", "待复审", "评审通过待合并", "请求修改"}:
                 return planning(issue, n, merged, "交接已到", "同步技术验收并核对独立部署范围", link, merged)
-        elif age(merged) >= 1 and state not in {"待最终签收", "待部署复验"}:
+        elif age(merged) >= 1:
             return Notice(issue, n, merged, "合并满 1h 缺交接", "评审", "核对实际合并 SHA 并按原单模板首次交接",
                           "回链总控和专题，列出未覆盖范围及部署增量", link, merged)
         return None
@@ -197,7 +223,7 @@ def pr_notice(p, row, events, comments, head_time):
     if not last:
         if age(head_time) < 1:
             return None
-        if state == "请求修改" and not any(developer(c) and sha[:7] in c["body"] for c in events):
+        if state == "请求修改" and not any(developer_ack(c, n, sha) for c in events):
             return planning(issue, n, sha, "新提交满 1h", "核对开发逐项回复和新提交是否齐备，避免遗漏复审",
                             link, head_time)
         if state in {"待复审", "待评审", "请求修改"}:
@@ -211,7 +237,7 @@ def pr_notice(p, row, events, comments, head_time):
     if not re.fullmatch(re.escape(link) + r"(?:#(?:issuecomment-|pullrequestreview-|discussion_r)\d+|/files#r\d+)", evidence):
         return None
     if result == "请求修改":
-        if any(stamp(x) > time and developer(x) for x in events):
+        if any(stamp(x) > time and developer_ack(x, n, sha) for x in events):
             return None
         if age(time) < 1:
             return None
@@ -258,8 +284,12 @@ def issue_notice(n, entries):
     title = c["body"].splitlines()[0]
     if "已验收" in title or age(stamp(c)) < 2:
         return None
+    # A developer naming the next owner is not an acceptance by that owner.
     if any(trusted(x) and stamp(x) > stamp(c)
-           and re.search("技术验收|规则 A|规划设计|已验收", x["body"]) for x in entries):
+           and re.match(r"^## (?:规划设计 Agent[｜|](?:技术验收|确认接管|验收复核|规则 A)|"
+                        r"(?:技术验收|规则 A|验收复核)[^\n]*[｜|]规划设计 Agent)", x["body"])
+           and (str(c["id"]) in x["body"] or re.search(fr"#{n}\b", x["body"]))
+           for x in entries):
         return None
     return planning(n, n, str(c["id"]), "交接满 2h", "按规则 A 核实交接证据和剩余签收范围",
                     f"{WEB}/issues/{n}#issuecomment-{c['id']}", stamp(c))
@@ -279,7 +309,10 @@ def for_pr(n, table, verbose=False):
     if not trusted(p) or (p["head"]["repo"] or {}).get("full_name") != REPO:
         return
     source = original(matches[0])
-    if len(matches) != 1 or inconsistent(matches[0]):
+    if any(inconsistent(row) for row in matches) or len({r[0] for r in matches}) < len(matches):
+        # audit_table already routes the conflicting scope to planning exactly once.
+        return
+    if len(matches) != 1:
         yield planning(CONTROL, n, sha, "范围待核", "逐验收范围核实 PR 与原单的唯一映射",
                        f"{WEB}/pull/{n}", p["created_at"])
         return

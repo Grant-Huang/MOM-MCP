@@ -84,6 +84,50 @@ class Coordination(unittest.TestCase):
         self.assertFalse(list(b.audit_table([x, item('#1 窗口', '核实')], '')))
         self.assertTrue(list(b.audit_table([x, x], '')))
 
+    def test_scope_conflict_is_one_event_even_with_pr(self):
+        review = (ROW[0], '待复审', '评审', *ROW[3:])
+        pair = [ROW, review]
+        notices = list(b.audit_table(pair, ''))
+        self.assertEqual(len(notices), 1)
+        self.assertIn(ROW[0], notices[0].body())
+        self.assertIn(ROW[-1], notices[0].body())
+        self.assertEqual(notices, list(b.audit_table(pair[::-1], '')))
+        with patch.object(b, 'read', side_effect=lambda path, *args: PR if path == 'pulls/538' else []):
+            self.assertEqual(list(b.for_pr(538, pair)), [])
+        second = [('#491 额外范围 #538', *r[1:]) for r in pair]
+        self.assertEqual(len({x.key for x in b.audit_table(pair + second, '')}), 2)
+
+    def test_developer_ack_must_reference_current_sha(self):
+        stale = dict(ACK, body='## 开发 Agent｜确认接管｜#538｜aaaaaaa')
+        self.assertIn('2h', self.notice(REVIEW, stale).level)
+        other = dict(ACK, body='## 开发 Agent｜确认接管｜#539｜4959bc9')
+        self.assertIn('2h', self.notice(REVIEW, other).level)
+        self.assertIsNone(self.notice(REVIEW, ACK))
+
+    def test_developer_handoff_does_not_mean_planning_ack(self):
+        handoff = event(7895875428, '## 交接｜#478｜已合入待验收｜代码评审 Agent', '2026-12-20T22:33:01Z')
+        developer = event(7898530856, '## 状态更新｜三项开发任务全部合并｜开发 Agent｜2026-12-20\n'
+                          '当前状态**待技术验收**，唯一执行人：规划设计 Agent', '2026-12-21T01:21:16Z')
+        self.at('2026-12-21T01:22:00Z')
+        expected = b.issue_notice(478, [handoff])
+        self.assertEqual(expected.owner, '规划设计')
+        self.assertEqual(expected, b.issue_notice(478, [handoff, developer]))
+        confirmed = dict(developer, body='## 规划设计 Agent｜确认接管｜#478')
+        self.assertIsNone(b.issue_notice(478, [handoff, developer, confirmed]))
+
+    def test_deployment_waiting_on_merged_pr(self):
+        merged = dict(PR, merged_at=ROW[-1], merge_commit_sha='e'*40, state='closed')
+        waiting = (ROW[0], '待部署复验', '部署', SHA[:7], '记录', '等待 #538 合并', *ROW[6:])
+        missing = self.notice(pr=merged, row=waiting)
+        self.assertEqual(missing.owner, '评审')
+        self.assertIn('缺交接', missing.level)
+        record = dict(ACK, body='## 交接｜#491｜已合入待验收｜评审 Agent\n#538')
+        result = self.notice(pr=merged, row=waiting, entries=[record])
+        self.assertEqual(result.owner, '规划设计')
+        self.assertEqual(result.level, '部署依赖已合并')
+        hold = (ROW[0], '待部署授权', '规划设计', *waiting[3:])
+        self.assertIsNone(self.notice(pr=merged, row=hold, entries=[record]))
+
     def test_write_guard(self):
         with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/pr'}), self.assertRaises(RuntimeError):
             b.run(True)
