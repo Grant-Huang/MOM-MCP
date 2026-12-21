@@ -146,7 +146,7 @@ class RoleClaim(unittest.TestCase):
         endpoint = "https://api.github.com/" + r.b.ROOT + "issues/"
         owner = {"author_association":"OWNER", "user":{"type":"User"}}
         scope = {"state": "open"}
-        c = dict(owner, id=7903000000, issue_url=endpoint+'457', body="## S3-450 只读核查", created_at="2026-12-21T04:59:05Z", updated_at="2026-12-21T04:59:05Z")
+        c = dict(owner, id=7903000000, issue_url=endpoint+'457', body="## 任务｜S3-450 只读核查", created_at="2026-12-21T04:59:05Z", updated_at="2026-12-21T04:59:05Z")
         def api(path, pages=False):
             if path == "pulls?state=open":
                 return []
@@ -219,6 +219,22 @@ class RoleClaim(unittest.TestCase):
             packet = {"S3-450": (r.Task("S3-450", "S3", event, "handover", time), {}, r.b.digest(source))}
             r.tick(self.db, "once", lambda: packet, self.send)
         self.send.assert_called_once()
+
+    def test_whole_record_negative_cases(self):
+        c = dict(id=7903000000, issue_url=f"https://api.github.com/{r.b.ROOT}issues/457",
+                 author_association="COLLABORATOR", user={"type": "User"},
+                 created_at="2026-12-21T04:59:05Z", updated_at="2026-12-21T04:59:05Z")
+        row = ("#457 / #450 跨域窗口", "待部署复验", "部署", "S3",
+               f"[任务]({r.b.WEB}/issues/457#issuecomment-7903000000)", "复验", "回填", c["created_at"])
+        title = "## 任务｜S3-450 只读核查"
+        for body in [title + "\n仅催办旧任务，不是新任务", "## S3-450 复验完成",
+                     "## S3-450 核查\n仅提醒，不要投递", title + "\n禁止通知",
+                     title + " 已完成", title + "\n撤销", "## 任务｜S3-450 不要只读核查",
+                     "## 只读通知授权｜S3-457-123｜S3-450\n已撤回"]:
+            with self.subTest(body=body):
+                self.assertIsNone(r.authorized_event(row, [dict(c, body=body)], "S3-450"))
+        for body in (title, "## 任务｜S3-450 夜班窗口只读核查"):
+            self.assertEqual(r.authorized_event(row, [dict(c, body=body)], "S3-450")[0], NEXT)
 
     def test_cannot_reactivate_original_event_after_receipt_deletion(self):
         row = ("#457 / #450 窗口", "待部署复验", "部署", "S3",

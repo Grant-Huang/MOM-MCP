@@ -112,27 +112,17 @@ def authorized_event(row, entries, scope):
     if not 0 <= utc() - original <= 86400 or not original <= epoch(row[-1]) <= utc():
         return None
     text = c["body"].strip()
-    title = text.partition("\n")[0]
-    if EVENT in text or re.search(r"提醒|催办|协调|巡检|请接管|回执|归档|转述|撤销|停止|取消|暂停", title):
-        return None
-    # One scope only. Optional explicit authorization remains available, never required.
-    scopes = set(re.findall(r"S3-(?:450|451)\b", text))
-    scopes.update("S3-"+n for n in re.findall(r"#(450|451)\b", text))
-    if scopes != {scope}:
-        return None
-    explicit = re.fullmatch(fr"## 只读通知授权｜S3-457-[1-9][0-9]{{0,11}}｜{scope}", title)
-    if explicit:
-        if c["author_association"] != "OWNER":
-            return None
-    elif not (re.search(r"只读|核对|复验|核查|核实|检查", text)
-              and re.search(r"任务|验收|复验|核对|核查|核实|检查", title)):
-        return None
-    if re.search(r"待授权|禁止投递|停止催办|已接管|暂停|撤销|取消|已完成", text):
+    # A positive whole-record grammar, not keyword matching: any extra prose,
+    # including reminders, completion notes or quoted instructions, is inert.
+    subject = {"S3-450": "夜班窗口", "S3-451": "运行控制"}[scope]
+    task = re.fullmatch(fr"## 任务｜{scope} (?:{subject})?只读核查", text)
+    optional = re.fullmatch(fr"## 只读通知授权｜(S3-457-[1-9][0-9]{{0,11}})｜{scope}", text)
+    if not task and not (optional and optional[1] != EVENT and c["author_association"] == "OWNER"):
         return None
     for later in entries:
         if (b.trusted(later) and later["created_at"] > c["created_at"]
                 and (scope in later["body"] or f"#{scope[-3:]}" in later["body"])
-                and re.search(r"禁止投递|撤销|取消|暂停|停止催办", later["body"])):
+                and re.search(r"禁止投递|撤销|取消|暂停|停止催办|不要投递|禁止通知|已完成|复验完成|不再通知|停止投递", later["body"])):
             return None
     # Only the immutable numeric ID, never words from the task, is copied to the session.
     return f"S3-457-{source}", original
