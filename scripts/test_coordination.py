@@ -51,6 +51,16 @@ class Coordination(unittest.TestCase):
         self.assertEqual(two.key, self.notice(REVIEW, dict(ACK, author_association='NONE')).key)
         self.assertTrue(b.developer(dict(ACK, body='## 修改回复｜方案 A 重做｜开发 Agent｜2026-12-20')))
 
+    def test_longer_stale_ref_is_not_a_short_head(self):
+        old = SHA[:7] + 'f' * 33
+        for ref in (old, 'a' + SHA[:7], SHA + '0'):
+            with self.subTest(ref=ref):
+                self.assertIsNone(b.verdict(dict(REVIEW, body='请求修改 ' + ref), 538, SHA))
+                self.assertFalse(b.developer_ack(dict(ACK, body='## 开发 Agent｜确认接管｜#538\n' + ref), 538, SHA))
+        for ref in (SHA[:7], SHA):
+            self.assertEqual(b.verdict(dict(REVIEW, body='请求修改 ' + ref), 538, SHA), '请求修改')
+            self.assertTrue(b.developer_ack(dict(ACK, body='## 开发 Agent｜确认接管｜#538\n' + ref), 538, SHA))
+
     def test_verdict_and_sha(self):
         self.assertEqual(b.verdict(dict(REVIEW, state='COMMENTED'), 538, SHA), '请求修改')
         self.assertIsNone(b.verdict(REVIEW, 539, SHA))
