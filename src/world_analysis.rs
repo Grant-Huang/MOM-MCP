@@ -307,6 +307,14 @@ fn read_for(
     match operation {
         equipment_losses::OPERATION if access.equipment_losses => {
             let args: equipment_losses::Selection = parse(args)?;
+            if args.micro_stop_threshold_minutes == Some(0)
+                || args
+                    .threshold_version
+                    .as_deref()
+                    .is_some_and(|v| v.chars().nth(64).is_some())
+            {
+                return None;
+            }
             Some(Read::EquipmentLosses(args))
         }
         quality_yield::OPERATION if access.quality_yield => {
@@ -315,6 +323,13 @@ fn read_for(
         }
         inventory_operations::OPERATION if access.inventory_operations => {
             let args: inventory_operations::Selection = parse(args)?;
+            if [args.item_id.as_deref(), args.location.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|v| v.chars().nth(128).is_some())
+            {
+                return None;
+            }
             Some(Read::InventoryOperations(args))
         }
         quality_measurements::OPERATION if access.quality_measurements => {
