@@ -17,6 +17,8 @@ jobs:
         run: |
           cargo build --locked --bin mom-mcp
           node scripts/check-document-routes.mjs
+      - name: Verify opt-in process exposure and inspection controls
+        run: python3 -B scripts/check_process_inspection.py
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Build the workbench and publication listener

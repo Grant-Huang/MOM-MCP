@@ -191,6 +191,9 @@ impl Definition {
                 state.timeline.event_cursor() + 1,
                 operation,
                 &completion_rejection,
+                self.process_sampling
+                    .as_ref()
+                    .and_then(|c| c.inspection_point()),
             )?;
             if operation == TimedOperation::Machining {
                 equipment_work = projection.worked;
@@ -407,6 +410,19 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
     }
     if let Some(config) = &definition.process_sampling {
         config.validate()?;
+        if config.inspection_point().is_some() {
+            anyhow::ensure!(
+                definition
+                    .manufacturing
+                    .as_ref()
+                    .filter(|s| s.machining_duration_minutes.is_some())
+                    .and_then(|s| s.automatic_inspection.as_ref())
+                    .and_then(|i| i.quality_facts.as_ref())
+                    .and_then(|q| q.sampling_v1.as_ref())
+                    .is_some(),
+                "diameter_shift_um requires timed machining and sampling_v1"
+            );
+        }
     }
     if let Some(setup) = &definition.manufacturing
         && let Some(config) = &setup.flow_evidence

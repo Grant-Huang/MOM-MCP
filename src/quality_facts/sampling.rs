@@ -29,7 +29,12 @@ fn draw(seed: u32, index: u64) -> u64 {
 }
 
 impl Plan {
+    #[cfg(test)]
     pub fn measure(&self, n: u64, recheck: Option<bool>) -> Sample {
+        self.measure_with_shift(n, recheck, 0)
+    }
+
+    pub fn measure_with_shift(&self, n: u64, recheck: Option<bool>, diameter_shift: u8) -> Sample {
         let n = if self.disturbed_start { n + 69 } else { n };
         let upper = if n <= 80 { 10020 } else { 10018 };
         let mut failures = Vec::new();
@@ -46,7 +51,12 @@ impl Plan {
                 (None, 71, 0 | 1) | (None, 73, 2) | (None, 85, 0) => 30,
                 _ => 0,
             };
-            let observed = 10000 + process_noise + shift + gauge_error;
+            let process_effect = if i == 0 && recheck.is_none() {
+                i64::from(diameter_shift)
+            } else {
+                0
+            };
+            let observed = 10000 + process_noise + shift + gauge_error + process_effect;
             values[*name] = json!(observed);
             if !(9980..=upper).contains(&observed) {
                 failures.push(*name);

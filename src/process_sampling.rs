@@ -31,6 +31,9 @@ pub(crate) struct Point {
     pub fault_kw: f64,
     pub high_limit: f64,
     pub hysteresis: f64,
+    /// Opt-in synthetic diameter response at machining completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_shift_um: Option<u8>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,7 +77,20 @@ struct Store {
 }
 
 impl Config {
+    pub(crate) fn inspection_point(&self) -> Option<&Point> {
+        self.points.iter().find(|p| p.diameter_shift_um.is_some())
+    }
+
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.points
+                .iter()
+                .filter(|p| p.diameter_shift_um.is_some())
+                .count()
+                <= 1
+                && self.points.iter().all(|p| p.diameter_shift_um != Some(0)),
+            "at most one process point may specify a positive diameter_shift_um"
+        );
         anyhow::ensure!(
             self.interval_minutes > 0 && self.interval_minutes <= 60,
             "invalid sampling interval"
@@ -194,6 +210,29 @@ pub(crate) fn ensure(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+impl Point {
+    pub(crate) fn inspection_shift(
+        &self,
+        tx: &Transaction<'_>,
+        run: &str,
+        minute: i64,
+    ) -> rusqlite::Result<u8> {
+        // Only the committed bucket at completion counts. Never substitute the
+        // latest reading or carry an alarm across a gap.
+        let high: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM process_sample_buckets
+              WHERE run=?1 AND point_id=?2 AND minute=?3 AND quality='good' AND value>=?4)",
+            params![run, self.id, minute, self.high_limit],
+            |row| row.get(0),
+        )?;
+        Ok(if high {
+            self.diameter_shift_um.unwrap_or_default()
+        } else {
+            0
+        })
+    }
 }
 
 pub(crate) fn project(
@@ -414,6 +453,7 @@ mod tests {
                 fault_kw: 0.0,
                 high_limit: 80.0,
                 hysteresis: 2.0,
+                diameter_shift_um: None,
             }],
             meters: vec![
                 Meter {
@@ -444,6 +484,24 @@ mod tests {
                     value: None,
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn inspection_exposure_is_exact_and_scoped() {
+        let mut config = config();
+        config.points[0].diameter_shift_um = Some(0);
+        assert!(config.validate().is_err());
+        config.points[0].diameter_shift_um = Some(30);
+        config.validate().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        for minute in 1..=31 {
+            project(&tx, "a", &config, minute, None).unwrap();
+        }
+        let point = config.inspection_point().unwrap();
+        for (run, at, expected) in [("a", 29, 0), ("a", 30, 30), ("a", 31, 0), ("b", 30, 0)] {
+            assert_eq!(point.inspection_shift(&tx, run, at).unwrap(), expected);
         }
     }
 
