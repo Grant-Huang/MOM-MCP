@@ -36,6 +36,7 @@ jobs:
         run: node scripts/check-lab-preflight.mjs
       - name: Verify trusted desktop diagnosis
         run: node scripts/check-world-diagnosis.mjs
+      - run: python3 -B scripts/test_world_diagnostics.py
       - name: Verify analysis read contracts
         run: python3 -B scripts/check_analysis_read_contract.py
       - name: Verify read-only reliability classification
