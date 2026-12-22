@@ -6,6 +6,8 @@ import json
 import re
 
 MAX_RESPONSE = 256 * 1024
+# The full MES card is encoded in both structuredContent and text.
+MAX_DESCRIBE_RESPONSE = 512 * 1024
 BUSINESS_ID = re.compile(r"[a-zA-Z0-9_.-]{1,120}\Z")
 SOURCES = {"mom-mcp": "MOM-MCP", "odoo": "Odoo", "openmes": "OpenMES", "carbon": "Carbon"}
 TOOL_BY_KIND = {"observe": "world.observe", "query": "world.query", "subscribe": "world.subscribe"}
@@ -33,8 +35,10 @@ def request(port, token, method, params):
             raise ListenerError("unauthorized")
         if response.status != 200:
             raise ListenerError("unverified")
-        payload = response.read(MAX_RESPONSE + 1)
-        if len(payload) > MAX_RESPONSE:
+        describe = method == "tools/call" and params.get("name") == "world.describe"
+        limit = MAX_DESCRIBE_RESPONSE if describe else MAX_RESPONSE
+        payload = response.read(limit + 1)
+        if len(payload) > limit:
             raise ListenerError("unverified")
         return json.loads(payload)["result"]
     finally:

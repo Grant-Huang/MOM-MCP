@@ -175,3 +175,5 @@ MOM_CHROMIUM=/usr/bin/chromium node scripts/check-external-preheat.mjs openmes
 ```
 
 验收通过时，240 分钟包含 5 次停机恢复和一次已提交回执重试。24 小时样例对账读回一张完工工单、1 个生产批、10 件产出、0 件原料及 31 次对应的停机与恢复。采用原生 OpenMES 工单与停机页面截图取证。Carbon 的工作台写入和原生页面验收仍需完整隔离实例。
+
+配对监听诊断按完整 HTTP 响应体计量。仅 tools/call 的 world.describe 上限为 512 KiB，以容纳同时包含结构化和文本表示的十扩展卡片。其他响应仍为 256 KiB。超过上限保持未核实。回归命令为 `python3 -B scripts/test_world_diagnostics.py`。
