@@ -719,6 +719,8 @@ pub struct AutomaticInspection {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Order {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sampled_completion: Option<i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     assigned_centers: BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1395,6 +1397,7 @@ pub(crate) fn project_operation_completions(
     event_cursor: usize,
     operation: crate::simulation::TimedOperation,
     dispatch_rejection: &impl Fn(&Map<String, Value>) -> anyhow::Result<Option<Value>>,
+    inspection_point: Option<&crate::process_sampling::Point>,
 ) -> anyhow::Result<TimedCompletions> {
     use crate::simulation::TimedOperation;
     let step = match operation {
@@ -1515,6 +1518,13 @@ pub(crate) fn project_operation_completions(
             operation == TimedOperation::Inspection && state.automatic_rework.contains_key(&id);
         let fact_offset = quality.len();
         if operation == TimedOperation::Inspection {
+            let shift = match (
+                inspection_point,
+                state.orders.get_mut(&id).unwrap().sampled_completion.take(),
+            ) {
+                (Some(point), Some(at)) if !reinspection => point.inspection_shift(tx, run, at)?,
+                _ => 0,
+            };
             cursor = finish_automatic_inspection(
                 tx,
                 run,
@@ -1523,8 +1533,15 @@ pub(crate) fn project_operation_completions(
                 &mut completion,
                 cursor,
                 &mut quality,
+                shift,
             )?;
         } else {
+            if operation == TimedOperation::Machining
+                && let Some(point) = inspection_point
+            {
+                state.orders.get_mut(&id).unwrap().sampled_completion =
+                    (point.equipment_id == completion.device).then_some(minute);
+            }
             if quantity != 0 {
                 let args = json!({"work_order":id,"operation":ROUTE[step],"quantity":quantity});
                 let response = apply(
@@ -1599,6 +1616,7 @@ fn finish_automatic_inspection(
     completion: &mut crate::simulation::OperationCompletion,
     mut cursor: i64,
     facts: &mut Vec<crate::quality_facts::Fact>,
+    shift: u8,
 ) -> anyhow::Result<i64> {
     use crate::quality_facts::{Fact, Kind, PendingRework};
     let inspection = setup
@@ -1632,7 +1650,8 @@ fn finish_automatic_inspection(
         .as_ref()
         .and_then(|r| r.sample_number)
         .unwrap_or(state.automatic_inspections);
-    let sample = plan.map(|p| p.measure(number, rework.as_ref().map(|r| r.scrap)));
+    let sample =
+        plan.map(|p| p.measure_with_shift(number, rework.as_ref().map(|r| r.scrap), shift));
     let rejected = sample.as_ref().map_or(rejected, |s| !s.failures.is_empty());
     let result = if rejected { "fail" } else { "pass" };
     let args = json!({"work_order":id,"result":result});

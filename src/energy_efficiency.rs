@@ -369,6 +369,7 @@ mod tests {
                 fault_kw: 0.0,
                 high_limit: 80.0,
                 hysteresis: 2.0,
+                diameter_shift_um: None,
             }],
             meters: if with_meter {
                 let mut meters = vec![
