@@ -204,6 +204,7 @@ impl Run<'_> {
     }
 
     fn equipment_state_minutes(&self, state: &str, from: u64, to: u64) -> u64 {
+        let to = to.min(self.clock);
         let mut open: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
         let mut total = 0u64;
         for event in self.events {
@@ -238,7 +239,9 @@ impl Run<'_> {
     }
 
     fn flow_for(&self, work_order: &str, from: u64, to: u64) -> Value {
+        // The exclusive event bound may be clock + 1; elapsed time ends at clock.
         let mut intervals = self.intervals_for(work_order, to);
+        let to = to.min(self.clock);
         let released = intervals.first().map(|interval| interval.from);
         let completed = intervals
             .iter()
@@ -268,7 +271,10 @@ impl Run<'_> {
                 "work_center": interval.work_center,
             }));
         }
-        let span = to.saturating_sub(from.max(released.unwrap_or(from)));
+        let span = completed
+            .unwrap_or(to)
+            .min(to)
+            .saturating_sub(from.max(released.unwrap_or(from)));
         let unclassified = span.saturating_sub(classified);
         let observed_waiting = [
             Stage::WaitingMaterial.as_str(),
@@ -331,6 +337,7 @@ impl Run<'_> {
     }
 
     fn changeover_minutes(&self, from: u64, to: u64) -> u64 {
+        let to = to.min(self.clock);
         let mut open: BTreeMap<&str, u64> = BTreeMap::new();
         let mut total = 0u64;
         for event in self.events {
@@ -359,14 +366,14 @@ impl Run<'_> {
         total
     }
 
-    fn intervals_for(&self, work_order: &str, clock: u64) -> Vec<Interval> {
+    fn intervals_for(&self, work_order: &str, to: u64) -> Vec<Interval> {
         let mut current: Option<Interval> = None;
         let mut intervals = Vec::new();
         for event in self.events {
             if !work_order_stage_facts::is_stage_event(&event.kind) {
                 continue;
             }
-            if event.payload["work_order"].as_str() != Some(work_order) {
+            if event.minute >= to || event.payload["work_order"].as_str() != Some(work_order) {
                 continue;
             }
             if let Some(mut open) = current.take() {
@@ -388,7 +395,7 @@ impl Run<'_> {
                 stage,
                 work_center: event.payload["work_center"].as_str().map(str::to_owned),
                 from: event.minute,
-                until: clock,
+                until: to.min(self.clock),
             });
         }
         if let Some(open) = current {

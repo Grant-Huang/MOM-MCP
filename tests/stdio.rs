@@ -22386,6 +22386,36 @@ async fn p25_48_lean_flow_and_overview_reads() {
         "{flow}"
     );
 
+    // The last event is visible but cannot accrue another minute of duration.
+    let clock = flow["committed_minute"].as_u64().unwrap();
+    for from in [0, clock] {
+        let current = call(
+            &host,
+            "read_work_order_flow",
+            json!({"run_id":run,"work_order":work_order,"from_minute":from}),
+        )
+        .await;
+        assert_eq!(current["ok"], true, "{current}");
+        assert_eq!(current["to_minute"], clock + 1);
+        let detail = &current["flow"];
+        let release = detail["released_minute"].as_u64().unwrap();
+        let end = detail["completed_minute"].as_u64().unwrap_or(clock);
+        assert_eq!(
+            detail["elapsed_minutes"],
+            end.saturating_sub(from.max(release))
+        );
+        let mut total = 0;
+        for segment in detail["segments"].as_array().unwrap() {
+            let until = segment["until_minute"].as_u64().unwrap();
+            assert!(until <= clock);
+            total += until - segment["from_minute"].as_u64().unwrap();
+        }
+        assert_eq!(
+            total + detail["unclassified_minutes"].as_u64().unwrap(),
+            detail["elapsed_minutes"]
+        );
+    }
+
     let (reader, _reader_child) = connect_with_flags(
         &db,
         "0",
