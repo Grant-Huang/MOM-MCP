@@ -402,7 +402,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 现有登记只有整班计划。小时桶默认 `planned_quantity` 为 null，`hourly_plan_basis` 为 `shift_total_only`。调用方传入 `"hourly_plan_assumption":"linear"` 时，按已排分钟线性分摊，并标明 `linear_assumption`。可用分钟取该班次已排分钟；需求标准分钟在已登记节拍或人工工时时给出。
 
-`plan_as_of_minute` 选择该时点有效的交期快照。改期后仍可用较早时点复算原计划。未完成逾期与已完工迟交分开计数。工单没有产线别名，范围以登记产线为准。客户 OTIF 需要订单行、承诺日期、足量交付和签收依据；当前证据不足时 `otif` 为 null，`otif_status` 为 `unavailable`。
+`plan_as_of_minute` 选择该时点有效的交期快照。改期后仍可用较早时点复算原计划。未完成逾期与已完工迟交分开计数。工单按冻结路线从后向前取首个已登记产线的工位，优先实际指派工位。共享终检或装配工位未登记产线时继续向前查找。仅本线工单进入汇总和分页，指定工单时再取交集。待检按装配完工分钟进入班次窗，含起点、不含终点，且不得晚于提交分钟。范围依据见 `scope.order_line_basis` 与 `scope.pending_window_basis`。未下达且无路线的计划占位不参与统计。缺少已下达工单的产线依据或待检完工分钟时返回 `WORLD_UNAVAILABLE`。客户 OTIF 需要订单行、承诺日期、足量交付和签收依据；当前证据不足时 `otif` 为 null，`otif_status` 为 `unavailable`。
 
 未开启开关时，直接调用返回 `UNSUPPORTED_CAPABILITY`。开启后缺少班次计划或产品登记时，发现为 `not_connected` / `source_lacks_capability`，直调同样拒绝。找不到产线、班次和日期组合时返回 `NOT_VISIBLE`。查询不推进运行时钟或事件游标。桌面可用 `buckets` 画计划实绩曲线，用 `capacity.load_rate` 表示负荷，用 `orders` 下钻到工单；`clues` 只列出关联记录类型，不把线索写成根因。
 
