@@ -24122,6 +24122,54 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         call(&host, "get_run", json!({"run_id":run})).await,
         waterline
     );
+    assert!(snapshot["time_context"].get("target_minute").is_none());
+    let pace = call(
+        &host,
+        "set_run_pace",
+        json!({"run_id":run,"mono_now_ms":0,"rate":10.0,"paused":false}),
+    )
+    .await;
+    assert_eq!(pace["ok"], true, "{pace}");
+    let tick = call(
+        &host,
+        "tick_run_control",
+        json!({"run_id":run,"mono_now_ms":120000,"max_minutes":5}),
+    )
+    .await;
+    assert_eq!(tick["target_minute"], 40, "{tick}");
+    let observed = call(
+        &full,
+        "world.observe",
+        json!({"selection":{"type":"work_order"},"limit":1}),
+    )
+    .await;
+    let page = call(
+        &full,
+        "world.subscribe",
+        json!({"cursor": observed["cursor"]}),
+    )
+    .await;
+    for result in [
+        observed,
+        page,
+        query(
+            &full,
+            "mes.equipment.read_overview",
+            json!({"from_minute":0}),
+        )
+        .await,
+        query(
+            &full,
+            capacity,
+            json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"}),
+        )
+        .await,
+    ] {
+        let ctx = &result["time_context"];
+        assert_eq!(ctx["target_minute"], 40, "{result}");
+        assert_eq!(ctx["committed_minute"], 25);
+        assert!(ctx.get("control").is_none());
+    }
     assert_eq!(
         call(&host, "close_run", json!({"run_id":run})).await["closed"],
         true
