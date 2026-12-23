@@ -89,24 +89,24 @@ pub(crate) fn compose(
         .iter()
         .filter(|order| qualified(order, plan, clock))
         .map(|order| order.quantity)
-        .sum::<f64>();
+        .fold(0.0, |total, quantity| total + quantity);
     let pending_inspection_quantity = rows
         .iter()
         .filter(|order| {
             !order.cancelled && order.pending_inspection && order.qualified_at.is_none()
         })
         .map(|order| order.quantity)
-        .sum::<f64>();
+        .fold(0.0, |total, quantity| total + quantity);
     let inserted_open_quantity = rows
         .iter()
         .filter(|order| order.inserted && !order.cancelled && !qualified(order, plan, clock))
         .map(|order| order.quantity)
-        .sum::<f64>();
+        .fold(0.0, |total, quantity| total + quantity);
     let cancelled_quantity = rows
         .iter()
         .filter(|order| order.cancelled)
         .map(|order| order.quantity)
-        .sum::<f64>();
+        .fold(0.0, |total, quantity| total + quantity);
     let overdue_open = rows
         .iter()
         .filter(|order| {
@@ -168,7 +168,7 @@ pub(crate) fn compose(
                         .is_some_and(|minute| minute >= cursor && minute < end)
             })
             .map(|order| order.quantity)
-            .sum::<f64>();
+            .fold(0.0, |total, quantity| total + quantity);
         let available = plan.available_minutes.map(|total| {
             if plan.scheduled_minutes == 0 {
                 0.0
@@ -280,7 +280,6 @@ pub(crate) fn compose(
             "hourly_plan": if linear_hourly { "linear_assumption" } else { "not_registered" },
         },
         "gaps": [
-            "work_order_line_alias",
             "customer_receipt",
             "hourly_plan"
         ],
@@ -367,7 +366,10 @@ impl Source<'_> {
         .snapshot(tx, &entry.capacity_selection(), |_| Ok(false))?;
         let (available_minutes, standard_minutes_per_unit, capacity_gap) =
             capacity_from_snapshot(snapshot.as_ref(), scheduled_minutes);
-        let orders = self.order_facts(tx, entry, plan_as_of)?;
+        let Some(orders) = self.order_facts(tx, entry, plan_as_of, window.start, window.end)?
+        else {
+            return Ok(Some(json!({"error":"WORLD_UNAVAILABLE"})));
+        };
         let mut result = compose(
             &PlanView {
                 plan_quantity: entry.demand_quantity(),
@@ -409,6 +411,8 @@ impl Source<'_> {
             "local_date": entry.local_date(),
             "plan_version": entry.plan_version(),
             "line_evidence": "registered_plan",
+            "order_line_basis": "last_line_mapped_operation",
+            "pending_window_basis": "assembly_completion",
         });
         if let Some(gap) = capacity_gap {
             result["gaps"]
@@ -429,7 +433,9 @@ impl Source<'_> {
         tx: &Transaction<'_>,
         entry: &shift_capacity::Registration,
         plan_as_of: u64,
-    ) -> anyhow::Result<Vec<OrderFact>> {
+        start: u64,
+        end: u64,
+    ) -> anyhow::Result<Option<Vec<OrderFact>>> {
         let mut created = tx.prepare("SELECT id FROM scenario_created_orders WHERE run=?1")?;
         let mut orders = self.initial_orders.to_vec();
         orders.extend(
@@ -475,10 +481,34 @@ impl Source<'_> {
             let qualified_at = (order.inspection.as_deref() == Some("pass"))
                 .then_some(order.qualified_at)
                 .flatten();
+            // Shared assembly and QA centers may have no line. Count an order once,
+            // at the last operation with a registered line on its frozen route.
+            let line = order
+                .operation_centers
+                .iter()
+                .rev()
+                .flatten()
+                .find_map(|center| self.topology.center_line(center));
+            let Some(line) = line else {
+                if order.released_at.is_none() && order.phase == "planned" {
+                    continue;
+                }
+                return Ok(None);
+            };
+            if line != entry.line() {
+                continue;
+            }
+            let pending = pending_inspection(&order);
+            if pending && order.assembly_completed_at.is_none() {
+                return Ok(None);
+            }
             facts.push(OrderFact {
                 inserted: !self.initial_orders.iter().any(|id| id == &order.id),
                 cancelled: order.phase == "cancelled",
-                pending_inspection: pending_inspection(&order),
+                pending_inspection: pending
+                    && order
+                        .assembly_completed_at
+                        .is_some_and(|minute| in_window(minute, start, end, self.clock)),
                 quantity: order.quantity as f64,
                 id: order.id,
                 qualified_at,
@@ -486,7 +516,7 @@ impl Source<'_> {
                 original_due_minute: original_due,
             });
         }
-        Ok(facts)
+        Ok(Some(facts))
     }
 }
 
@@ -722,6 +752,8 @@ mod tests {
             released_at: Some(18),
             qualified_at: None,
             unqualified_at: None,
+            operation_centers: Default::default(),
+            assembly_completed_at: None,
             on_final_inspection: true,
         };
         let machining = mes::PlanningOrder {
@@ -733,6 +765,8 @@ mod tests {
             released_at: Some(20),
             qualified_at: None,
             unqualified_at: None,
+            operation_centers: Default::default(),
+            assembly_completed_at: None,
             on_final_inspection: false,
         };
         let passed = mes::PlanningOrder {
@@ -744,6 +778,8 @@ mod tests {
             released_at: Some(16),
             qualified_at: Some(20),
             unqualified_at: None,
+            operation_centers: Default::default(),
+            assembly_completed_at: None,
             on_final_inspection: true,
         };
         assert!(pending_inspection(&inspecting));

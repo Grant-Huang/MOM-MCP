@@ -19826,11 +19826,31 @@ async fn p25_68_shift_attainment_counts_finished_pending_inspection() {
         .unwrap()
         .retain(|device| device["work_center"] != "WA-VMC" || device["id"] == "VMC-01");
     definition["equipment_facts"] = json!({"devices":{"VMC-01":{}}});
+    definition["production_flow"]["lines"] = json!([
+        {"id":"LINE-A","workshop":"W-A"},{"id":"LINE-B","workshop":"W-A"}]);
+    for center in definition["production_flow"]["work_centers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if center["id"] == "WA-HMC" {
+            center["line"] = json!("LINE-B");
+        }
+    }
     definition["analysis_plan"] = json!({
         "shift_capacity":[{
             "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08",
             "product":"FRAME","routing_version":"route-1","demand_quantity":100,
             "plan_version":"PLAN-100",
+            "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
+        },{
+            "line":"LINE-B","shift":"SHIFT-1","local_date":"2026-03-08",
+            "product":"FRAME","routing_version":"route-1","demand_quantity":100,
+            "plan_version":"PLAN-B",
+            "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"horizontal_mill","devices":["HMC-01"]}}]
+        },{
+            "line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-09",
+            "product":"FRAME","routing_version":"route-1","demand_quantity":100,
+            "plan_version":"PLAN-NEXT",
             "processes":[{"id":"machining","mode":{"kind":"machine","equipment_class":"vertical_mill","devices":["VMC-01"]}}]
         }]
     });
@@ -19940,6 +19960,36 @@ async fn p25_68_shift_attainment_counts_finished_pending_inspection() {
         read["data"]["evidence"]["pending_inspection"],
         "finished_without_pass_or_scrap"
     );
+    for (line, shift, date) in [
+        ("LINE-B", "SHIFT-1", "2026-03-08"),
+        ("LINE-A", "SHIFT-0", "2026-03-09"),
+    ] {
+        let response = call(
+            &reader,
+            "world.query",
+            json!({"operation":"mes.production.read_shift_attainment",
+            "arguments":{"line":line,"shift":shift,"local_date":date,"limit":50}}),
+        )
+        .await;
+        assert_eq!(response["ok"], true, "{response}");
+        let data = &response["data"];
+        for field in [
+            "qualified_quantity",
+            "pending_inspection_quantity",
+            "attainment_rate",
+        ] {
+            assert_eq!(
+                data[field].as_f64().unwrap().to_bits(),
+                0,
+                "{line} {date} {field}"
+            );
+        }
+        let orders = data["orders"].as_array().unwrap();
+        assert!(orders.iter().all(|o| o["pending_inspection"] == false));
+        if line == "LINE-B" {
+            assert!(orders.is_empty());
+        }
+    }
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(before["clock"], after["clock"]);
     assert_eq!(before["event_cursor"], after["event_cursor"]);

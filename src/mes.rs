@@ -3900,6 +3900,8 @@ pub(crate) struct PlanningOrder {
     pub released_at: Option<u64>,
     pub qualified_at: Option<u64>,
     pub unqualified_at: Option<u64>,
+    pub operation_centers: [Option<String>; ROUTE.len()],
+    pub assembly_completed_at: Option<u64>,
     pub on_final_inspection: bool,
 }
 
@@ -4012,6 +4014,7 @@ pub(crate) fn planning_orders(
 ) -> anyhow::Result<Vec<PlanningOrder>> {
     let state = load(tx, run, setup, orders)?;
     let mut released = BTreeMap::new();
+    let mut assembled = BTreeMap::new();
     let mut qualified = BTreeMap::new();
     let mut unqualified = BTreeMap::new();
     for entry in &state.ledger {
@@ -4022,6 +4025,9 @@ pub(crate) fn planning_orders(
         match entry["kind"].as_str() {
             Some("work_order_release") => {
                 released.entry(id).or_insert(minute);
+            }
+            Some("operation_complete") if entry["operation"] == ROUTE[1] => {
+                assembled.insert(id, minute);
             }
             Some("finished_output_receipt") => {
                 qualified.entry(id).or_insert(minute);
@@ -4047,6 +4053,10 @@ pub(crate) fn planning_orders(
                 Phase::Cancelled => "cancelled",
             };
             PlanningOrder {
+                operation_centers: std::array::from_fn(|step| {
+                    operation_center(&order, step).map(str::to_owned)
+                }),
+                assembly_completed_at: assembled.get(id.as_str()).copied(),
                 priority: order.priority,
                 quantity: setup.order_quantity(&id),
                 phase,
