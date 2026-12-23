@@ -2534,6 +2534,7 @@ impl Scenarios {
                 timeline.map_or(0, |timeline| timeline.event_cursor()),
                 cursor,
             );
+            crate::run_control::project_target(&tx, run, &mut data["time_context"])?;
         }
         Ok(result)
     }
@@ -3283,33 +3284,34 @@ impl Scenarios {
             )
         };
         let stamp_read = |result: anyhow::Result<Result<Value, Rejection>>| {
-            result.map(|result| {
-                result.map(|mut data| {
-                    let mut context = time_context();
-                    if let (Some(read_clock), Some(read_events)) = (
-                        data["committed_minute"].as_u64(),
-                        data["event_cursor"].as_u64(),
-                    ) && (read_clock != clock
-                        || context["watermark"]["event_position"] != read_events)
-                    {
-                        // Equipment pagination keeps its original clock and event position.
-                        context["latest_commit"] = json!({"committed_minute": clock,
+            let mut result = result?;
+            if let Ok(data) = &mut result {
+                let mut context = time_context();
+                if let (Some(read_clock), Some(read_events)) = (
+                    data["committed_minute"].as_u64(),
+                    data["event_cursor"].as_u64(),
+                ) && (read_clock != clock
+                    || context["watermark"]["event_position"] != read_events)
+                {
+                    // Equipment pagination keeps its original clock and event position.
+                    context["latest_commit"] = json!({"committed_minute": clock,
                             "watermark":context["watermark"]});
-                        context["committed_minute"] = json!(read_clock);
-                        context["business_as_of"] = json!(
-                            snapshot
-                                .as_ref()
-                                .and_then(|settings| settings.local_time(read_clock).ok())
-                                .map(|time| time.to_rfc3339())
-                        );
-                        context["watermark"] = json!({"kind":"event_checkpoint",
+                    context["committed_minute"] = json!(read_clock);
+                    context["business_as_of"] = json!(
+                        snapshot
+                            .as_ref()
+                            .and_then(|settings| settings.local_time(read_clock).ok())
+                            .map(|time| time.to_rfc3339())
+                    );
+                    context["watermark"] = json!({"kind":"event_checkpoint",
                             "event_position":read_events});
-                    }
-                    data["time_context"] = context;
-                    crate::equipment_analysis::hide_standard_time_parts(&mut data);
-                    data
-                })
-            })
+                } else {
+                    crate::run_control::project_target(&tx, run, &mut context)?;
+                }
+                data["time_context"] = context;
+                crate::equipment_analysis::hide_standard_time_parts(data);
+            }
+            Ok::<_, anyhow::Error>(result)
         };
 
         if matches!(
@@ -3401,6 +3403,7 @@ impl Scenarios {
                 stored.as_ref(),
                 snapshot.as_ref(),
             );
+            crate::run_control::project_target(&tx, run, &mut view)?;
             if access == ScenarioAccess::Execute
                 && let Some(fingerprint) =
                     read_factory_fingerprint(&tx, run, &scenario, version, snapshot.as_ref())?

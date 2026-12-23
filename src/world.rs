@@ -916,6 +916,9 @@ impl World {
                 "event_position":cursor,"business_position":run["cursor"]},
             "coverage":{"kind":"selection"},
         });
+        if stable && let Some(target) = run.get("target_minute") {
+            out["time_context"]["target_minute"] = target.clone();
+        }
         Ok(out)
     }
 

@@ -178,6 +178,20 @@ fn parse_utc(raw: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+/// Project only the scheduled minute from the same snapshot as the business read.
+/// Never publish the controller, its source watermarks, or its audit log.
+pub(crate) fn project_target(
+    tx: &Transaction<'_>,
+    run: &str,
+    view: &mut Value,
+) -> anyhow::Result<()> {
+    let state = load(tx, run)?;
+    if state.mode != Mode::Independent {
+        view["target_minute"] = state.target_minute.into();
+    }
+    Ok(())
+}
+
 pub(crate) fn load(tx: &Transaction<'_>, run: &str) -> anyhow::Result<ControlState> {
     let raw: Option<String> = tx
         .query_row(
