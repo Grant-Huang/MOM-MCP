@@ -442,7 +442,22 @@ pub fn extend_run_card(
                     "窗口末仍停留的工单数",
                     false
                 ),
+                field("changeover_minutes", "integer", "窗口内换型停机分钟", true),
+                field(
+                    "changeover_internal_minutes",
+                    "integer",
+                    "必须停机才能做的换型分钟；有换型未登记时为 null",
+                    true
+                ),
+                field(
+                    "changeover_external_minutes",
+                    "integer",
+                    "目前停机做、但可以提前准备的换型分钟；有换型未登记时为 null",
+                    true
+                ),
                 field("changeovers", "array", "换型时长及前后零件", false),
+                field("changeovers.equipment_id", "string", "设备", false),
+                field("changeovers.minutes", "integer", "换型停机分钟", false),
                 field("gaps", "array", "缺少且未估算的证据", false)
             ]),
         );

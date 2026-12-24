@@ -41,6 +41,8 @@ pub(crate) struct Changeover {
     pub start: u64,
     pub end: u64,
     pub minutes: u64,
+    /// Registered external work; absent unless the whole changeover ran as planned in the window.
+    pub external: Option<u64>,
     pub previous_work_order: Option<String>,
     pub next_work_order: Option<String>,
 }
@@ -158,6 +160,15 @@ pub(crate) fn compose(
     let processing = by_stage.get("processing").copied().unwrap_or(0);
     let rework = by_stage.get("rework").copied().unwrap_or(0);
     let changeover_minutes = changeovers.iter().map(|row| row.minutes).sum::<u64>();
+    // One unregistered changeover makes the split unknown for the whole window.
+    let external_minutes = (!changeovers.is_empty())
+        .then(|| {
+            changeovers
+                .iter()
+                .map(|row| row.external)
+                .sum::<Option<u64>>()
+        })
+        .flatten();
     let wip_age = wip_age(segments, from, to);
     let cycle_quantiles = cycle_quantiles(segments, from, to);
     let value_add = value_add_stages.map(|stages| {
@@ -193,11 +204,11 @@ pub(crate) fn compose(
             })
         })
         .collect::<Vec<_>>();
-    let mut gaps = vec![
-        "handling_minutes",
-        "changeover_internal_external",
-        "product_family",
-    ];
+    let mut gaps = vec!["handling_minutes"];
+    if external_minutes.is_none() {
+        gaps.push("changeover_internal_external");
+    }
+    gaps.push("product_family");
     if value_add_stages.is_none() {
         gaps.push("value_add_rule");
     }
@@ -216,8 +227,8 @@ pub(crate) fn compose(
         "rework_minutes": rework,
         "handling_minutes": Value::Null,
         "changeover_minutes": changeover_minutes,
-        "changeover_internal_minutes": Value::Null,
-        "changeover_external_minutes": Value::Null,
+        "changeover_internal_minutes": external_minutes.map(|external| changeover_minutes - external),
+        "changeover_external_minutes": external_minutes,
         "unclassified_minutes": unclassified,
         "flow_minutes": flow_minutes,
         "work_minutes": work_minutes,
@@ -399,14 +410,19 @@ fn percentile(sorted: &[u64], pct: u64) -> Value {
 }
 
 fn changeover_row(row: &Changeover) -> Value {
-    json!({
+    let mut value = json!({
         "equipment_id": row.equipment_id,
         "from_part_number": row.from_part,
         "to_part_number": row.to_part,
         "minutes": row.minutes,
         "previous_work_order": row.previous_work_order,
         "next_work_order": row.next_work_order,
-    })
+    });
+    if let Some(external) = row.external {
+        value["internal_minutes"] = json!(row.minutes - external);
+        value["external_minutes"] = json!(external);
+    }
+    value
 }
 
 pub(crate) fn segments_from_events(events: &[Event], clock: u64) -> Vec<Segment> {
@@ -438,7 +454,12 @@ pub(crate) fn segments_from_events(events: &[Event], clock: u64) -> Vec<Segment>
     segments
 }
 
-pub(crate) fn changeovers_from_events(events: &[Event], from: u64, to: u64) -> Vec<Changeover> {
+pub(crate) fn changeovers_from_events(
+    events: &[Event],
+    from: u64,
+    to: u64,
+    registered: Option<&equipment_facts::Config>,
+) -> Vec<Changeover> {
     let mut open = BTreeMap::<String, (u64, Changeover)>::new();
     let mut rows = Vec::new();
     for event in events {
@@ -463,6 +484,7 @@ pub(crate) fn changeovers_from_events(events: &[Event], from: u64, to: u64) -> V
                             start: event.minute,
                             end: event.minute,
                             minutes: 0,
+                            external: None,
                             previous_work_order: None,
                             next_work_order: None,
                         },
@@ -479,6 +501,11 @@ pub(crate) fn changeovers_from_events(events: &[Event], from: u64, to: u64) -> V
                     let clipped_start = start.max(from);
                     let clipped_end = event.minute.min(to);
                     row.minutes = clipped_end.saturating_sub(clipped_start);
+                    if row.minutes == row.end - row.start {
+                        row.external = registered.and_then(|config| {
+                            config.external_minutes(&row.equipment_id, row.start, row.end)
+                        });
+                    }
                     if row.minutes > 0 {
                         rows.push(row);
                     }
@@ -670,6 +697,7 @@ mod tests {
             start: 4,
             end: 16,
             minutes: 12,
+            external: None,
             previous_work_order: None,
             next_work_order: None,
         }];
@@ -700,6 +728,7 @@ mod tests {
             start: 4,
             end: 16,
             minutes: 12,
+            external: None,
             previous_work_order: None,
             next_work_order: None,
         }];

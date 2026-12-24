@@ -1937,8 +1937,12 @@ impl Scenarios {
                         .as_ref()
                         .map_or(&[][..], |state| state.timeline.events.as_slice());
                     let segments = crate::lean_value_stream::segments_from_events(events, clock);
-                    let mut changeovers =
-                        crate::lean_value_stream::changeovers_from_events(events, from, to);
+                    let mut changeovers = crate::lean_value_stream::changeovers_from_events(
+                        events,
+                        from,
+                        to,
+                        definition.equipment_facts.as_ref(),
+                    );
                     let mut equipment_centers = std::collections::BTreeMap::new();
                     if let Some(topology) = &definition.production_flow {
                         for device in topology.equipment_list() {
