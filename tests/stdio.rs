@@ -31966,6 +31966,7 @@ async fn p25_85_stock_policy_reports_amounts_and_reasons_without_estimating() {
     assert_eq!(raw["cost_status"], "registered_unit_cost");
     assert_eq!(raw["amount_turnover"], raw["physical_turnover"]);
     assert_eq!(data["amount_abc"]["currency"], "CNY");
+    assert_eq!(data["unfilled_usage"], json!([]));
     let after = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after["clock"], before["clock"]);
     assert_eq!(after["cursor"], before["cursor"]);

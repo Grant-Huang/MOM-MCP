@@ -394,6 +394,9 @@ def verify(binary):
         require(delivered == [("500", "360", "140", True)], ("delivery or scheduled draw is not on the books", stock))
         # The tool draw came before any delivery: it must leave no movement, not a negative balance.
         require(not any(row["consumption"] not in (None, "0") for row in tools["data"]["items"]), tools)
+        refused = [(row["item_id"], row["count"], row["quantity"]) for row in tools["data"]["unfilled_usage"]]
+        require(refused == [("WA-TOOL", 1, "40")], ("refused draw is not disclosed", tools))
+        require(stock["data"]["unfilled_usage"] == [], ("another item's refusal leaked into this read", stock))
 
         def states():
             with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):

@@ -2361,6 +2361,19 @@ impl Scenarios {
                         (from, to),
                         (selection.item_id.as_deref(), selection.location.as_deref()),
                     );
+                    let unfilled = crate::warehouse::unfilled_usage(
+                        &tx,
+                        run,
+                        warehouse.events,
+                        (from, to),
+                        (selection.item_id.as_deref(), selection.location.as_deref()),
+                    )?;
+                    if !unfilled.is_empty()
+                        && let Some(gaps) = result["gaps"].as_array_mut()
+                    {
+                        gaps.push(json!("demand_understated_by_unfilled_usage"));
+                    }
+                    result["unfilled_usage"] = json!(unfilled);
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)
