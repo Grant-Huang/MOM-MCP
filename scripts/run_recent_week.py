@@ -345,8 +345,16 @@ def build(binary, folder, d, start, minutes, progress=True):
 def check_reads(binary, folder):
     with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
         operations = successful(call, "world.describe")["capabilities"]["operations"]
+        # 卡片说可以不带参数的读取，就必须真的能不带参数读到，否则客户端按卡片调用会被拒
+        refused = [
+            item["id"] for item in operations
+            if item["kind"] == "query" and item.get("status") == "enabled"
+            and not any(p.get("required") for p in item.get("parameters") or [])
+            and call("world.query", operation=item["id"], arguments={}).get("code") == "INVALID_ARGUMENT"
+        ]
     closed = [item["id"] for item in operations if item.get("status") != "enabled"]
     require(not closed, ("operations not connected", closed))
+    require(not refused, ("card omits a required parameter", refused))
     return len(operations)
 
 

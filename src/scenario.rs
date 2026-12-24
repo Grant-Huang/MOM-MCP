@@ -1812,6 +1812,22 @@ impl Scenarios {
         )?)
     }
 
+    /// 场景冻结的采样点编号，按登记顺序；没有采样配置时为空。
+    pub(crate) fn process_points(&self, run: &str) -> anyhow::Result<Vec<String>> {
+        let connection = self.connect()?;
+        let mut query = connection.prepare(
+            "SELECT json_extract(p.value, '$.id')
+             FROM scenario_runs r JOIN scenario_definitions d
+               ON d.id=r.scenario AND d.version=r.version,
+               json_each(d.definition, '$.process_sampling.points') p
+             WHERE r.id=?1 AND NOT r.closed ORDER BY p.key",
+        )?;
+        let points = query
+            .query_map([run], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(points)
+    }
+
     pub(crate) fn has_process_sampling(&self, run: &str) -> anyhow::Result<bool> {
         Ok(self.connect()?.query_row(
             "SELECT EXISTS(

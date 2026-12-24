@@ -1614,6 +1614,30 @@ pub fn quality_spc_card(site: &str) -> Value {
     operation
 }
 
+/// 有多个采样点时读取必须指明点位。卡片据此标为必填并列出可选值，避免客户端省略后被拒。
+/// 只有一个采样点时读取会自动选中，卡片保持不变。
+pub fn require_process_point(capabilities: &mut Value, points: &[String]) {
+    if points.len() < 2 {
+        return;
+    }
+    let Some(operation) = capabilities["operations"]
+        .as_array_mut()
+        .and_then(|items| items.iter_mut().find(|item| item["id"] == PROCESS_SERIES))
+    else {
+        return;
+    };
+    let Some(parameter) = operation["parameters"]
+        .as_array_mut()
+        .and_then(|items| items.iter_mut().find(|item| item["name"] == "point_id"))
+    else {
+        return;
+    };
+    parameter["required"] = json!(true);
+    parameter["enum"] = json!(points);
+    // 分析说明里也列有必填参数，按新参数重算，两处保持一致
+    analysis::attach(operation);
+}
+
 pub fn process_series_card(site: &str) -> Value {
     let mut capabilities = json!({});
     extend_run_card(
