@@ -49,6 +49,7 @@ mod shift_capacity;
 mod simulation;
 mod smt;
 mod snapshots;
+mod stock_policy;
 mod transfers;
 mod warehouse;
 mod warehouse_calendar;

@@ -664,7 +664,13 @@ pub fn extend_run_card(
                 field(
                     "amount_abc",
                     "object",
-                    "同币种金额 ABC；缺成本时为 null",
+                    "按登记单价折算的同币种金额 ABC 与金额周转；未登记策略时为 null，任一物料缺单价时不分级",
+                    true
+                ),
+                field(
+                    "stock_policy",
+                    "object",
+                    "按登记的补货提前期和服务水平计算的安全库存、再订货点与可用天数；未登记时为 null，算不出时逐项给出原因",
                     true
                 ),
                 field(

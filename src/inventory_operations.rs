@@ -75,7 +75,7 @@ fn qty(milli: i64) -> String {
     }
 }
 
-fn consumption_milli(fact: &OperationFact, from: u64, to: u64) -> i64 {
+pub(crate) fn consumption_milli(fact: &OperationFact, from: u64, to: u64) -> i64 {
     fact.movements
         .iter()
         .filter(|(minute, _, kind)| {
@@ -127,7 +127,7 @@ fn xyz(daily: &[f64], missing_day: bool) -> Value {
         "thresholds":{"x_below":0.5,"y_below":1.0}})
 }
 
-fn daily_demand(fact: &OperationFact, from: u64, to: u64) -> (Vec<f64>, bool) {
+pub(crate) fn daily_demand(fact: &OperationFact, from: u64, to: u64) -> (Vec<f64>, bool) {
     if !fact.complete || fact.opening.is_none() {
         return (Vec::new(), true);
     }
