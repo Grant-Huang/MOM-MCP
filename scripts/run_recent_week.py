@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Generate a run that ends now, so desktops have recent data to analyse.
+
+prepare  build N days of five-domain W-A data ending at the current hour (20 to 50 minutes for 7 days)
+extend   move an existing run forward while the source and its desktops keep serving it
+verify   short fixed-start run: a machine fails, maintenance is requested, and it returns to production
+
+Machines never recover on their own. A supervisor connection reads the stop event and
+requests maintenance, which is why this is a driver and not only a scenario file.
+Everything stays local: nothing here starts, stops or publishes a source.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from run_five_domain_template import is_temporary, query, template
+from run_weekly_des import ROOT, mcp, require, save_json, successful
+
+BINARY = ROOT / "target/debug/mom-mcp"
+SCENARIO = "wa-recent-week"
+SITE = "SITE-A"
+SITE_ZONE = ZoneInfo("America/Vancouver")
+SEED = 43
+DAY = 1440
+ITEMS = ["WA-RAW", "WA-PART", "WA-TOOL", "WA-BEARING", "WA-PACK"]
+SHIFTS = [("A", "06:00", "14:00"), ("B", "14:00", "22:00")]
+# Every read group the binding can open; the shift list shares the shift_attainment switch.
+READS = {
+    name: True
+    for name in (
+        "equipment quality warehouse planning lean lean_value_stream shift_attainment "
+        "equipment_losses quality_yield inventory_operations quality_measurements "
+        "process_series lot_genealogy quality_spc energy_efficiency"
+    ).split()
+}
+
+
+def normal(mean, deviation, minimum):
+    return {
+        "distribution": "truncated_normal",
+        "mean_minutes": mean,
+        "standard_deviation_minutes": deviation,
+        "min_minutes": minimum,
+    }
+
+
+def daily(days, begin, end, **extra):
+    return [{"from_minute": k * DAY + begin, "to_minute": k * DAY + end, **extra} for k in range(days)]
+
+
+def purchase(item, quantity, every, minute, days, supplier, lead, first, delay, defective, cost):
+    return {
+        "item_id": item, "quantity": str(quantity), "unit": "each", "location": "RAW-02",
+        "first_day": 0, "last_day": days - 1, "every_days": every, "minute_of_day": minute,
+        "purchase": {
+            "supplier": supplier, "lead_minutes": lead, "first_each": first,
+            "balance_delay": delay, "defective_each": defective, "unit_cost_minor": cost,
+        },
+    }
+
+
+def definition(start, days):
+    """The five-domain fixture with a week of losses, defects, receipts, counts and shift plans."""
+    d = template()
+    d.update(scenario_id=SCENARIO, title="W-A · 近期五域运营", model_parameters={"alarm_enabled": False})
+    mills = [x for x in d["production_flow"]["devices"] if x["work_center"] == "WA-VMC"]
+    for mill in mills:
+        mill["equipment_type"] = "vertical_mill"
+    mills = [mill["id"] for mill in mills]
+
+    plant = d["manufacturing"]
+    plant.update(
+        initial_stock=3400, raw_receipt_quantity=200,
+        machining_duration_minutes=135, assembly_duration_minutes=9,
+    )
+    plant["automatic_inspection"].update(
+        duration_minutes=6, reject_every=9,
+        quality_facts={
+            "rework_minutes": 25, "scrap_every": 4,
+            "sampling_v1": {
+                "seed": 42, "disturbed_start": False, "calibrated": True, "missing_trial": False,
+                "recurring_causes": [
+                    {"characteristic": "width", "first": 4, "every": 11, "shift_um": 30},
+                    {"characteristic": "diameter", "first": 9, "every": 17, "shift_um": -30},
+                    {"characteristic": "depth", "first": 15, "every": 37, "shift_um": 30},
+                ],
+            },
+        },
+    )
+    plant["flow_evidence"] = {
+        "version": 1, "promise_lead_minutes": 420,
+        "fulfillment": {"dispatch_minutes": 30, "transit_minutes": 240},
+        "losses": {
+            "VMC-03": daily(days, 300, 318, kind="short_stop"),
+            "VMC-05": daily(days, 500, 560, kind="speed_loss"),
+        },
+    }
+    d["event_rules"] = [
+        {"event": "work_order_arrival", "delay": normal(35, 7, 16)},
+        {"event": "receipt_arrival", "delay": normal(720, 90, 480)},
+    ]
+
+    devices = {
+        mill: {
+            "component": {
+                "id": f"SPINDLE-{i + 1:02d}", "wear_life_minutes": 2600 + i * 350,
+                "random_failure_delay": normal(3000 + i * 500, 700, 300),
+                "repair_delay": normal(55, 15, 15),
+            }
+        }
+        for i, mill in enumerate(mills)
+    }
+    devices["VMC-02"]["changeovers"] = daily(days, 240, 285, from_part="PART-A", to_part="PART-B")
+    d["equipment_facts"] = {"devices": devices}
+
+    first_date = start.astimezone(SITE_ZONE).date()
+    machining = {"kind": "machine", "equipment_class": "vertical_mill", "devices": mills}
+    d["analysis_plan"] = {
+        "arrival_due_lead_minutes": [200, 300, 480, 720],
+        "standards": [{
+            "equipment_class": "vertical_mill", "operation": "machining", "route_version": "route-1",
+            "standard_cycle_seconds": 7200, "cycle_quantity": 10, "quantity_unit": "件",
+            "standard_source_ref": "VMC-STD-1",
+        }],
+        "planned_stops": {mill: daily(days, 720, 750) for mill in mills[:4]},
+        "preventive_tasks": {
+            mill: [{"task_id": f"PM-{mill}", "due_minute": DAY * (i + 1)}] for i, mill in enumerate(mills[:5])
+        },
+        # One extra date: a run that does not start at local midnight touches days + 1 dates.
+        "shift_capacity": [
+            {
+                "line": "LINE-A", "shift": f"WA-VMC-{name}", "local_date": str(first_date + timedelta(days=k)),
+                "product": "WA-PART", "routing_version": "route-1", "demand_quantity": 140,
+                "plan_version": "PLAN-1", "processes": [{"id": "machining", "mode": machining}],
+            }
+            for k in range(days + 1) for name, _, _ in SHIFTS
+        ],
+    }
+
+    raw = {"item_id": "WA-RAW", "revision": 1, "location": "RAW-01", "unit": "each"}
+    d["warehouse_plan"] = {
+        "legacy_raw": raw,
+        "cycle_counts": [
+            {"count_id": f"RAW-COUNT-{k + 1}", "key": raw, "minute": (k + 1) * DAY - 60, "counted": "0"}
+            for k in range(days)
+        ],
+        "item_categories": dict(zip(ITEMS, ["raw", "finished", "tooling", "component", "packaging"])),
+        "quantity_abc": {"a_through": 0.7, "b_through": 0.9},
+    }
+    packaging = {
+        "item_id": "WA-PACK", "quantity": "500", "unit": "each", "location": "RAW-02",
+        "first_day": 0, "last_day": days - 1, "every_days": 1, "minute_of_day": 600,
+    }
+    if days > 4:  # one late and one cancelled delivery, so supply risk has something to show
+        packaging["exceptions"] = {"2": {"action": "delay", "delay_minutes": 700}, "4": {"action": "cancel"}}
+    d["warehouse_calendar"] = {
+        "receipts": {
+            "TOOL": purchase("WA-TOOL", 120, 2, 480, days, "SUP-A", 240, 80, 360, 6, 4500),
+            "BEARING": purchase("WA-BEARING", 300, 1, 540, days, "SUP-B", 300, 200, 480, 9, 820),
+            "PACK": packaging,
+        },
+        "replenishments": {},
+    }
+
+    points = [
+        {
+            "id": f"LOAD-{mill}", "equipment_id": mill, "unit": "kW", "running_kw": 18.0 + i,
+            "idle_kw": 3.0, "fault_kw": 0.5, "high_limit": 40.0, "hysteresis": 2.0,
+        }
+        for i, mill in enumerate(mills[:4])
+    ]
+    d["process_sampling"] = {
+        "interval_minutes": 5, "points": points,
+        "meters": [{"id": f"M-{p['equipment_id']}", "point_id": p["id"], "parent": None} for p in points],
+        "interventions": [
+            {"minute": 700, "kind": "missing", "value": None}, {"minute": 1000, "kind": "spike", "value": 52.0},
+        ],
+    }
+    d["capabilities"] += ["request_maintenance", "create_item_revision", "activate_revision"]
+    return d
+
+
+def configure_shifts(binary, settings, d):
+    centers = [center["id"] for center in d["production_flow"]["work_centers"]]
+    with mcp(
+        binary, "settings-stdio", "--site", SITE, "--draft-tools",
+        "--activation-actor", "planner", "--db", str(settings),
+    ) as (call, _):
+        successful(
+            call, "create_mes_settings_draft", draft_id="RECENT", base_version=1, idempotency_key="draft",
+            work_centers=[{"work_center": center, "active": True} for center in centers],
+            shifts=[
+                {"shift_id": f"{center}-{name}", "work_center": center, "start_local": begin, "end_local": end}
+                for center in centers for name, begin, end in SHIFTS
+            ],
+        )
+        preview = successful(call, "preview_mes_settings_draft", draft_id="RECENT")
+        successful(
+            call, "activate_mes_settings_draft", draft_id="RECENT", idempotency_key="activate",
+            reason="Recent operations sample", candidate_fingerprint=preview["candidate_fingerprint"],
+        )
+
+
+@contextmanager
+def connections(binary, folder, start):
+    """The executing connection hides disturbance events by design, so a supervisor reads them."""
+    scope = [
+        "--production-site", SITE, "--production-settings-db", str(folder / "settings.sqlite"),
+        "--production-start", start,
+    ]
+    database = str(folder / "runs.sqlite")
+    with mcp(binary, "stdio", "--db", database, "--world-execute", *scope) as (execute, _), mcp(
+        binary, "stdio", "--db", database, "--scenario-tools", "--control-tools", *scope
+    ) as (supervise, _):
+        yield execute, supervise
+
+
+def drive(execute, supervise, run, first, last, after, progress=True):
+    """Commit each minute; request maintenance for every machine that stopped in it."""
+    began, repairs = time.monotonic(), 0
+    for minute in range(first, last + 1):
+        receipt = successful(execute, "advance_to", run_id=run, target_minute=minute)
+        require(receipt["committed_minute"] == minute, receipt)
+        while after < receipt["event_cursor"]:
+            events = successful(supervise, "read_events", run_id=run, after=after, limit=100)["events"]
+            if not events:
+                break
+            after = events[-1]["cursor"]
+            for event in events:
+                if event["kind"] != "cnc_equipment_stopped":
+                    continue
+                successful(
+                    execute, "call_tool", run_id=run, name="request_maintenance",
+                    authorization_ref=f"repair-{event['cursor']}",
+                    arguments={
+                        "asset": event["payload"]["asset"],
+                        "expected_cursor": successful(execute, "get_run", run_id=run)["cursor"],
+                        "idempotency_key": f"repair-{event['cursor']}",
+                    },
+                )
+                repairs += 1
+        if progress and minute % 360 == 0:
+            print(f"minute {minute}/{last} · {time.monotonic() - began:.0f}s · repairs {repairs}", file=sys.stderr, flush=True)
+    return repairs
+
+
+def write_binding(folder, target, run):
+    save_json(folder / "mes.json", {"mes": {
+        "kind": "run", "instance": "recent-week", "db": str(target / "runs.sqlite"), "run": run,
+        "site": SITE, "settings": str(target / "settings.sqlite"), "desktops": READS,
+    }})
+
+
+def build(binary, folder, d, start, minutes, progress=True):
+    folder.mkdir(parents=True)
+    save_json(folder / "scenario.json", d)
+    subprocess.run(
+        [str(binary), "register-scenario", "--db", str(folder / "runs.sqlite"), "--file", str(folder / "scenario.json")],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    configure_shifts(binary, folder / "settings.sqlite", d)
+    with connections(binary, folder, start) as (execute, supervise):
+        base = successful(execute, "open_scenario", scenario_id=SCENARIO, version=1)["run_id"]
+        run = successful(execute, "open_from_base", run_id=base, seed=SEED, idempotency_key="recent")["run_id"]
+        for item in ITEMS:
+            successful(
+                execute, "call_tool", run_id=run, name="create_item", authorization_ref=f"item-{item}",
+                arguments={
+                    "item_id": item, "base_unit": "each", "idempotency_key": f"item-{item}",
+                    "expected_cursor": successful(execute, "get_run", run_id=run)["cursor"],
+                },
+            )
+        repairs = drive(execute, supervise, run, 1, minutes, 0, progress)
+    save_json(folder / "run.json", {"run": run, "start": start})
+    return run, repairs
+
+
+def check_reads(binary, folder):
+    with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
+        operations = successful(call, "world.describe")["capabilities"]["operations"]
+    closed = [item["id"] for item in operations if item.get("status") != "enabled"]
+    require(not closed, ("operations not connected", closed))
+    return len(operations)
+
+
+def prepare(binary, output, days):
+    """Build in a sibling directory and rename at the end: a half-built run never looks ready."""
+    require(1 <= days <= 7, "--days must be 1 to 7")
+    require(not output.exists(), ("output already exists; choose a new directory", str(output)))
+    staging = output.with_name(output.name + ".partial")
+    require(not staging.exists(), ("earlier attempt left files; inspect and remove them", str(staging)))
+    start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(days=days)
+    iso = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    run, repairs = build(binary, staging, definition(start, days), iso, days * DAY)
+    write_binding(staging, staging, run)
+    enabled = check_reads(binary, staging)
+    write_binding(staging, output, run)
+    staging.rename(output)
+    return {
+        "ok": True, "run_id": run, "start": iso, "committed_minute": days * DAY, "repairs": repairs,
+        "enabled_operations": enabled, "arguments": ["world-adapter", "--binding", str(output / "mes.json")],
+        "published": False,
+    }
+
+
+def extend(binary, output, minutes):
+    require(minutes > 0, "--minutes must be positive")
+    saved = json.loads((output / "run.json").read_text())
+    with connections(binary, output, saved["start"]) as (execute, supervise):
+        status = successful(execute, "get_run", run_id=saved["run"])
+        first, last = status["clock"] + 1, status["clock"] + minutes
+        repairs = drive(execute, supervise, saved["run"], first, last, status["event_cursor"])
+    return {"ok": True, "run_id": saved["run"], "committed_minute": last, "repairs": repairs}
+
+
+def verify(binary):
+    """Fixed start at the opening of the day shift, with an early failure on one machine."""
+    start = datetime(2026, 3, 9, 13, tzinfo=timezone.utc)  # 06:00 in Vancouver
+    d = definition(start, 1)
+    d["equipment_facts"]["devices"]["VMC-01"]["component"].update(
+        random_failure_delay=normal(40, 5, 30), repair_delay=normal(20, 2, 15)
+    )
+    with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
+        folder = Path(folder) / "run"
+        run, repairs = build(binary, folder, d, start.strftime("%Y-%m-%dT%H:%M:%SZ"), 240, progress=False)
+        require(repairs >= 1, ("no machine stopped", repairs))
+        write_binding(folder, folder, run)
+        enabled = check_reads(binary, folder)
+
+        def states():
+            with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
+                answer = query(call, "mes.equipment.read_state_intervals", {"equipment_id": "VMC-01"})
+                require(answer.get("ok") is True, answer)
+                return answer["data"]
+
+        page = states()
+        seen = [item.get("state") for item in page["items"]]
+        repaired = seen.index("repair") if "repair" in seen else len(seen)
+        require("running" in seen[repaired:], ("machine did not return to production", seen))
+        extended = extend(binary, folder, 5)
+        require(extended["committed_minute"] == 245 and states()["committed_minute"] == 245, extended)
+    return {"ok": True, "repairs": repairs, "enabled_operations": enabled, "states": seen}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["prepare", "extend", "verify"])
+    parser.add_argument("--binary", type=Path, default=BINARY)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--days", type=int, default=7)
+    parser.add_argument("--minutes", type=int, default=60)
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    if args.command == "verify":
+        result = verify(binary)
+    else:
+        require(args.output is not None, "--output is required")
+        output = args.output.expanduser().resolve()
+        if args.command == "prepare":
+            require(not is_temporary(output), ("choose a persistent directory", str(output)))
+            result = prepare(binary, output, args.days)
+        else:
+            result = extend(binary, output, args.minutes)
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

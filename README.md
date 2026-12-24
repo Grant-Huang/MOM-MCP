@@ -235,6 +235,16 @@ python3 -B scripts/run_five_domain_template.py verify
 
 `register` 写入隔离场景库并配置站点班次。`advance` 创建产品、推进到第 36 分钟并保存快照。`bind` 写出五域桌面绑定。`verify` 在本机模拟运行上核对 18 项桌面读取、返工、盘点和班次产能。部署入口仍须单独验收。
 
+要让工作桌面分析近期数据，用 `run_recent_week.py` 生成结束于当前整点的运行：
+
+```sh
+python3 -B scripts/run_recent_week.py prepare --output /srv/mom-mcp/recent-week --days 7
+python3 -B scripts/run_recent_week.py extend --output /srv/mom-mcp/recent-week --minutes 60
+python3 -B scripts/run_recent_week.py verify
+```
+
+`prepare` 在五域模板上增加故障与维修、换型、短停、检验缺陷、采购到货、盘点、班次计划和用电，并打开全部 39 项读取。引擎逐分钟提交，七天约需 20 到 50 分钟，视机器负载而定。设备故障后不会自行恢复，脚本以监督连接读取停机事件并派出维修。`extend` 可在来源和桌面保持运行时继续推进。`verify` 用固定起点短跑，核对故障、派工、维修和恢复生产。脚本不启动也不发布服务，数据均为模拟。
+
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 
 部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差，并用 `mes.production.list_shift_plans` 列出可读的产线、班次和日期。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。待检量包含已完工并进入终检、尚未通过或报废的数量。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
