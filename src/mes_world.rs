@@ -439,6 +439,12 @@ pub fn extend_run_card(
                     false
                 ),
                 field(
+                    "steps.handling_minutes",
+                    "integer",
+                    "累计运入本工序的搬运分钟；场景未登记搬运时为 null",
+                    true
+                ),
+                field(
                     "steps.handling_minutes_per_order",
                     "number",
                     "每张工单平均运入本工序的搬运分钟；场景未登记搬运时为 null",
@@ -504,6 +510,12 @@ pub fn extend_run_card(
                     "product_families.waiting_minutes_per_order",
                     "number",
                     "每张工单平均等待分钟；没有工单时为 null",
+                    true
+                ),
+                field(
+                    "product_families.handling_minutes",
+                    "integer",
+                    "累计搬运分钟；场景未登记搬运时为 null",
                     true
                 ),
                 field(
