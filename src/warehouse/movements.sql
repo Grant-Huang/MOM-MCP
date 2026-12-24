@@ -27,6 +27,10 @@ WITH issues AS (
     UNION ALL
     SELECT item,revision,unit,location,-quantity,issued_cursor,'issue' FROM issues
     UNION ALL
+    SELECT s.item,s.revision,s.unit,u.location,-u.quantity,u.posted_cursor,'issue'
+    FROM stock_usage_issues u JOIN stock_lot_origins s ON s.run=u.run AND s.lot=u.lot
+    WHERE u.run=?1
+    UNION ALL
     SELECT i.item,i.revision,i.unit,i.location,t.quantity,t.returned_cursor,'return'
     FROM stock_operation_returns t JOIN issues i ON i.reservation=t.reservation WHERE t.run=?1
     UNION ALL

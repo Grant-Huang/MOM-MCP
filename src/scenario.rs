@@ -1395,6 +1395,13 @@ impl Scenarios {
              );
              CREATE INDEX IF NOT EXISTS stock_reservation_lot ON stock_reservations (run,lot,status);
              CREATE INDEX IF NOT EXISTS stock_reservation_order ON stock_reservations (run,work_order,status);
+             CREATE TABLE IF NOT EXISTS stock_usage_issues (
+                 run TEXT NOT NULL, usage TEXT NOT NULL, lot TEXT NOT NULL,
+                 location TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0),
+                 cost_center TEXT NOT NULL, posted_cursor INTEGER NOT NULL,
+                 PRIMARY KEY(run,usage,lot)
+             );
+             CREATE INDEX IF NOT EXISTS stock_usage_lot ON stock_usage_issues (run,lot);
              CREATE TABLE IF NOT EXISTS stock_receipts (
                  run TEXT NOT NULL, receipt TEXT NOT NULL, item TEXT NOT NULL,
                  revision INTEGER NOT NULL, unit TEXT NOT NULL, quantity INTEGER NOT NULL,

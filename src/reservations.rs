@@ -340,7 +340,9 @@ pub(crate) fn lot_committed_quantity(
     lot: &str,
 ) -> rusqlite::Result<i64> {
     tx.query_row(
-        "SELECT COALESCE(SUM(r.quantity-COALESCE(t.quantity,0)),0) FROM stock_reservations r
+        "SELECT COALESCE(SUM(r.quantity-COALESCE(t.quantity,0)),0)
+          +(SELECT COALESCE(SUM(u.quantity),0) FROM stock_usage_issues u WHERE u.run=?1 AND u.lot=?2)
+        FROM stock_reservations r
         LEFT JOIN stock_effective_return_totals t ON t.run=r.run AND t.reservation=r.reservation
         WHERE r.run=?1 AND r.lot=?2 AND r.status IN ('reserved','picked','issued')",
         params![run, lot],

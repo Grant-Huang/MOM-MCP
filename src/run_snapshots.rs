@@ -86,6 +86,7 @@ const OPTIONAL_TABLES: &[&str] = &[
     "planning_facts",
     "warehouse_commit_minutes",
     "warehouse_event_postings",
+    "stock_usage_issues",
     "warehouse_cycle_count_freezes",
     "process_sampling_state",
     "process_sample_buckets",
