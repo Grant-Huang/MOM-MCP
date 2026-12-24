@@ -15,7 +15,8 @@ use crate::warehouse::{OperationFact, QuantityAbcThresholds};
 
 const VERSION: &str = "stock_policy@1";
 const AMOUNT_ABC_VERSION: &str = "amount_abc@1";
-const MINUTES_PER_DAY: f64 = 1440.0;
+const DAY_MINUTES: u64 = 1440;
+const MINUTES_PER_DAY: f64 = DAY_MINUTES as f64;
 const MAX_LEAD_MINUTES: u32 = 366 * 1440;
 /// Fewer full days than this cannot support a deviation worth planning on.
 const MIN_DAYS: usize = 5;
@@ -119,11 +120,13 @@ fn demand(item: &Item<'_>, from: u64, to: u64) -> Result<(f64, f64, usize), &'st
     if !item.complete {
         return Err("incomplete_ledger");
     }
+    // Whole days ending at the window end; an opening part-day would read as low demand.
+    let from = to - (to - from) / DAY_MINUTES * DAY_MINUTES;
     let mut total: Vec<f64> = Vec::new();
     for fact in &item.rows {
         let (days, missing) = daily_demand(fact, from, to);
         if missing {
-            return Err("missing_day");
+            return Err("incomplete_ledger");
         }
         total.resize(days.len().max(total.len()), 0.0);
         for (sum, day) in total.iter_mut().zip(days) {
@@ -492,6 +495,33 @@ mod tests {
             result["items"][0]["safety_stock"],
             json!({"value":18.0,"status":"calculated"})
         );
+    }
+
+    #[test]
+    fn a_window_that_is_not_whole_days_uses_the_latest_whole_days() {
+        // Five days and 500 minutes: the first 500 minutes are outside the five whole days.
+        let mut steady = fact("A", &[10, 12, 8, 10, 10]);
+        for movement in &mut steady.movements {
+            movement.0 = movement.0.map(|minute| minute + 500);
+        }
+        steady.movements.push((Some(100), -40_000, "issue"));
+        let to = 5 * DAY + 500;
+        let facts = [steady];
+        let mut result = json!({"items":[],"gaps":[]});
+        apply(
+            &mut result,
+            &facts,
+            Some(&policy(terms())),
+            (0, to),
+            (None, None),
+        );
+        let row = &result["stock_policy"]["items"][0];
+        assert_eq!(row["status"], "calculated", "{row}");
+        assert_eq!(
+            (&row["history_days"], &row["daily_demand"]),
+            (&json!(5), &json!(10.0))
+        );
+        assert_eq!(row["safety_stock"], 18.0);
     }
 
     #[test]

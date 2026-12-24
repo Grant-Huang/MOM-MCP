@@ -175,8 +175,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 `warehouse_plan.stock_policy` 登记币种和逐物料的补货条件与单价，缺省时回包的 `stock_policy` 和 `amount_abc` 为 null。`replenishment` 含 `lead_minutes`、可选的 `lead_deviation_minutes` 和 `service_level_bp`（万分比，仅 9000、9500、9750、9800、9900、9990）。`unit_cost_minor` 为币种最小单位的单价，币种限两位小数的 CAD、CNY、EUR、GBP、USD。
 
-- **安全库存** = z × √(提前期天数 × 日需求标准差² + 日均需求² × 提前期标准差²)。**再订货点** = 日均需求 × 提前期天数 + 安全库存。日需求取读取窗口内的整日净消耗，标准差为样本标准差，按件计的物料向上取整。公式假设需求近似正态，服务水平指一个补货周期内不缺货的概率。
-- **算不出时为 null 并给出原因**：不足 5 个整日为 `insufficient_history`，有缺日为 `missing_day`，半数以上日期无需求为 `intermittent`，无需求为 `no_demand`，台账不完整为 `incomplete_ledger`，没有库存记录为 `no_stock_record`，按库位筛选时为 `not_scoped_to_location`。
+- **安全库存** = z × √(提前期天数 × 日需求标准差² + 日均需求² × 提前期标准差²)。**再订货点** = 日均需求 × 提前期天数 + 安全库存。日需求取读取窗口内截至终点的最近若干整日净消耗，开头不足一天的部分不计入，标准差为样本标准差，按件计的物料向上取整。公式假设需求近似正态，服务水平指一个补货周期内不缺货的概率。
+- **算不出时为 null 并给出原因**：不足 5 个整日为 `insufficient_history`，半数以上日期无需求为 `intermittent`，无需求为 `no_demand`，台账不完整为 `incomplete_ledger`，没有库存记录为 `no_stock_record`，按库位筛选时为 `not_scoped_to_location`。
 - **策略按物料计算**。物料只有一行库位记录时，该行的 `safety_stock` 和 `reorder_point` 同步给值，否则为 `multiple_locations`。`below_reorder_point` 比较可发量加已记录的确认在途；没有在途记录时只比较可发量，`confirmed_in_transit` 保持 null。
 - **金额 ABC** 按登记单价折算净消耗，同币种内跨类别、跨单位排序，边界规则与数量 ABC 相同。任一物料缺单价、消耗未知或净消耗为负时全部不分级。
 部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@1`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
