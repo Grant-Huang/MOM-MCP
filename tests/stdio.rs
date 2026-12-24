@@ -25674,6 +25674,24 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
         checked += 1;
     }
     assert_eq!(checked, 19);
+    // Clients match these contracts, not our operation ids. Renaming one is a breaking change.
+    for (id, contract) in [
+        (
+            "mes.equipment.read_state_intervals",
+            "equipment_state_intervals@1",
+        ),
+        ("mes.lean.read_overview", "lean_overview@1"),
+        ("mes.planning.read_orders", "planning_orders@1"),
+        ("mes.planning.read_overview", "planning_overview@1"),
+        (
+            "mes.warehouse.read_inventory_cycle_count",
+            "inventory_cycle_count@1",
+        ),
+        ("mes.warehouse.read_inventory_window", "inventory_window@1"),
+    ] {
+        let row = operations.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["produces"], contract, "{id}");
+    }
     let quality = operations
         .iter()
         .find(|operation| operation["id"] == "mes.quality.read_overview")
