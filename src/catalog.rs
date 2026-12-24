@@ -1483,7 +1483,7 @@ pub fn gateway(name: &str) -> Option<Gateway> {
             let spec = equipment_read_spec(name);
             let mut input = spec.input;
             input["properties"]["run_id"] = text();
-            input["required"] = json!(["run_id", "from_minute"]);
+            input["required"] = json!(["run_id"]);
             (spec.name, spec.description, true, input)
         }
         name if crate::quality_analysis::is_read(name) => {
