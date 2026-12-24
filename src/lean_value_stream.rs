@@ -249,7 +249,6 @@ struct Step {
     rework: u64,
     orders: BTreeSet<String>,
     waiting_orders: BTreeSet<String>,
-    wip: BTreeSet<String>,
     offsets: Vec<u64>,
 }
 
@@ -261,6 +260,24 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
     for segment in segments {
         let first = released.entry(&segment.work_order).or_insert(segment.from);
         *first = (*first).min(segment.from);
+    }
+    // Each order's latest stage is still open: its end is only the committed minute, which
+    // falls short of a default window ending one minute later.
+    let mut latest = BTreeMap::<&str, usize>::new();
+    for (index, segment) in segments.iter().enumerate() {
+        let last = latest.entry(&segment.work_order).or_insert(index);
+        if segment.from >= segments[*last].from {
+            *last = index;
+        }
+    }
+    let mut wip = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if let (Some(center), Some(_)) = (segment.work_center.as_deref(), &segment.stage)
+            && segment.from < to
+            && (segment.until >= to || latest[segment.work_order.as_str()] == index)
+        {
+            wip.entry(center).or_default().insert(&segment.work_order);
+        }
     }
     let mut steps = BTreeMap::<&str, Step>::new();
     for segment in segments {
@@ -285,10 +302,6 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
         step.orders.insert(segment.work_order.clone());
         step.offsets
             .push(segment.from - released[segment.work_order.as_str()]);
-        // `until` is the committed minute for a stage that is still open.
-        if segment.until >= to {
-            step.wip.insert(segment.work_order.clone());
-        }
     }
     let mut rows: Vec<_> = steps
         .into_iter()
@@ -312,7 +325,7 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
                 "processing_minutes_per_order": step.processing as f64 / count,
                 "waiting_minutes_per_order": step.waiting as f64 / count,
                 "waiting_order_count": step.waiting_orders.len(),
-                "wip_order_count": step.wip.len(),
+                "wip_order_count": wip.get(center).map_or(0, BTreeSet::len),
             })
         })
         .collect()
@@ -546,6 +559,34 @@ mod tests {
             from,
             until,
         }
+    }
+
+    #[test]
+    fn open_orders_count_as_wip_whether_or_not_the_window_passes_the_clock() {
+        // Committed minute 100. A and B are open, B arrived this minute, C moved on and finished.
+        let done = Segment {
+            work_order: "C".into(),
+            stage: None,
+            work_center: None,
+            from: 60,
+            until: 100,
+        };
+        let segments = [
+            segment("A", "processing", "MILL", 10, 100),
+            segment("B", "processing", "MILL", 5, 100),
+            segment("B", "waiting_quality", "QA", 100, 100),
+            segment("C", "processing", "MILL", 20, 60),
+            done,
+        ];
+        let count = |to| {
+            let result = compose(&segments, &[], 0, to, None, None, None, true);
+            let steps = result["steps"].as_array().unwrap();
+            (steps[0]["wip_order_count"].clone(), steps.len())
+        };
+        // The default window ends one minute after the committed minute.
+        assert_eq!(count(101), (json!(1), 1));
+        // At minute 50 all three orders were on the mill.
+        assert_eq!(count(50), (json!(3), 1));
     }
 
     #[test]
