@@ -1122,6 +1122,8 @@ struct CalendarPostings {
     receipts: Vec<crate::warehouse_calendar::Arrival>,
     #[serde(default)]
     replenishments: Vec<crate::warehouse_calendar::Transfer>,
+    #[serde(default)]
+    consumptions: Vec<crate::warehouse_calendar::Usage>,
 }
 
 fn post_arrival(
@@ -1166,6 +1168,56 @@ fn post_arrival(
         ],
     )
     .map(|n| n == 1)
+}
+
+/// Draws the oldest usable lots first. A shortage posts nothing, so the books never go
+/// negative and the unmet draw stays visible as a rejected posting.
+fn post_usage(
+    tx: &Transaction<'_>,
+    run: &str,
+    reference: &str,
+    usage: &crate::warehouse_calendar::Usage,
+    cursor: i64,
+) -> rusqlite::Result<bool> {
+    let Some(mut open) = parse_quantity(&usage.quantity) else {
+        return Ok(false);
+    };
+    let lots = tx
+        .prepare(
+            "SELECT s.lot,s.quantity-s.rejected FROM stock_inspected_lots s
+             WHERE s.run=?1 AND s.item=?2 AND s.unit=?3 AND s.location=?4
+               AND s.posted_cursor IS NOT NULL AND s.pending=0
+               AND NOT EXISTS(SELECT 1 FROM stock_effective_lot_holds h WHERE h.run=s.run AND h.batch=s.lot)
+             ORDER BY s.posted_cursor,s.lot",
+        )?
+        .query_map(
+            params![run, usage.item_id, usage.unit, usage.location],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut draws = Vec::new();
+    for (lot, sound) in lots {
+        let free = sound - crate::reservations::lot_committed_quantity(tx, run, &lot)?;
+        let take = free.min(open);
+        if take > 0 {
+            draws.push((lot, take));
+            open -= take;
+        }
+        if open == 0 {
+            break;
+        }
+    }
+    if open > 0 {
+        return Ok(false);
+    }
+    for (lot, take) in draws {
+        tx.execute(
+            "INSERT INTO stock_usage_issues (run,usage,lot,location,quantity,cost_center,posted_cursor)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![run, reference, lot, usage.location, take, usage.cost_center, cursor],
+        )?;
+    }
+    Ok(true)
 }
 
 pub(crate) fn project_events(
@@ -1239,6 +1291,13 @@ pub(crate) fn project_events(
             let reference = format!("CAL-T-{key}-{ordinal}");
             record(tick.receipts.len() + ordinal, &reference, &|cursor| {
                 crate::transfers::post_scheduled(tx, run, &reference, transfer, cursor)
+            })?;
+        }
+        let posted = tick.receipts.len() + tick.replenishments.len();
+        for (ordinal, usage) in tick.consumptions.iter().enumerate() {
+            let reference = format!("CAL-U-{key}-{ordinal}");
+            record(posted + ordinal, &reference, &|cursor| {
+                post_usage(tx, run, &reference, usage, cursor)
             })?;
         }
     }
@@ -1347,6 +1406,85 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rejected, 1);
+    }
+
+    #[test]
+    fn scheduled_consumption_draws_oldest_lots_and_rejects_a_shortage() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("usage.sqlite");
+        crate::scenario::Scenarios::new(db.clone(), None).unwrap();
+        let mut connection = Connection::open(db).unwrap();
+        let tx = connection.transaction().unwrap();
+        tx.execute_batch(
+            r#"
+            INSERT INTO scenario_definitions VALUES ('usage',1,'{"warehouse_plan":{}}');
+            INSERT INTO scenario_runs (id,scenario,version,seed) VALUES ('usage','usage',1,'43');
+            INSERT INTO master_items VALUES ('usage','TOOL','each');
+            INSERT INTO master_item_revisions VALUES ('usage','TOOL',1,'Tool','active');
+        "#,
+        )
+        .unwrap();
+        let tick = |cursor, minute, payload| Event {
+            cursor,
+            minute,
+            kind: crate::warehouse_calendar::EVENT.into(),
+            payload,
+        };
+        let receipt = |lot: &str, quantity: &str, nonconforming: bool| {
+            json!({"schedule_id":"TOOL","item_id":"TOOL","lot_id":lot,"location":"RAW-01","quantity":quantity,
+                "unit":"each","planned_minute":1,
+                "source":{"supplier":"SUP","supplier_lot":lot,"nonconforming":nonconforming}})
+        };
+        let usage = |quantity: &str| {
+            json!({"consumptions":[{"schedule_id":"DRAW","item_id":"TOOL","quantity":quantity,"unit":"each",
+                "location":"RAW-01","cost_center":"CC-1"}]})
+        };
+        let events = [
+            // The quarantined lot must never be drawn, even when stock runs short.
+            tick(
+                1,
+                1,
+                json!({"receipts":[receipt("OLD","5",false),receipt("HELD","9",true),receipt("NEW","5",false)]}),
+            ),
+            tick(2, 2, usage("7")),
+            tick(3, 3, usage("4")),
+            tick(4, 4, usage("3")),
+        ];
+        begin_postings(&tx, "usage", 5).unwrap();
+        for _ in 0..2 {
+            project_events(&tx, "usage", &events, 5, Some(false)).unwrap();
+        }
+        finish_postings(&tx, "usage").unwrap();
+        let draws = tx
+            .prepare("SELECT lot,quantity,cost_center FROM stock_usage_issues ORDER BY posted_cursor,rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<(String, i64, String)>>>()
+            .unwrap();
+        let cost = || "CC-1".to_owned();
+        assert_eq!(
+            draws,
+            [
+                ("OLD".to_owned(), 5000, cost()),
+                ("NEW".to_owned(), 2000, cost()),
+                ("NEW".to_owned(), 3000, cost())
+            ]
+        );
+        let statuses = tx
+            .prepare("SELECT status FROM warehouse_event_postings WHERE reference LIKE 'CAL-U-%' ORDER BY event_cursor")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap();
+        assert_eq!(statuses, ["posted", "rejected", "posted"]);
+        assert_eq!(
+            crate::reservations::lot_committed_quantity(&tx, "usage", "NEW").unwrap(),
+            5000
+        );
     }
 
     #[test]

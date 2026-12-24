@@ -189,6 +189,16 @@
 - `receipts` 包含 `schedule_id`、`item_id`、`lot_id`、`quantity`、`unit`、`location` 和 `planned_minute`。外层分钟是实际到货和库龄起点。
 - `receipt_adjustments` 在原计划分钟记录 `cancelled` 或 `delayed`。取消的 `revised_minute` 为空，延期在修订分钟另外产生一条实际到货。两种调整都不产生收货数量。
 - `replenishments` 包含 `transfer_id`、`item_id`、`lot_id`、`quantity`、`unit` 及起讫库位。当同一分钟同时出现到货与到期补货时，Mock 投影可先处理到货，再校验补货是否能过账。定时事实只证明补货到期，库存、预留与隔离由 Mock 联调确认。 [Mock MES 投影 #346](https://github.com/Grant-Huang/MOM-MCP/issues/346)
+- `consumptions` 是没有工单的间接物料领用（刀具、轴承、包材），包含 `schedule_id`、`item_id`、`quantity`、`unit`、`location` 和 `cost_center`。
+
+间接物料领用在 `warehouse_calendar.consumptions` 登记，写法与到货计划相近，另须写明成本中心：
+
+```json
+{"TOOL-DAILY": {"item_id": "WA-TOOL", "quantity": "40", "unit": "each", "location": "RAW-02",
+  "cost_center": "MACHINING", "first_day": 0, "last_day": 6, "every_days": 1, "minute_of_day": 1000}}
+```
+
+过账时先用最早入库的合格批次，不动待检和冻结批次。可用量不足时整笔拒绝，过账状态记为 `rejected`，不产生负库存。领用计入收发存的 `issued` 与 `consumption`，因此进入周转、ABC、安全库存和再订货点。它没有工单，不出现在按工单的发料明细、齐套和批次追溯里。领用过的批次不能整批移库，也不能冲销收货。
 
 日历事实可由受信控制端及离线预热的本地档案读取。绑定只读连接的公开范围继续依赖专项会签。既有 `receipt_arrival` 和 `arrival_lot_sizes` 保留原处理路径。回滚时新运行选择没有 `warehouse_calendar` 的场景版本，已有运行使用冻结定义。首期盘点水位使用已提交分钟，水位触发的补货在后续切片处理。
 

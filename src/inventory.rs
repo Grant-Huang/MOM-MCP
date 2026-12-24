@@ -807,7 +807,8 @@ fn stock_totals(
         "WITH positions AS (
             SELECT s.quantity-s.rejected-COALESCE((SELECT SUM(x.quantity-COALESCE(t.quantity,0)) FROM stock_reservations x
              LEFT JOIN stock_effective_return_totals t ON t.run=x.run AND t.reservation=x.reservation
-             WHERE x.run=s.run AND x.lot=s.lot AND x.status='issued'),0) AS on_hand,
+             WHERE x.run=s.run AND x.lot=s.lot AND x.status='issued'),0)
+             -COALESCE((SELECT SUM(u.quantity) FROM stock_usage_issues u WHERE u.run=s.run AND u.lot=s.lot),0) AS on_hand,
             s.pending,
             COALESCE((SELECT SUM(x.quantity) FROM stock_reservations x
              WHERE x.run=s.run AND x.lot=s.lot AND x.status IN ('reserved','picked')),0) AS reserved,

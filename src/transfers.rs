@@ -434,7 +434,8 @@ fn reverse(
     let dependent: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM stock_transfers WHERE run=?1 AND lot IN (?2,?4) AND posted_cursor>?3)
          OR EXISTS(SELECT 1 FROM stock_operation_issues i JOIN stock_reservations r
-             ON r.run=i.run AND r.reservation=i.reservation WHERE i.run=?1 AND r.lot IN (?2,?4) AND i.issued_cursor>?3)",
+             ON r.run=i.run AND r.reservation=i.reservation WHERE i.run=?1 AND r.lot IN (?2,?4) AND i.issued_cursor>?3)
+         OR EXISTS(SELECT 1 FROM stock_usage_issues WHERE run=?1 AND lot IN (?2,?4) AND posted_cursor>?3)",
         params![run,lot,posted,child], |row| row.get(0),
     )?;
     if dependent {
@@ -474,7 +475,8 @@ fn transferable_quantity(
             EXISTS(SELECT 1 FROM stock_effective_lot_holds h WHERE h.run=s.run AND h.batch=s.lot),
             EXISTS(SELECT 1 FROM stock_reservations r LEFT JOIN stock_effective_return_totals t ON t.run=r.run AND t.reservation=r.reservation
                 WHERE r.run=s.run AND r.lot=s.lot AND (r.status IN ('reserved','picked')
-                    OR (r.status='issued' AND r.quantity>COALESCE(t.quantity,0)))),s.rejected
+                    OR (r.status='issued' AND r.quantity>COALESCE(t.quantity,0))))
+                OR EXISTS(SELECT 1 FROM stock_usage_issues u WHERE u.run=s.run AND u.lot=s.lot),s.rejected
         FROM stock_inspected_lots s
         WHERE s.run=?1 AND s.lot=?2",
         params![run,lot],|row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,

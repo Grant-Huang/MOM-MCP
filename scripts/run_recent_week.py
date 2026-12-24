@@ -69,6 +69,13 @@ def purchase(item, quantity, every, minute, days, supplier, lead, first, delay, 
     }
 
 
+def usage(item, quantity, every, minute, days, cost_center):
+    return {
+        "item_id": item, "quantity": str(quantity), "unit": "each", "location": "RAW-02", "cost_center": cost_center,
+        "first_day": 0, "last_day": days - 1, "every_days": every, "minute_of_day": minute,
+    }
+
+
 def definition(start, days):
     """The five-domain fixture with a week of losses, defects, receipts, counts and shift plans."""
     d = template()
@@ -167,6 +174,13 @@ def definition(start, days):
                     },
                 },
                 "WA-PART": {"unit": "each", "unit_cost_minor": 9800},
+                **{
+                    item: {
+                        "unit": "each", "unit_cost_minor": cost,
+                        "replenishment": {"lead_minutes": DAY, "lead_deviation_minutes": 240, "service_level_bp": 9500},
+                    }
+                    for item, cost in (("WA-TOOL", 4500), ("WA-BEARING", 820), ("WA-PACK", 150))
+                },
             },
         },
     }
@@ -183,6 +197,15 @@ def definition(start, days):
             "PACK": packaging,
         },
         "replenishments": {},
+        # Indirect material has no work order: a steady daily draw plus a periodic extra one.
+        "consumptions": {
+            "TOOL-DAILY": usage("WA-TOOL", 40, 1, 1000, days, "MACHINING"),
+            "TOOL-EXTRA": usage("WA-TOOL", 20, 3, 1010, days, "MACHINING"),
+            "BEARING-DAILY": usage("WA-BEARING", 220, 1, 1020, days, "ASSEMBLY"),
+            "BEARING-EXTRA": usage("WA-BEARING", 60, 2, 1030, days, "ASSEMBLY"),
+            "PACK-DAILY": usage("WA-PACK", 360, 1, 1040, days, "SHIPPING"),
+            "PACK-EXTRA": usage("WA-PACK", 80, 2, 1050, days, "SHIPPING"),
+        },
     }
 
     points = [
@@ -351,6 +374,8 @@ def verify(binary):
         random_failure_delay=normal(40, 5, 30), repair_delay=normal(20, 2, 15)
     )
     d["warehouse_calendar"]["receipts"]["PACK"]["minute_of_day"] = 60
+    d["warehouse_calendar"]["consumptions"]["PACK-DAILY"]["minute_of_day"] = 120
+    d["warehouse_calendar"]["consumptions"]["TOOL-DAILY"]["minute_of_day"] = 120  # nothing has arrived yet
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
         run, repairs = build(binary, folder, d, start.strftime("%Y-%m-%dT%H:%M:%SZ"), 240, progress=False)
@@ -360,8 +385,12 @@ def verify(binary):
 
         with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
             stock = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-PACK"})
-        delivered = [row["available"] for row in stock["data"]["items"]]
-        require(delivered == ["500"], ("scheduled delivery did not reach usable stock", stock))
+            tools = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-TOOL"})
+        rows = stock["data"]["items"]
+        delivered = [(row["received"], row["consumption"], row["available"], row["book_reconciled"]) for row in rows]
+        require(delivered == [("500", "360", "140", True)], ("delivery or scheduled draw is not on the books", stock))
+        # The tool draw came before any delivery: it must leave no movement, not a negative balance.
+        require(not any(row["consumption"] not in (None, "0") for row in tools["data"]["items"]), tools)
 
         def states():
             with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):

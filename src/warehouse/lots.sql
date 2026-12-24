@@ -5,7 +5,7 @@ WITH lot_positions AS (
             FROM stock_reservations r
             LEFT JOIN stock_effective_return_totals t ON t.run=r.run AND t.reservation=r.reservation
             WHERE r.run=s.run AND r.lot=s.lot AND r.status='issued'
-        ),0) AS on_hand,
+        ),0)-COALESCE((SELECT SUM(u.quantity) FROM stock_usage_issues u WHERE u.run=s.run AND u.lot=s.lot),0) AS on_hand,
         s.pending,
         COALESCE((SELECT SUM(r.quantity) FROM stock_reservations r
             WHERE r.run=s.run AND r.lot=s.lot AND r.status IN ('reserved','picked')),0) AS reserved,

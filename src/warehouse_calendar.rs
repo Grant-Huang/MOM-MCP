@@ -1,4 +1,4 @@
-//! Trusted arrival and replenishment facts scheduled on the DES clock.
+//! Trusted arrival, replenishment and indirect consumption facts scheduled on the DES clock.
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -22,6 +22,24 @@ pub(crate) struct Calendar {
     receipts: BTreeMap<String, Receipt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     replenishments: BTreeMap<String, Replenishment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    consumptions: BTreeMap<String, Consumption>,
+}
+
+/// Indirect material drawn by a cost center on fixed days, without a work order.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Consumption {
+    item_id: String,
+    quantity: String,
+    unit: String,
+    location: String,
+    cost_center: String,
+    first_day: u32,
+    last_day: u32,
+    #[serde(default = "daily")]
+    every_days: u32,
+    minute_of_day: u16,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -97,6 +115,8 @@ struct Tick {
     receipts: Vec<Arrival>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     replenishments: Vec<Transfer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    consumptions: Vec<Usage>,
 }
 
 #[derive(Serialize)]
@@ -129,6 +149,16 @@ pub(crate) struct Transfer {
     pub(crate) unit: String,
     pub(crate) from_location: String,
     pub(crate) to_location: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Usage {
+    pub(crate) schedule_id: String,
+    pub(crate) item_id: String,
+    pub(crate) quantity: String,
+    pub(crate) unit: String,
+    pub(crate) location: String,
+    pub(crate) cost_center: String,
 }
 
 impl Arrival {
@@ -171,7 +201,9 @@ impl Calendar {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
-            !self.receipts.is_empty() || !self.replenishments.is_empty(),
+            !self.receipts.is_empty()
+                || !self.replenishments.is_empty()
+                || !self.consumptions.is_empty(),
             "warehouse calendar requires at least one schedule"
         );
         let mut total = self.replenishments.len() as u64;
@@ -224,6 +256,19 @@ impl Calendar {
                     total += 1;
                 }
             }
+        }
+        for (id, usage) in &self.consumptions {
+            validate_item(&usage.item_id, &usage.unit, &usage.quantity)?;
+            ensure!(
+                identifier(id)
+                    && identifier(&usage.location)
+                    && identifier(&usage.cost_center)
+                    && usage.first_day <= usage.last_day
+                    && usage.every_days > 0
+                    && u64::from(usage.minute_of_day) < DAY_MINUTES,
+                "invalid consumption schedule {id}"
+            );
+            total += u64::from((usage.last_day - usage.first_day) / usage.every_days) + 1;
         }
         ensure!(
             total <= MAX_FACTS,
@@ -330,6 +375,19 @@ impl Calendar {
                 from_location: transfer.from_location.clone(),
                 to_location: transfer.to_location.clone(),
             });
+        }
+        for (id, usage) in &self.consumptions {
+            for day in (usage.first_day..=usage.last_day).step_by(usage.every_days as usize) {
+                let at = minute(day, usage.minute_of_day);
+                ticks.entry(at).or_default().consumptions.push(Usage {
+                    schedule_id: id.clone(),
+                    item_id: usage.item_id.clone(),
+                    quantity: usage.quantity.clone(),
+                    unit: usage.unit.clone(),
+                    location: usage.location.clone(),
+                    cost_center: usage.cost_center.clone(),
+                });
+            }
         }
         ticks.into_iter().map(|(minutes, tick)| Candidate::After {
             kind: EVENT.into(),

@@ -20100,6 +20100,22 @@ async fn p25_38_warehouse_calendar_replays_receipts_and_due_replenishment() {
             "{field}"
         );
     }
+    for (field, value) in [
+        ("quantity", json!("0")),
+        ("cost_center", json!("")),
+        ("every_days", json!(0)),
+        ("minute_of_day", json!(1440)),
+        ("first_day", json!(3)),
+    ] {
+        let mut invalid = definition.clone();
+        invalid["warehouse_calendar"]["consumptions"] = json!({"DRAW":{"item_id":"STEEL","quantity":"1",
+            "unit":"each","location":"RAW-01","cost_center":"MACHINING","first_day":0,"last_day":2,"minute_of_day":45}});
+        invalid["warehouse_calendar"]["consumptions"]["DRAW"][field] = value;
+        assert!(
+            !register_definition(&db, invalid).status.success(),
+            "{field}"
+        );
+    }
     let mut invalid = definition.clone();
     invalid["warehouse_calendar"]["replenishments"]["LINE-FILL-0"]["to_location"] = json!("RAW-01");
     assert!(!register_definition(&db, invalid).status.success());
