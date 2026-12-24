@@ -655,6 +655,8 @@ pub struct Setup {
     pub raw_receipt_quantity: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival_lot_sizes: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_mix: Option<crate::product_mix::ProductMix>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_start_arrivals: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -699,6 +701,10 @@ impl Setup {
             self.arrival_lot_sizes
                 [(cursor.saturating_sub(1) % self.arrival_lot_sizes.len() as u64) as usize]
         })
+    }
+
+    fn product(&self, id: &str) -> Option<(&str, &crate::product_mix::Product)> {
+        self.product_mix.as_ref()?.of(id)
     }
 
     pub(crate) fn equipment_asset(&self) -> &str {
@@ -1018,7 +1024,7 @@ pub(crate) fn preheat_state(
     })
 }
 
-fn arrival_sequence(id: &str) -> Option<u64> {
+pub(crate) fn arrival_sequence(id: &str) -> Option<u64> {
     id.strip_prefix(crate::scenario::ARRIVAL_ORDER_PREFIX)?
         .parse()
         .ok()
@@ -1306,12 +1312,19 @@ pub(crate) fn project_operation_starts(
             }
         }
         if next == cursor + 4 {
-            if let Some(duration) = setup.machining_duration_minutes {
+            let product = setup.product(&id).map(|(_, product)| product);
+            if let Some(duration) = product
+                .and_then(|product| product.machining_duration_minutes)
+                .or(setup.machining_duration_minutes)
+            {
                 state
                     .machining_minutes_remaining
                     .insert(id.clone(), duration);
             }
-            if let Some(duration) = setup.assembly_duration_minutes {
+            if let Some(duration) = product
+                .and_then(|product| product.assembly_duration_minutes)
+                .or(setup.assembly_duration_minutes)
+            {
                 state
                     .assembly_minutes_remaining
                     .insert(id.clone(), duration);
@@ -1806,6 +1819,9 @@ fn post_inspected_output(
         tx,
         run,
         id,
+        setup
+            .product(id)
+            .map_or(inspection.item_id.as_str(), |(item, _)| item),
         inspection,
         &state.orders[id].units,
         cursor,

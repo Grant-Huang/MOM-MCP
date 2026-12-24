@@ -126,7 +126,10 @@ impl Config {
             anyhow::ensure!(
                 !setup
                     .and_then(|s| s.automatic_inspection.as_ref())
-                    .is_some_and(|i| i.item_id == raw.item_id),
+                    .is_some_and(|i| i.item_id == raw.item_id)
+                    && !setup
+                        .and_then(|s| s.product_mix.as_ref())
+                        .is_some_and(|mix| mix.contains(&raw.item_id)),
                 "legacy raw material and finished output must be different items"
             );
         }

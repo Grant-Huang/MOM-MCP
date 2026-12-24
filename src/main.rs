@@ -25,6 +25,7 @@ mod planning_facts;
 mod probe;
 mod process_sampling;
 mod process_series;
+mod product_mix;
 mod production_flow;
 mod production_settings;
 mod quality;

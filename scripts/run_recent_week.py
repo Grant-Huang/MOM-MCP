@@ -30,7 +30,7 @@ SITE = "SITE-A"
 SITE_ZONE = ZoneInfo("America/Vancouver")
 SEED = 43
 DAY = 1440
-ITEMS = ["WA-RAW", "WA-PART", "WA-TOOL", "WA-BEARING", "WA-PACK"]
+ITEMS = ["WA-RAW", "WA-PART", "WA-HOUSING", "WA-TOOL", "WA-BEARING", "WA-PACK"]
 # Supplier deliveries post only against an active item revision.
 PURCHASED = ["WA-TOOL", "WA-BEARING", "WA-PACK"]
 SHIFTS = [("A", "06:00", "14:00"), ("B", "14:00", "22:00")]
@@ -89,6 +89,14 @@ def definition(start, days):
     plant.update(
         initial_stock=3400, raw_receipt_quantity=200,
         machining_duration_minutes=135, assembly_duration_minutes=9,
+        # Two families on one route: about a third of the orders are housings with a longer assembly.
+        product_mix={
+            "products": {
+                "WA-PART": {"family": "SHAFT"},
+                "WA-HOUSING": {"family": "HOUSING", "assembly_duration_minutes": 24},
+            },
+            "sequence": ["WA-PART", "WA-PART", "WA-HOUSING"],
+        },
     )
     plant["automatic_inspection"].update(
         duration_minutes=6, reject_every=9,
@@ -128,7 +136,7 @@ def definition(start, days):
         for i, mill in enumerate(mills)
     }
     devices["VMC-02"]["changeovers"] = daily(
-        days, 240, 285, from_part="PART-A", to_part="PART-B",
+        days, 240, 285, from_part="WA-PART", to_part="WA-HOUSING",
         external_minutes=15,  # fetching tools and fixtures: done during the stop, but could be done before it
     )
     d["equipment_facts"] = {"devices": devices}
@@ -150,7 +158,7 @@ def definition(start, days):
         "shift_capacity": [
             {
                 "line": "LINE-A", "shift": f"WA-VMC-{name}", "local_date": str(first_date + timedelta(days=k)),
-                "product": "WA-PART", "routing_version": "route-1", "demand_quantity": 140,
+                "product": "WA-PART", "routing_version": "route-1", "demand_quantity": 95,
                 "plan_version": "PLAN-1", "processes": [{"id": "machining", "mode": machining}],
             }
             for k in range(days + 1) for name, _, _ in SHIFTS
@@ -164,7 +172,7 @@ def definition(start, days):
             {"count_id": f"RAW-COUNT-{k + 1}", "key": raw, "minute": (k + 1) * DAY - 60, "counted": "0"}
             for k in range(days)
         ],
-        "item_categories": dict(zip(ITEMS, ["raw", "finished", "tooling", "component", "packaging"])),
+        "item_categories": dict(zip(ITEMS, ["raw", "finished", "finished", "tooling", "component", "packaging"])),
         "quantity_abc": {"a_through": 0.7, "b_through": 0.9},
         # Simulated terms: two days to replenish, give or take half a day, at a 95% cycle service level.
         "stock_policy": {
@@ -177,6 +185,7 @@ def definition(start, days):
                     },
                 },
                 "WA-PART": {"unit": "each", "unit_cost_minor": 9800},
+                "WA-HOUSING": {"unit": "each", "unit_cost_minor": 12600},
                 **{
                     item: {
                         "unit": "each", "unit_cost_minor": cost,
@@ -389,6 +398,11 @@ def verify(binary):
         with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
             stock = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-PACK"})
             tools = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-TOOL"})
+            stream = query(call, "mes.lean.read_value_stream", {})["data"]
+        # Every order in the sample carries a product. Four hours may still pass without a housing.
+        families = stream["product_families"]
+        require(len(families) == 2 and "product_family" not in stream["gaps"], stream["gaps"])
+        require(sum(row["order_count"] for row in families) == len(stream["orders"]) > 0, families)
         rows = stock["data"]["items"]
         delivered = [(row["received"], row["consumption"], row["available"], row["book_reconciled"]) for row in rows]
         require(delivered == [("500", "360", "140", True)], ("delivery or scheduled draw is not on the books", stock))
