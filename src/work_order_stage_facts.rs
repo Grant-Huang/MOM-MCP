@@ -19,6 +19,8 @@ pub(crate) enum Stage {
     Processing,
     WaitingQuality,
     Rework,
+    /// On the way to the work center of the next operation.
+    Handling,
 }
 
 impl Stage {
@@ -29,7 +31,25 @@ impl Stage {
             Self::Processing => "processing",
             Self::WaitingQuality => "waiting_quality",
             Self::Rework => "rework",
+            Self::Handling => "handling",
         }
+    }
+
+    pub(crate) const ALL: [Self; 6] = [
+        Self::WaitingMaterial,
+        Self::WaitingEquipment,
+        Self::Processing,
+        Self::WaitingQuality,
+        Self::Rework,
+        Self::Handling,
+    ];
+
+    /// The recorded stage name, or nothing for a name this version does not know.
+    pub(crate) fn known(name: &str) -> Option<&'static str> {
+        Self::ALL
+            .iter()
+            .map(|stage| stage.as_str())
+            .find(|known| *known == name)
     }
 }
 

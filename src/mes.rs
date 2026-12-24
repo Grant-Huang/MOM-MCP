@@ -657,6 +657,9 @@ pub struct Setup {
     pub arrival_lot_sizes: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_mix: Option<crate::product_mix::ProductMix>,
+    /// Minutes to carry a finished lot to the work center of the next operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handling: Option<Handling>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_start_arrivals: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -689,6 +692,13 @@ pub struct Setup {
     pub operation_genealogy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_centers: Option<[String; 3]>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handling {
+    pub to_assembly_minutes: u64,
+    pub to_inspection_minutes: u64,
 }
 
 impl Setup {
@@ -749,6 +759,9 @@ struct Order {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_centers: Option<[String; 3]>,
     step: usize,
+    /// Minute the lot reaches the work center of its current operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arrives_at: Option<u64>,
     phase: Phase,
     batch: Option<String>,
     units: Vec<String>,
@@ -761,6 +774,13 @@ pub(crate) struct ToolSetup {
     tool_id: String,
     reason: String,
     cursor: i64,
+}
+
+impl Order {
+    /// A lot dispatched by hand before it arrives counts as delivered.
+    fn in_transit(&self, minute: u64) -> bool {
+        self.phase == Phase::Ready && self.arrives_at.is_some_and(|arrival| minute < arrival)
+    }
 }
 
 fn tool_setup_schema() -> Value {
@@ -1169,7 +1189,10 @@ pub(crate) fn project_operation_starts(
             .keys()
             .filter(|id| {
                 let order = &state.orders[*id];
-                order.phase == Phase::Ready && order.step == step && order.hold_reason.is_none()
+                order.phase == Phase::Ready
+                    && order.step == step
+                    && order.hold_reason.is_none()
+                    && !order.in_transit(minute as u64)
             })
             .filter_map(|id| {
                 Some((
@@ -1591,6 +1614,14 @@ pub(crate) fn project_operation_completions(
                 ROUTE[step]
             );
             cursor += 1;
+            if let Some(handling) = &setup.handling {
+                let minutes = if step == 0 {
+                    handling.to_assembly_minutes
+                } else {
+                    handling.to_inspection_minutes
+                };
+                state.orders.get_mut(&id).unwrap().arrives_at = Some(minute as u64 + minutes);
+            }
         }
         for entry in &mut state.ledger[ledger_start..] {
             entry["work_order"] = json!(id);
@@ -1932,6 +1963,7 @@ pub(crate) fn work_order_stages(
     run: &str,
     setup: &Setup,
     orders: &[String],
+    minute: u64,
     off_shift: &impl Fn(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<BTreeMap<String, crate::work_order_stage_facts::Observation>> {
     use crate::work_order_stage_facts::{Observation, Stage};
@@ -1955,6 +1987,8 @@ pub(crate) fn work_order_stages(
         // current operation determines when the order actually reaches inspection.
         let stage = if state.automatic_rework.contains_key(id) {
             Some(Stage::Rework)
+        } else if !quality_blocked && order.in_transit(minute) {
+            Some(Stage::Handling)
         } else if quality_blocked
             || (order.step == 2
                 && matches!(

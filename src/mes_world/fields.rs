@@ -1025,6 +1025,7 @@ fn stage_totals(fields: &mut Fields, prefix: &str, kind: Kind) {
             ("waiting_equipment", kind, "等待设备"),
             ("waiting_quality", kind, "待检"),
             ("rework", kind, "返工"),
+            ("handling", kind, "工序间搬运"),
         ],
         "当前窗口没有此阶段记录，键省略",
     );

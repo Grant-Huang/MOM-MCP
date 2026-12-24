@@ -37,17 +37,7 @@ fn current_stage(events: &[mom_des::Event], work_order: &str) -> Option<&'static
         if event.payload["work_order"].as_str() != Some(work_order) {
             continue;
         }
-        stage = event.payload["stage"].as_str().and_then(|value| {
-            [
-                Stage::WaitingMaterial.as_str(),
-                Stage::WaitingEquipment.as_str(),
-                Stage::Processing.as_str(),
-                Stage::WaitingQuality.as_str(),
-                Stage::Rework.as_str(),
-            ]
-            .into_iter()
-            .find(|known| *known == value)
-        });
+        stage = event.payload["stage"].as_str().and_then(Stage::known);
     }
     stage
 }
@@ -532,6 +522,7 @@ impl Run<'_> {
                     Some("waiting_quality") => Some("quality"),
                     Some("rework") => Some("rework"),
                     Some("processing") => Some("processing"),
+                    Some("handling") => Some("handling"),
                     None if open && order.phase == "running" => Some("processing"),
                     _ => None,
                 },

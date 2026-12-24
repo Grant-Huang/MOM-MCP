@@ -380,17 +380,7 @@ impl Run<'_> {
                 open.until = event.minute;
                 intervals.push(open);
             }
-            let stage = event.payload["stage"].as_str().and_then(|stage| {
-                [
-                    Stage::WaitingMaterial.as_str(),
-                    Stage::WaitingEquipment.as_str(),
-                    Stage::Processing.as_str(),
-                    Stage::WaitingQuality.as_str(),
-                    Stage::Rework.as_str(),
-                ]
-                .into_iter()
-                .find(|known| *known == stage)
-            });
+            let stage = event.payload["stage"].as_str().and_then(Stage::known);
             current = Some(Interval {
                 stage,
                 work_center: event.payload["work_center"].as_str().map(str::to_owned),
