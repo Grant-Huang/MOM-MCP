@@ -398,10 +398,11 @@ def verify(binary):
         with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
             stock = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-PACK"})
             tools = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-TOOL"})
-            stream = query(call, "mes.lean.read_value_stream")["data"]
-        # Every order in the sample carries a product, so both families can be compared.
-        require(all(row["order_count"] for row in stream["product_families"]), stream["product_families"])
-        require(len(stream["product_families"]) == 2 and "product_family" not in stream["gaps"], stream["gaps"])
+            stream = query(call, "mes.lean.read_value_stream", {})["data"]
+        # Every order in the sample carries a product. Four hours may still pass without a housing.
+        families = stream["product_families"]
+        require(len(families) == 2 and "product_family" not in stream["gaps"], stream["gaps"])
+        require(sum(row["order_count"] for row in families) == len(stream["orders"]) > 0, families)
         rows = stock["data"]["items"]
         delivered = [(row["received"], row["consumption"], row["available"], row["book_reconciled"]) for row in rows]
         require(delivered == [("500", "360", "140", True)], ("delivery or scheduled draw is not on the books", stock))
