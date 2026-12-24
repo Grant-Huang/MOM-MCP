@@ -156,6 +156,19 @@ def definition(start, days):
         ],
         "item_categories": dict(zip(ITEMS, ["raw", "finished", "tooling", "component", "packaging"])),
         "quantity_abc": {"a_through": 0.7, "b_through": 0.9},
+        # Simulated terms: two days to replenish, give or take half a day, at a 95% cycle service level.
+        "stock_policy": {
+            "currency": "CNY",
+            "items": {
+                "WA-RAW": {
+                    "unit": "each", "unit_cost_minor": 3600,
+                    "replenishment": {
+                        "lead_minutes": 2 * DAY, "lead_deviation_minutes": DAY // 2, "service_level_bp": 9500,
+                    },
+                },
+                "WA-PART": {"unit": "each", "unit_cost_minor": 9800},
+            },
+        },
     }
     packaging = {
         "item_id": "WA-PACK", "quantity": "500", "unit": "each", "location": "RAW-02",

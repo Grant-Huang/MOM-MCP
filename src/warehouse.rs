@@ -72,6 +72,8 @@ pub(crate) struct Config {
     pub item_categories: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantity_abc: Option<QuantityAbcThresholds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_policy: Option<crate::stock_policy::StockPolicy>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -79,6 +81,12 @@ pub(crate) struct Config {
 pub(crate) struct QuantityAbcThresholds {
     pub a_through: f64,
     pub b_through: f64,
+}
+
+impl QuantityAbcThresholds {
+    pub(crate) fn valid(self) -> bool {
+        self.a_through > 0.0 && self.b_through > self.a_through && self.b_through < 1.0
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,12 +137,10 @@ impl Config {
             );
         }
         if let Some(thresholds) = self.quantity_abc {
-            anyhow::ensure!(
-                thresholds.a_through > 0.0
-                    && thresholds.b_through > thresholds.a_through
-                    && thresholds.b_through < 1.0,
-                "invalid quantity ABC thresholds"
-            );
+            anyhow::ensure!(thresholds.valid(), "invalid quantity ABC thresholds");
+        }
+        if let Some(policy) = &self.stock_policy {
+            policy.validate()?;
         }
         let mut counts = BTreeSet::new();
         for count in &self.cycle_counts {
@@ -1301,6 +1307,7 @@ mod tests {
             cycle_counts: vec![],
             item_categories: BTreeMap::new(),
             quantity_abc: None,
+            stock_policy: None,
         };
         let run = Run {
             id: "warehouse",

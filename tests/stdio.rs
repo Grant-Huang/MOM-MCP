@@ -26788,6 +26788,23 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     )
     .await;
     assert_eq!(boundary["ok"], true, "{boundary}");
+    let measured = &boundary["data"]["measured"];
+    let excluded: u64 = measured["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["equipment_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(
+        measured["equipment_count"].as_u64().unwrap() + excluded,
+        measured["total_equipment_count"].as_u64().unwrap(),
+        "{measured}"
+    );
+    assert_eq!(
+        measured["total_equipment_count"],
+        boundary["data"]["items"].as_array().unwrap().len(),
+        "{measured}"
+    );
     for invalid in [
         json!({"micro_stop_threshold_minutes": 0}),
         json!({"threshold_version": "版".repeat(65)}),
@@ -31762,6 +31779,7 @@ async fn p25_81_quantity_abc_keeps_comparable_groups_and_unknown_amount() {
         json!({"from_minute":0,"to_minute":8})
     );
     assert!(first["data"]["amount_abc"].is_null());
+    assert!(first["data"]["stock_policy"].is_null());
     let again = call(
         &enabled,
         "world.query",
@@ -31835,6 +31853,86 @@ async fn p25_81_quantity_abc_keeps_comparable_groups_and_unknown_amount() {
             .any(|gap| gap == "quantity_abc_category_unmapped"),
         "{unmapped}"
     );
+}
+
+#[tokio::test]
+async fn p25_85_stock_policy_reports_amounts_and_reasons_without_estimating() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("stock-policy.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-stock-policy");
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"},
+        "stock_policy":{"currency":"CNY","items":{"WA-RAW":{"unit":"each","unit_cost_minor":3600,
+            "replenishment":{"lead_minutes":2880,"service_level_bp":9500}}}}
+    });
+    let mut invalid = definition.clone();
+    invalid["warehouse_plan"]["stock_policy"]["items"]["WA-RAW"]["replenishment"]["service_level_bp"] =
+        json!(9400);
+    let invalid_db = directory.path().join("invalid.sqlite");
+    assert!(!register_definition(&invalid_db, invalid).status.success());
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-stock-policy").await;
+    for minute in 1..=8 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let reader = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-inventory-operations"]].concat(),
+    )
+    .await;
+    let answer = call(
+        &reader,
+        "world.query",
+        json!({"operation":"mes.warehouse.read_inventory_operations","arguments":{}}),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let data = &answer["data"];
+    // Eight minutes of history cannot support a safety stock.
+    let line = &data["stock_policy"]["items"][0];
+    assert_eq!(data["stock_policy"]["version"], "stock_policy@1");
+    assert_eq!(line["service_level"], 0.95);
+    assert!(line["safety_stock"].is_null(), "{line}");
+    assert_ne!(line["status"], "calculated");
+    let raw = data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["item_id"] == "WA-RAW")
+        .unwrap();
+    assert_eq!(raw["safety_stock"]["status"], line["status"]);
+    assert_eq!(raw["cost_status"], "registered_unit_cost");
+    assert_eq!(raw["amount_turnover"], raw["physical_turnover"]);
+    assert_eq!(data["amount_abc"]["currency"], "CNY");
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
 }
 
 #[tokio::test]

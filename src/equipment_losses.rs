@@ -1,5 +1,7 @@
 //! OEE factors, classified losses and unrecovered equipment evidence.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -188,6 +190,76 @@ pub(crate) fn compose_device(
     })
 }
 
+/// Pooled OEE over the devices whose evidence is complete, with what was left out and why.
+/// A monitored device that made nothing stays in with zero output: dropping it would
+/// overstate the result. This is never the figure for the whole site or line.
+fn measured<'a>(devices: impl Iterator<Item = &'a Value>) -> Value {
+    let (mut planned, mut operating, mut inspected, mut passed) = (0, 0, 0, 0);
+    let (mut ideal, mut count, mut all) = (0.0, 0_u64, 0_u64);
+    let mut every_planned = Some(0);
+    let mut excluded = BTreeMap::<&str, u64>::new();
+    for device in devices {
+        all += 1;
+        let figures = &device["efficiency"];
+        let device_planned = figures["planned_minutes"].as_u64();
+        every_planned = every_planned
+            .zip(device_planned)
+            .map(|(sum, minutes)| sum + minutes);
+        let nothing_made = device["output"]["completed_quantity"] == 0;
+        let seconds = figures["ideal_production_seconds"]
+            .as_f64()
+            .or_else(|| nothing_made.then_some(0.0));
+        let (device_planned, device_operating, seconds) = match (
+            device_planned,
+            figures["operating_minutes"].as_u64(),
+            seconds,
+        ) {
+            (None, _, _) => {
+                *excluded.entry("no_planned_calendar").or_default() += 1;
+                continue;
+            }
+            (_, None, _) => {
+                *excluded.entry("no_state_history").or_default() += 1;
+                continue;
+            }
+            (_, _, None) => {
+                *excluded.entry("no_standard_time").or_default() += 1;
+                continue;
+            }
+            (Some(planned), Some(operating), Some(seconds)) => (planned, operating, seconds),
+        };
+        count += 1;
+        planned += device_planned;
+        operating += device_operating;
+        ideal += seconds;
+        inspected += figures["inspected_quantity"].as_u64().unwrap_or(0);
+        passed += figures["first_pass_quantity"].as_u64().unwrap_or(0);
+    }
+    let ratio = |top: f64, bottom: f64| (bottom > 0.0).then(|| top / bottom);
+    let availability = ratio(operating as f64, planned as f64);
+    let performance = ratio(ideal, operating as f64 * 60.0);
+    let quality = ratio(passed as f64, inspected as f64);
+    json!({
+        "basis": "pooled_devices_with_complete_evidence",
+        "equipment_count": count,
+        "total_equipment_count": all,
+        "planned_minutes_share": every_planned
+            .and_then(|minutes| ratio(planned as f64, minutes as f64)),
+        "excluded": excluded.iter()
+            .map(|(reason, count)| json!({"reason": reason, "equipment_count": count}))
+            .collect::<Vec<_>>(),
+        "planned_minutes": planned,
+        "operating_minutes": operating,
+        "ideal_production_seconds": ideal,
+        "inspected_quantity": inspected,
+        "first_pass_quantity": passed,
+        "availability": availability,
+        "performance": performance,
+        "quality": quality,
+        "oee": availability.zip(performance).zip(quality).map(|((a, p), q)| oee(a, p, q)),
+    })
+}
+
 pub(crate) fn compose(
     overview: &Value,
     from: u64,
@@ -196,16 +268,21 @@ pub(crate) fn compose(
     micro_stop_threshold: Option<u64>,
     threshold_version: Option<&str>,
 ) -> Value {
-    let items = overview["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| equipment_id.is_none_or(|id| item["equipment_id"] == id))
+    let selected = || {
+        overview["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| equipment_id.is_none_or(|id| item["equipment_id"] == id))
+    };
+    let items = selected()
         .map(|item| compose_device(item, from, to, micro_stop_threshold, threshold_version))
         .collect::<Vec<_>>();
     json!({
         "from_minute": from,
         "to_minute": to,
+        // A partial device page cannot support a pooled figure or a device total.
+        "measured": overview["next_cursor"].is_null().then(|| measured(selected())),
         "items": items,
         "weighting": "standard_time",
         "predictive_maintenance": {
@@ -218,6 +295,39 @@ pub(crate) fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_oee_keeps_idle_devices_and_accounts_for_every_other_one() {
+        let device = |completed: u64, planned: Value, operating: Value, ideal: Value| {
+            json!({"efficiency":{"planned_minutes":planned,"operating_minutes":operating,
+                "ideal_production_seconds":ideal,"inspected_quantity":completed,
+                "first_pass_quantity":completed * 9 / 10},"output":{"completed_quantity":completed}})
+        };
+        let devices = [
+            device(10, json!(100), json!(80), json!(3600.0)),
+            device(0, json!(100), json!(0), Value::Null),
+            device(0, json!(100), Value::Null, Value::Null),
+            device(10, json!(100), json!(50), Value::Null),
+        ];
+        // Availability 80/200, performance 3600/4800, quality 9/10.
+        let result = measured(devices.iter());
+        assert!(
+            (result["oee"].as_f64().unwrap() - 0.27).abs() < 1e-12,
+            "{result}"
+        );
+        assert_eq!(result["equipment_count"], 2);
+        assert_eq!(result["total_equipment_count"], 4);
+        assert_eq!(result["planned_minutes_share"], 0.5);
+        assert_eq!(
+            result["excluded"],
+            json!([{"reason":"no_standard_time","equipment_count":1},
+                {"reason":"no_state_history","equipment_count":1}])
+        );
+        let unplanned = [device(1, Value::Null, json!(5), json!(1.0))];
+        let result = measured(unplanned.iter());
+        assert_eq!(result["excluded"][0]["reason"], "no_planned_calendar");
+        assert!(result["oee"].is_null() && result["planned_minutes_share"].is_null());
+    }
 
     #[test]
     fn oee_multiplies_ninety_eighty_ninety_five() {
