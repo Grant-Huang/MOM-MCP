@@ -266,6 +266,45 @@ def expect_disconnected(binary, binding, operations):
             require(response.get("code") == "UNSUPPORTED_CAPABILITY", response)
 
 
+def prepare_publication(binary, output, minutes=MINUTES):
+    """Build and check a complete run for publication. Does not start, stop or publish anything.
+
+    The work happens in a sibling directory and is renamed at the end, so an
+    interrupted attempt never leaves a directory that looks ready to publish.
+    """
+    require(not output.exists(), ("output already exists; choose a new directory", str(output)))
+    staging = output.with_name(output.name + ".partial")
+    require(not staging.exists(), ("earlier attempt left files; inspect and remove them", str(staging)))
+    database, settings = prepare(binary, staging, template())
+    run, _ = advance(binary, database, settings, SCENARIO, minutes)
+    # Check with the staged paths first, then write the binding with the final ones.
+    binding = staging / "mes.json"
+    write_binding(binding, database, settings, run, ALL_DESKTOPS)
+    read_matrix(binary, binding, expect_wip=True)
+    staging.rename(output)
+    binding = output / "mes.json"
+    write_binding(binding, output / database.name, output / settings.name, run, ALL_DESKTOPS)
+    with mcp(binary, "world-adapter", "--binding", str(binding)) as (call, _):
+        operations = successful(call, "world.describe")["capabilities"]["operations"]
+    closed = [item["id"] for item in operations if item.get("status") != "enabled"]
+    require(not closed, ("operations not connected", closed))
+    return {
+        "ok": True,
+        "run_id": run,
+        "committed_minute": minutes,
+        "enabled_operations": len(operations),
+        "binding": str(binding),
+        "arguments": ["world-adapter", "--binding", str(binding)],
+        "published": False,
+    }
+
+
+def is_temporary(path):
+    """Published data must outlive a reboot, so system temporary directories are refused."""
+    roots = {Path(p).resolve() for p in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/var/folders")}
+    return any(root == path or root in path.parents for root in roots)
+
+
 def verify(binary, keep):
     root = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="mom-five-domain-"))
     if keep:
@@ -376,6 +415,20 @@ def verify(binary, keep):
             auth_binding,
             ["mes.lean.read_overview", "mes.lean.read_work_order_flow"],
         )
+
+        published = root / "publication"
+        prepared = prepare_publication(binary, published)
+        require(prepared["enabled_operations"] >= len(OPERATIONS), prepared)
+        require(not (root / "publication.partial").exists(), "staging directory was left behind")
+        before = (published / "mes.json").read_bytes()
+        try:
+            prepare_publication(binary, published)
+        except Exception as error:
+            require("already exists" in str(error), error)
+        else:
+            raise RuntimeError("an existing publication directory was overwritten")
+        require((published / "mes.json").read_bytes() == before, "existing binding changed")
+        require(is_temporary(Path("/tmp/x").resolve()), "temporary directory accepted")
         print(
             json.dumps(
                 {
@@ -396,7 +449,7 @@ def verify(binary, keep):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["generate", "register", "advance", "bind", "verify"])
+    parser.add_argument("command", choices=["generate", "register", "advance", "bind", "prepare", "verify"])
     parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--database", type=Path)
@@ -437,6 +490,12 @@ def main():
         require(args.output and args.database and args.settings and args.run, "bind needs paths and --run")
         write_binding(args.output, args.database.resolve(), args.settings.resolve(), args.run, ALL_DESKTOPS)
         print(args.output)
+        return
+    if args.command == "prepare":
+        require(args.output is not None, "--output is required")
+        output = args.output.expanduser().resolve()
+        require(not is_temporary(output), ("choose a persistent directory", str(output)))
+        print(json.dumps(prepare_publication(binary, output, args.minutes), ensure_ascii=False))
         return
     verify(binary, args.output)
 

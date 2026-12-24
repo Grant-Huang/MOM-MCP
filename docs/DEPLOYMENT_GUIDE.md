@@ -98,6 +98,24 @@ target/release/mom-mcp world-adapter --binding /srv/mom-mcp/mes.json \
 
 通过测试入口执行 AgentPod 的 `server/world/conformance-cli.ts --url <验收地址> --token-env MOM_MCP_TOKEN`，核对 v1.2 卡片、允许的桌面查询、班次产能与身份边界。代理仅允许 `/mcp` 和 `/MCP`，保留批准的 Host 和 Authorization，并避免在访问日志和请求转储中记录令牌。AgentPod 的 `mes` 域配置一个 URL，令牌通过 `tokenEnv` 读取。
 
+#### 把公网入口切换到五域模板运行
+
+适用于经项目负责人批准、对外发布模拟数据的部署。先准备，再切换；准备步骤不启动、不停止也不发布任何服务。
+
+1. 用当前版本构建后，在持久目录准备运行。目录必须是新的，临时目录会被拒绝：
+
+   ```sh
+   python3 -B scripts/run_five_domain_template.py prepare --output <持久目录>/five-domain-<日期>
+   ```
+
+   命令登记模板、推进到第 36 分钟、写出 `mes.json`，并核对全部操作均为 `enabled`。失败时不会留下可发布的目录，只可能留下同名 `.partial`，确认内容后再清理。
+2. 用回显的 `arguments` 在另一个回环端口启动候选，加上 `--http-listen`、现用的 `--http-token-file` 和 `--http-host`，运行上面的 AgentPod 一致性检查。
+3. 备份现有启动项，把其中的程序参数整体换成第 2 步的参数并改回正式端口，重新加载。原来的 `--db`、`--world-run`、`--production-*` 参数不再使用。
+4. 从公网地址复核：未带令牌为 401，卡片没有 `not_connected`，五个域的总览都能读取。
+5. 任一步失败就还原启动项备份并重新加载。原运行库不受影响。
+
+切换后来源实例会变化，旧游标、引用和绑定旧运行的桌面需要重新读取。之后更新代码只需重新构建并重启，`mes.json` 与运行库保持不变。
+
 #### 旧公网快照入口的下线方案
 
 1. 由项目负责人确认对外数据口径和范围。切换后公网连接读取获批的模拟运行数据，现有授权快照所代表的上游工单、权限范围和墙钟证据可能不同。核对运行所属站点、可见工单、班次与五桌面授权，并在隔离入口通过 D1 和 D2。
