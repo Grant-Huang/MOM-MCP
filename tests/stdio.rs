@@ -22546,6 +22546,73 @@ async fn p25_48_lean_flow_and_overview_reads() {
 }
 
 #[tokio::test]
+async fn p25_89_started_work_waits_while_its_work_center_is_off_shift() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("off-shift.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    // Every work center is staffed until 23:59 local, so that one minute is off shift.
+    configure_wa_site_a(settings).await;
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-off-shift");
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["machining_duration_minutes"] = json!(2);
+    definition["manufacturing"]["assembly_duration_minutes"] = json!(10);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2});
+    assert!(register_definition(&db, definition).status.success());
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let start = ["--production-start", "2026-01-16T07:45:00Z"];
+    let (host, _host) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--world-execute"][..], &site, &start].concat(),
+    )
+    .await;
+    let run = open(&host, "wa-off-shift").await;
+    for minute in 1..=20 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let (control, _control) = connect_with_flags(
+        &db,
+        "0",
+        &[&["--scenario-tools", "--control-tools"][..], &site].concat(),
+    )
+    .await;
+    let inspect = call(&control, "inspect_run", json!({"run_id":run})).await;
+    assert_eq!(inspect["replay_verified"], true, "{inspect}");
+    let events = inspect["replay"]["timeline"]["events"].as_array().unwrap();
+    let at = |minute: u64, stage: &str| -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| {
+                event["kind"] == "work_order_stage_changed"
+                    && event["minute"] == minute
+                    && event["payload"]["stage"] == stage
+                    && event["payload"]["work_center"] == "WA-ASM"
+            })
+            .map(|event| event["payload"]["work_order"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // 23:59 is minute 14: the assembly in progress stops there and resumes at midnight.
+    let paused = at(14, "waiting_equipment");
+    assert_eq!(paused.len(), 1, "{events:?}");
+    assert_eq!(at(15, "processing"), paused, "{events:?}");
+}
+
+#[tokio::test]
 async fn p25_49_planning_stage_attribution_on_open_orders() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("lean-stage-cause.sqlite");
