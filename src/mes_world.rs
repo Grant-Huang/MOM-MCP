@@ -373,7 +373,9 @@ pub fn extend_run_card(
                 {"name":"to_minute","type":"integer","required":false,"min_value":1},
                 {"name":"net_available_minutes","type":"number","required":false},
                 {"name":"demand_quantity","type":"number","required":false},
-                {"name":"value_add_stages","type":"array","required":false}
+                {"name":"value_add_stages","type":"array","required":false},
+                {"name":"product_family","type":"string","required":false,"max_length":128,
+                    "description":"只看一个产品族；可选值见 product_families.family。换型按设备计，不随产品族筛选"}
             ]),
             json!([
                 field(
@@ -441,6 +443,50 @@ pub fn extend_run_card(
                     "integer",
                     "窗口末仍停留的工单数",
                     false
+                ),
+                field(
+                    "product_family",
+                    "string",
+                    "本次筛选的产品族；未筛选时为 null",
+                    true
+                ),
+                field(
+                    "product_families",
+                    "array",
+                    "各产品族同一窗口的对比，不受筛选影响；场景未登记产品时为空",
+                    false
+                ),
+                field("product_families.family", "string", "产品族", false),
+                field("product_families.products", "array", "族内成品料号", false),
+                field(
+                    "product_families.order_count",
+                    "integer",
+                    "窗口内流动的工单数",
+                    false
+                ),
+                field(
+                    "product_families.processing_minutes_per_order",
+                    "number",
+                    "每张工单平均加工分钟；没有工单时为 null",
+                    true
+                ),
+                field(
+                    "product_families.waiting_minutes_per_order",
+                    "number",
+                    "每张工单平均等待分钟；没有工单时为 null",
+                    true
+                ),
+                field(
+                    "product_families.cycle_p50_minutes",
+                    "integer",
+                    "完工周期中位数；没有完工时为 null",
+                    true
+                ),
+                field(
+                    "product_families.cycle_p90_minutes",
+                    "integer",
+                    "完工周期 P90；没有完工时为 null",
+                    true
                 ),
                 field("changeover_minutes", "integer", "窗口内换型停机分钟", true),
                 field(

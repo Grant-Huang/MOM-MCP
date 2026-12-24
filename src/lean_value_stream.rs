@@ -22,6 +22,7 @@ pub(crate) struct Selection {
     pub net_available_minutes: Option<f64>,
     pub demand_quantity: Option<f64>,
     pub value_add_stages: Option<Vec<String>>,
+    pub product_family: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -342,6 +343,74 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
         .collect()
 }
 
+/// One row per registered family over the same window, whatever family the reader selected.
+/// The second value tells whether every order in the window belongs to a family.
+pub(crate) fn families(
+    segments: &[Segment],
+    mix: &crate::product_mix::ProductMix,
+    from: u64,
+    to: u64,
+) -> (Vec<Value>, bool) {
+    let known = segments
+        .iter()
+        .filter(|segment| segment.stage.is_some() && clip(segment, from, to).is_some())
+        .all(|segment| mix.of(&segment.work_order).is_some());
+    let rows = mix
+        .families()
+        .into_iter()
+        .map(|(family, items)| {
+            let own = of_family(segments, mix, family);
+            let mut orders = BTreeSet::new();
+            let (mut processing, mut waiting, mut rework) = (0u64, 0u64, 0u64);
+            for segment in &own {
+                let (Some(stage), Some((start, end))) =
+                    (segment.stage.as_deref(), clip(segment, from, to))
+                else {
+                    continue;
+                };
+                orders.insert(segment.work_order.as_str());
+                match stage {
+                    "processing" => processing += end - start,
+                    "rework" => rework += end - start,
+                    _ => waiting += end - start,
+                }
+            }
+            let per_order =
+                |minutes: u64| (!orders.is_empty()).then(|| minutes as f64 / orders.len() as f64);
+            let cycle = cycle_quantiles(&own, from, to);
+            json!({
+                "family": family,
+                "products": items,
+                "order_count": orders.len(),
+                "processing_minutes": processing,
+                "waiting_minutes": waiting,
+                "rework_minutes": rework,
+                "processing_minutes_per_order": per_order(processing),
+                "waiting_minutes_per_order": per_order(waiting),
+                "completed_order_count": cycle["completed_order_count"],
+                "cycle_p50_minutes": cycle["p50_minutes"],
+                "cycle_p90_minutes": cycle["p90_minutes"],
+            })
+        })
+        .collect();
+    (rows, known)
+}
+
+pub(crate) fn of_family(
+    segments: &[Segment],
+    mix: &crate::product_mix::ProductMix,
+    family: &str,
+) -> Vec<Segment> {
+    segments
+        .iter()
+        .filter(|segment| {
+            mix.of(&segment.work_order)
+                .is_some_and(|(_, product)| product.family == family)
+        })
+        .cloned()
+        .collect()
+}
+
 fn wip_age(segments: &[Segment], from: u64, to: u64) -> Value {
     let mut open = BTreeMap::<String, (u64, bool)>::new();
     for segment in segments {
@@ -614,6 +683,30 @@ mod tests {
         assert_eq!(count(101), (json!(1), 1));
         // At minute 50 all three orders were on the mill.
         assert_eq!(count(50), (json!(3), 1));
+    }
+
+    #[test]
+    fn an_order_without_a_product_is_disclosed_and_left_out_of_every_family() {
+        let mix: crate::product_mix::ProductMix = serde_json::from_value(json!({
+            "products":{"P-A":{"family":"SHAFT"},"P-B":{"family":"HOUSING"}},
+            "sequence":["P-A","P-B"]
+        }))
+        .unwrap();
+        let arrivals = [
+            segment("ARRIVAL-1", "processing", "MILL", 0, 30),
+            segment("ARRIVAL-2", "waiting_equipment", "MILL", 0, 20),
+        ];
+        let (rows, known) = families(&arrivals, &mix, 0, 40);
+        assert!(known);
+        assert_eq!(rows[0]["family"], "HOUSING");
+        assert_eq!(rows[0]["waiting_minutes_per_order"], 20.0);
+        assert_eq!(rows[1]["processing_minutes_per_order"], 30.0);
+        let mut mixed = arrivals.to_vec();
+        mixed.push(segment("WO-1", "waiting_material", "MILL", 0, 40));
+        let (rows, known) = families(&mixed, &mix, 0, 40);
+        assert!(!known);
+        assert_eq!(rows[0]["order_count"], 1);
+        assert_eq!(rows[1]["order_count"], 1);
     }
 
     #[test]

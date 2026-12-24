@@ -31973,6 +31973,163 @@ async fn p25_85_stock_policy_reports_amounts_and_reasons_without_estimating() {
 }
 
 #[tokio::test]
+async fn p25_88_product_mix_separates_families_stock_and_quality() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("product-mix.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition = wa_automatic_rework_definition("wa-product-mix");
+    definition["manufacturing"]["initial_stock"] = json!(400);
+    definition["manufacturing"]["automatic_inspection"]["reject_every"] = json!(3);
+    definition["work_order_stages"] = json!(true);
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    definition["manufacturing"]["product_mix"] = json!({
+        "products":{"WA-PART":{"family":"SHAFT"},
+            "WA-HOUSING":{"family":"HOUSING","assembly_duration_minutes":3}},
+        "sequence":["WA-PART","WA-HOUSING"]
+    });
+    for (path, value) in [
+        ("/manufacturing/product_mix/sequence", json!(["WA-PART"])),
+        (
+            "/manufacturing/product_mix/sequence",
+            json!(["WA-PART", "UNKNOWN"]),
+        ),
+        // Raw stock and a finished product cannot share an item number.
+        ("/warehouse_plan/legacy_raw/item_id", json!("WA-HOUSING")),
+    ] {
+        let mut invalid = definition.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(
+            !register_definition(&db, invalid).status.success(),
+            "{path}"
+        );
+    }
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-product-mix").await;
+    for minute in 1..=20 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+    let before = call(&host, "get_run", json!({"run_id":run})).await;
+    let reader = connect_mes_world(
+        &db,
+        &run,
+        &[
+            site.as_slice(),
+            &[
+                "--world-inventory-operations",
+                "--world-lean-value-stream",
+                "--world-quality-yield",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    let read = async |operation: &str, arguments: Value| {
+        call(
+            &reader,
+            "world.query",
+            json!({"operation":operation,"arguments":arguments}),
+        )
+        .await
+    };
+    let stream = async |arguments: Value| read("mes.lean.read_value_stream", arguments).await;
+
+    let all = stream(json!({})).await["data"].clone();
+    assert!(all["product_family"].is_null());
+    let gap = |data: &Value| {
+        data["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("product_family"))
+    };
+    assert!(!gap(&all), "{}", all["gaps"]);
+    let families = all["product_families"].as_array().unwrap();
+    assert_eq!(families.len(), 2, "{all}");
+    assert_eq!(families[0]["family"], "HOUSING");
+    assert_eq!(families[0]["products"], json!(["WA-HOUSING"]));
+    let sum = |rows: &Value, field: &str| -> u64 {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[field].as_u64().unwrap())
+            .sum()
+    };
+    let housing = stream(json!({"product_family":"HOUSING"})).await["data"].clone();
+    let shaft = stream(json!({"product_family":"SHAFT"})).await["data"].clone();
+    // The families split the same facts: nothing is dropped and nothing is counted twice.
+    for field in ["processing_minutes", "waiting_minutes", "rework_minutes"] {
+        let total = sum(&all["steps"], field);
+        assert_eq!(sum(&all["product_families"], field), total, "{field}");
+        assert_eq!(
+            sum(&housing["steps"], field) + sum(&shaft["steps"], field),
+            total,
+            "{field}"
+        );
+    }
+    assert_eq!(housing["product_family"], "HOUSING");
+    assert_eq!(housing["product_families"], all["product_families"]);
+    // A finished assembly takes the minutes registered for its own product.
+    let longest = |data: &Value| {
+        data["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["work_center"] == "WA-ASM")
+            .unwrap()["processing_minutes_per_order"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(longest(&housing) > longest(&shaft), "{housing} {shaft}");
+    let unknown = stream(json!({"product_family":"NONE"})).await;
+    assert_eq!(unknown["ok"], false, "{unknown}");
+
+    let stock = read("mes.warehouse.read_inventory_operations", json!({})).await;
+    let quality = read("mes.quality.read_yield", json!({})).await;
+    for item in ["WA-PART", "WA-HOUSING"] {
+        let row = stock["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["item_id"] == item)
+            .unwrap_or_else(|| panic!("{item} was never received: {stock}"));
+        assert_ne!(row["received"], "0", "{row}");
+        assert!(
+            quality["data"]["layers"]["product"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["key"] == item),
+            "{quality}"
+        );
+    }
+    let after = call(&host, "get_run", json!({"run_id":run})).await;
+    assert_eq!(after["clock"], before["clock"]);
+    assert_eq!(after["cursor"], before["cursor"]);
+}
+
+#[tokio::test]
 async fn arrival_due_leads_date_every_arriving_order_across_reads() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("arrival-due.sqlite");

@@ -537,6 +537,15 @@ impl Source<'_> {
             if entry.work_order().is_some_and(|id| id != order.id) {
                 continue;
             }
+            // A plan covers one product; the other products of the mix are not its output.
+            if let Some(mix) = &self.setup.product_mix
+                && mix.contains(entry.product())
+                && mix
+                    .of(&order.id)
+                    .is_some_and(|(item, _)| item != entry.product())
+            {
+                continue;
+            }
             let template_shell = self.arrival_template == Some(order.id.as_str())
                 && order.released_at.is_none()
                 && order.qualified_at.is_none()

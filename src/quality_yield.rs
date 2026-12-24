@@ -46,6 +46,7 @@ struct Inspection {
 
 pub(crate) struct Context<'a> {
     pub finished_item: Option<&'a str>,
+    pub product_mix: Option<&'a crate::product_mix::ProductMix>,
     pub equipment_centers: &'a BTreeMap<String, String>,
     pub settings: Option<&'a RunSettings>,
     pub clock: u64,
@@ -55,6 +56,7 @@ impl Context<'_> {
     fn none(clock: u64) -> Self {
         Self {
             finished_item: None,
+            product_mix: None,
             equipment_centers: &EMPTY_CENTERS,
             settings: None,
             clock,
@@ -136,7 +138,12 @@ fn inspection_from(event: &Event) -> Option<Inspection> {
 
 fn enrich(row: &mut Inspection, context: &Context<'_>) {
     if row.item_id.is_none() {
-        row.item_id = context.finished_item.map(str::to_owned);
+        row.item_id = context
+            .product_mix
+            .and_then(|mix| mix.of(&row.work_order))
+            .map(|(item, _)| item)
+            .or(context.finished_item)
+            .map(str::to_owned);
     }
     if row.work_center_id.is_none()
         && let Some(equipment) = row.equipment_id.as_deref()
@@ -844,6 +851,7 @@ mod tests {
             &blank(),
             &Context {
                 finished_item: Some("WA-PART"),
+                product_mix: None,
                 equipment_centers: &centers,
                 settings: None,
                 clock: 9,

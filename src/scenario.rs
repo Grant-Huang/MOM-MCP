@@ -689,6 +689,13 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                         .all(|quantity| (1..=crate::mes::QUANTITY).contains(quantity))),
             "manufacturing.arrival_lot_sizes requires automatic CNC and 1 to 10 pieces per order"
         );
+        if let Some(mix) = &setup.product_mix {
+            anyhow::ensure!(
+                setup.auto_start_arrivals && setup.automatic_inspection.is_some(),
+                "manufacturing.product_mix requires automatic arrivals and inspection"
+            );
+            mix.validate()?;
+        }
         if setup.auto_start_arrivals {
             anyhow::ensure!(
                 definition.order_arrival_template.is_some()
@@ -1932,7 +1939,19 @@ impl Scenarios {
                     })
                 }) {
                     Some(json!({"error":"INVALID_ARGUMENT"}))
+                } else if selection.product_family.as_deref().is_some_and(|family| {
+                    !definition
+                        .manufacturing
+                        .as_ref()
+                        .and_then(|setup| setup.product_mix.as_ref())
+                        .is_some_and(|mix| mix.families().contains_key(family))
+                }) {
+                    Some(json!({"error":"INVALID_ARGUMENT"}))
                 } else {
+                    let mix = definition
+                        .manufacturing
+                        .as_ref()
+                        .and_then(|setup| setup.product_mix.as_ref());
                     let events = simulation
                         .as_ref()
                         .map_or(&[][..], |state| state.timeline.events.as_slice());
@@ -1959,8 +1978,15 @@ impl Scenarios {
                         &segments,
                         &equipment_centers,
                     );
+                    let families =
+                        mix.map(|mix| crate::lean_value_stream::families(&segments, mix, from, to));
+                    let selected =
+                        mix.zip(selection.product_family.as_deref())
+                            .map(|(mix, family)| {
+                                crate::lean_value_stream::of_family(&segments, mix, family)
+                            });
                     let mut result = crate::lean_value_stream::compose(
-                        &segments,
+                        selected.as_deref().unwrap_or(&segments),
                         &changeovers,
                         from,
                         to,
@@ -1969,6 +1995,14 @@ impl Scenarios {
                         selection.value_add_stages.as_deref(),
                         crate::lean_value_stream::has_stage_facts(events),
                     );
+                    result["product_family"] = json!(selection.product_family);
+                    result["product_families"] = json!([]);
+                    if let Some((rows, known)) = families {
+                        result["product_families"] = json!(rows);
+                        if known && let Some(gaps) = result["gaps"].as_array_mut() {
+                            gaps.retain(|gap| gap != "product_family");
+                        }
+                    }
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)
@@ -2248,6 +2282,10 @@ impl Scenarios {
                         &selection,
                         &crate::quality_yield::Context {
                             finished_item,
+                            product_mix: definition
+                                .manufacturing
+                                .as_ref()
+                                .and_then(|setup| setup.product_mix.as_ref()),
                             equipment_centers: &equipment_centers,
                             settings: Some(&settings),
                             clock,
