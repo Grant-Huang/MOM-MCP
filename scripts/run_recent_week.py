@@ -127,7 +127,10 @@ def definition(start, days):
         }
         for i, mill in enumerate(mills)
     }
-    devices["VMC-02"]["changeovers"] = daily(days, 240, 285, from_part="PART-A", to_part="PART-B")
+    devices["VMC-02"]["changeovers"] = daily(
+        days, 240, 285, from_part="PART-A", to_part="PART-B",
+        external_minutes=15,  # fetching tools and fixtures: done during the stop, but could be done before it
+    )
     d["equipment_facts"] = {"devices": devices}
 
     first_date = start.astimezone(SITE_ZONE).date()

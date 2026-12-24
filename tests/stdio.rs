@@ -26381,9 +26381,13 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
     definition["equipment_facts"] = json!({"devices":{
         "VMC-01":{},
         "VMC-02":{},
-        "VMC-03":{"changeovers":[{"from_minute":3,"to_minute":5,"from_part":"PART-A","to_part":"PART-B"}]}
+        "VMC-03":{"changeovers":[{"from_minute":3,"to_minute":5,"from_part":"PART-A","to_part":"PART-B","external_minutes":1}]}
     }});
     definition["analysis_plan"] = json!({"due":{"WO-1":[{"effective_minute":0,"due_minute":1}]}});
+    let mut invalid = definition.clone();
+    invalid["equipment_facts"]["devices"]["VMC-03"]["changeovers"][0]["external_minutes"] =
+        json!(3);
+    assert!(!register_definition(&db, invalid).status.success());
     let mut disabled = definition.clone();
     disabled["scenario_id"] = json!("wa-lean-value-stream-disabled");
     disabled["work_order_stages"] = json!(false);
@@ -26479,6 +26483,10 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
     assert!(first["data"]["processing_minutes"].as_u64().is_some());
     assert!(first["data"]["queue_minutes"].as_u64().is_some());
     assert!(first["data"]["handling_minutes"].is_null());
+    assert_eq!(first["data"]["changeover_minutes"], 2);
+    assert_eq!(first["data"]["changeover_internal_minutes"], 1);
+    assert_eq!(first["data"]["changeover_external_minutes"], 1);
+    assert_eq!(first["data"]["changeovers"][0]["external_minutes"], 1);
     assert_eq!(first["data"]["little_law"]["status"], "not_used");
     assert_eq!(first["data"]["committed_minute"], 8);
     assert_eq!(first["data"]["time_base"], "run_virtual_minute");
@@ -26508,6 +26516,18 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
     )
     .await;
     assert_eq!(again["data"], first["data"]);
+
+    // Half of a changeover cannot be divided: nobody registered which half was external.
+    let partial = query(&enabled, json!({"from_minute":4,"to_minute":9})).await;
+    assert_eq!(partial["data"]["changeover_minutes"], 1, "{partial}");
+    assert!(partial["data"]["changeover_internal_minutes"].is_null());
+    assert!(
+        partial["data"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap == "changeover_internal_external")
+    );
 
     let zero = query(
         &enabled,
