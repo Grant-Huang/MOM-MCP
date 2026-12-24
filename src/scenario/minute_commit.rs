@@ -75,6 +75,7 @@ pub(super) fn project(
             &mut definition.work_orders,
             &state.timeline.events[committed_events..],
         )?;
+        definition.register_arrival_dues(&state.timeline.events[committed_events..]);
     }
     let manufacturing = definition.manufacturing.is_some();
     let auto_start = definition

@@ -31746,3 +31746,95 @@ async fn p25_81_quantity_abc_keeps_comparable_groups_and_unknown_amount() {
         "{unmapped}"
     );
 }
+
+#[tokio::test]
+async fn arrival_due_leads_date_every_arriving_order_across_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("arrival-due.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+
+    let mut definition = wa_automatic_rework_definition("wa-arrival-due");
+    definition["analysis_plan"] = json!({"arrival_due_lead_minutes":[5, 90, 30]});
+    definition["warehouse_plan"] = json!({
+        "legacy_raw":{"item_id":"WA-RAW","revision":1,"location":"RAW-01","unit":"each"}
+    });
+    for (field, value) in [
+        ("arrival_due_lead_minutes", json!([0])),
+        ("arrival_due_lead_minutes", json!([525_601])),
+    ] {
+        let mut invalid = definition.clone();
+        invalid["analysis_plan"][field] = value;
+        assert!(!register_definition(&db, invalid).status.success());
+    }
+    let registered = register_definition(&db, definition);
+    assert!(
+        registered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-arrival-due").await;
+    for minute in 1..=30 {
+        let ack = call(
+            &host,
+            "advance_to",
+            json!({"run_id":run,"target_minute":minute}),
+        )
+        .await;
+        assert_eq!(ack["committed_minute"], minute, "{ack}");
+    }
+
+    // The planning read, the single-order plan and the material read must agree.
+    let orders = call(
+        &host,
+        "read_planning_orders",
+        json!({"run_id":run,"view":"all","limit":50}),
+    )
+    .await;
+    assert_eq!(orders["ok"], true, "{orders}");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    let state: String = sql
+        .query_row("SELECT state FROM des_runs", [], |row| row.get(0))
+        .unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    let expected: std::collections::BTreeMap<String, u64> = state["timeline"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "work_order_arrival")
+        .map(|event| {
+            let cursor = event["cursor"].as_u64().unwrap();
+            let lead = [5, 90, 30][cursor as usize % 3];
+            (
+                format!("ARRIVAL-{cursor}"),
+                event["minute"].as_u64().unwrap() + lead,
+            )
+        })
+        .collect();
+    assert!(expected.len() > 2, "{expected:?}");
+    let mut dated = 0;
+    for row in orders["items"].as_array().unwrap() {
+        let id = row["work_order"].as_str().unwrap();
+        if let Some(due) = expected.get(id) {
+            assert_eq!(row["due_minute"], *due, "{row}");
+            dated += 1;
+        }
+    }
+    assert_eq!(dated, expected.len(), "{orders}");
+    let materials = call(&host, "read_material_readiness", json!({"run_id":run})).await;
+    assert_eq!(materials["ok"], true, "{materials}");
+    for row in materials["items"].as_array().unwrap() {
+        if let Some(due) = expected.get(row["work_order"].as_str().unwrap()) {
+            assert_eq!(row["due_minute"], *due, "{row}");
+        }
+    }
+}

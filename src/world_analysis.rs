@@ -26,6 +26,12 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 pub(crate) struct Plan {
     #[serde(default)]
     due: BTreeMap<String, Vec<Due>>,
+    /// Promised lead times for orders that arrive during the run, used in turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arrival_due_lead_minutes: Vec<u64>,
+    /// Derived per read. Never part of the registered definition or its fingerprint.
+    #[serde(skip)]
+    arrival_due: BTreeMap<String, Vec<Due>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) urgent_orders: BTreeSet<String>,
     #[serde(default)]
@@ -85,6 +91,14 @@ impl Plan {
                 "invalid work-order due revisions"
             );
         }
+        anyhow::ensure!(
+            self.arrival_due_lead_minutes.len() <= 32
+                && self
+                    .arrival_due_lead_minutes
+                    .iter()
+                    .all(|lead| (1..=525_600).contains(lead)),
+            "arrival due lead minutes must be 1 to 525600, at most 32 entries"
+        );
         anyhow::ensure!(
             self.urgent_orders.iter().all(|id| identifier(id)),
             "invalid urgent work-order reference"
@@ -155,15 +169,49 @@ impl Plan {
     }
 
     pub(crate) fn has_registered_due(&self) -> bool {
-        self.due.values().any(|revisions| {
-            revisions
-                .iter()
-                .any(|revision| revision.due_minute.is_some())
-        })
+        !self.arrival_due_lead_minutes.is_empty()
+            || self.due.values().any(|revisions| {
+                revisions
+                    .iter()
+                    .any(|revision| revision.due_minute.is_some())
+            })
+    }
+
+    pub(crate) fn promises_arrivals(&self) -> bool {
+        !self.arrival_due_lead_minutes.is_empty()
+    }
+
+    /// Resolve the due of every committed arrival from its own commit minute.
+    /// Rebuilt from the timeline instead of stored, so a due never precedes its
+    /// order and a snapshot fork reaches the same dates. The lead is chosen by the
+    /// order's own sequence, which stays stable when older events are archived.
+    pub(crate) fn register_arrivals(
+        &mut self,
+        prefix: &str,
+        arrivals: impl Iterator<Item = (usize, u64)>,
+    ) {
+        let leads = &self.arrival_due_lead_minutes;
+        if leads.is_empty() {
+            return;
+        }
+        for (sequence, minute) in arrivals {
+            self.arrival_due
+                .entry(format!("{prefix}{sequence}"))
+                .or_insert_with(|| {
+                    vec![Due {
+                        effective_minute: minute,
+                        due_minute: minute.checked_add(leads[sequence % leads.len()]),
+                    }]
+                });
+        }
     }
 
     pub(crate) fn due_history(&self, id: &str) -> &[Due] {
-        self.due.get(id).map_or(&[], Vec::as_slice)
+        // An explicitly registered plan wins over the arrival promise.
+        self.due
+            .get(id)
+            .or_else(|| self.arrival_due.get(id))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn due_at(&self, id: &str, minute: u64) -> Option<u64> {
@@ -171,8 +219,7 @@ impl Plan {
     }
 
     pub(crate) fn due_revision_at(&self, id: &str, minute: u64) -> Option<(u64, Option<u64>)> {
-        self.due
-            .get(id)?
+        self.due_history(id)
             .iter()
             .rev()
             .find(|row| row.effective_minute <= minute)

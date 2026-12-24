@@ -22,7 +22,8 @@ pub(crate) struct Config {
 
 impl Config {
     pub(crate) fn valid(&self, inspection_minutes: u64) -> bool {
-        self.rework_minutes > 0
+        self.sampling_v1.as_ref().is_none_or(sampling::Plan::valid)
+            && self.rework_minutes > 0
             && self.rework_minutes.saturating_add(inspection_minutes) <= mom_des::MAX_STEP_MINUTES
             && self.failed_characteristics.len() <= 32
             && self
