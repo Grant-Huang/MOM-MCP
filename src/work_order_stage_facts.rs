@@ -72,6 +72,9 @@ impl Fact {
 pub(crate) struct Monitor {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     current: BTreeMap<String, Stage>,
+    /// Work center of each current stage. Absent for runs saved before centers were tracked.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    centers: BTreeMap<String, String>,
 }
 
 impl Monitor {
@@ -86,12 +89,22 @@ impl Monitor {
     ) -> Result<Vec<Fact>, &'static str> {
         let mut facts = Vec::new();
         let mut next = BTreeMap::new();
+        let mut centers = BTreeMap::new();
         for (work_order, observation) in &observed {
             if let Some(stage) = observation.stage {
                 next.insert(work_order.clone(), stage);
             }
+            if let (Some(_), Some(center)) = (observation.stage, &observation.work_center) {
+                centers.insert(work_order.clone(), center.clone());
+            }
             let previous = self.current.get(work_order).copied();
-            if previous == observation.stage {
+            // Machining can hand over straight to assembly: same stage, different center.
+            // Without a boundary here the whole assembly time would count as machining.
+            let moved = matches!(
+                (self.centers.get(work_order), &observation.work_center),
+                (Some(before), Some(now)) if before != now
+            );
+            if previous == observation.stage && !moved {
                 continue;
             }
             let fact = Fact {
@@ -118,11 +131,20 @@ impl Monitor {
             facts.push(fact);
         }
         self.current = next;
+        self.centers = centers;
         Ok(facts)
     }
 
     pub(crate) fn apply_recorded(&mut self, facts: &[Fact]) {
         for fact in facts {
+            match (fact.stage, &fact.work_center) {
+                (Some(_), Some(center)) => {
+                    self.centers.insert(fact.work_order.clone(), center.clone());
+                }
+                _ => {
+                    self.centers.remove(&fact.work_order);
+                }
+            }
             match fact.stage {
                 Some(stage) => {
                     self.current.insert(fact.work_order.clone(), stage);
@@ -137,4 +159,61 @@ impl Monitor {
 
 pub(crate) fn is_stage_event(kind: &str) -> bool {
     kind == CHANGED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mom_des::{Candidate, Event, Intervention, Model};
+
+    struct NoModel;
+    impl Model for NoModel {
+        fn initial(&self) -> Vec<Candidate> {
+            Vec::new()
+        }
+        fn on_event(&self, _: &mut Event) -> Vec<Candidate> {
+            Vec::new()
+        }
+        fn intervention(&self, _: &str) -> Option<Intervention> {
+            None
+        }
+        fn diagnosis(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    fn at(stage: Stage, center: &str) -> BTreeMap<String, Observation> {
+        BTreeMap::from([(
+            "WO-1".to_owned(),
+            Observation {
+                work_order: "WO-1".into(),
+                stage: Some(stage),
+                work_center: Some(center.into()),
+            },
+        )])
+    }
+
+    #[test]
+    fn a_direct_handover_between_centers_is_a_boundary() {
+        let mut timeline = Timeline::new(1, &[], &NoModel).unwrap();
+        let mut monitor = Monitor::new();
+        let count = |monitor: &mut Monitor, timeline: &mut Timeline, center| {
+            monitor
+                .sync(timeline, at(Stage::Processing, center))
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(&mut monitor, &mut timeline, "WA-VMC"), 1);
+        assert_eq!(count(&mut monitor, &mut timeline, "WA-VMC"), 0);
+        assert_eq!(count(&mut monitor, &mut timeline, "WA-ASM"), 1);
+        let last = timeline.events.last().unwrap();
+        assert_eq!(last.payload["work_center"], "WA-ASM");
+        assert_eq!(last.payload["previous_stage"], "processing");
+
+        // A run saved before centers were kept must not invent a boundary on resume.
+        let mut resumed: Monitor =
+            serde_json::from_value(json!({"current":{"WO-1":"processing"}})).unwrap();
+        assert_eq!(count(&mut resumed, &mut timeline, "WA-ASM"), 0);
+        assert_eq!(count(&mut resumed, &mut timeline, "WA-VMC"), 1);
+    }
 }
