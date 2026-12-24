@@ -89,6 +89,8 @@ def definition(start, days):
     plant.update(
         initial_stock=3400, raw_receipt_quantity=200,
         machining_duration_minutes=135, assembly_duration_minutes=9,
+        # Lots move by cart: far to assembly, next door to inspection.
+        handling={"to_assembly_minutes": 12, "to_inspection_minutes": 4},
         # Two families on one route: about a third of the orders are housings with a longer assembly.
         product_mix={
             "products": {
@@ -403,6 +405,7 @@ def verify(binary):
         families = stream["product_families"]
         require(len(families) == 2 and "product_family" not in stream["gaps"], stream["gaps"])
         require(sum(row["order_count"] for row in families) == len(stream["orders"]) > 0, families)
+        require(stream["handling_minutes"] and "handling_minutes" not in stream["gaps"], ("no handling", stream))
         rows = stock["data"]["items"]
         delivered = [(row["received"], row["consumption"], row["available"], row["book_reconciled"]) for row in rows]
         require(delivered == [("500", "360", "140", True)], ("delivery or scheduled draw is not on the books", stock))

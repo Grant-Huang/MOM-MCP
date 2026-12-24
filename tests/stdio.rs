@@ -32198,6 +32198,134 @@ async fn p25_88_product_mix_separates_families_stock_and_quality() {
 }
 
 #[tokio::test]
+async fn p25_90_registered_handling_delays_the_next_operation_and_reads_as_its_own_stage() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("handling.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let mut definition = wa_automatic_rework_definition("wa-handling");
+    definition["work_order_stages"] = json!(true);
+    definition["manufacturing"]["initial_stock"] = json!(400);
+    definition["manufacturing"]["automatic_inspection"]["reject_every"] = json!(3);
+    definition["event_rules"][0]["delay"] =
+        json!({"distribution":"uniform","min_minutes":9.1,"max_minutes":9.2});
+    let mut plain = definition.clone();
+    plain["scenario_id"] = json!("wa-no-handling");
+    definition["manufacturing"]["handling"] =
+        json!({"to_assembly_minutes":3,"to_inspection_minutes":2});
+    let mut invalid = definition.clone();
+    invalid["manufacturing"]["handling"]["to_assembly_minutes"] = json!(0);
+    assert!(!register_definition(&db, invalid).status.success());
+    for definition in [definition, plain] {
+        let registered = register_definition(&db, definition);
+        assert!(
+            registered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&registered.stderr)
+        );
+    }
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let mut answers = Vec::new();
+    for scenario in ["wa-handling", "wa-no-handling"] {
+        let (host, _host) =
+            connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+        let run = open(&host, scenario).await;
+        for minute in 1..=40 {
+            let ack = call(
+                &host,
+                "advance_to",
+                json!({"run_id":run,"target_minute":minute}),
+            )
+            .await;
+            assert_eq!(ack["committed_minute"], minute, "{ack}");
+        }
+        let reader = connect_mes_world(
+            &db,
+            &run,
+            &[site.as_slice(), &["--world-lean-value-stream"]].concat(),
+        )
+        .await;
+        let answer = call(
+            &reader,
+            "world.query",
+            json!({"operation":"mes.lean.read_value_stream","arguments":{}}),
+        )
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        if scenario == "wa-handling" {
+            let (control, _control) = connect_with_flags(
+                &db,
+                "0",
+                &[&["--scenario-tools", "--control-tools"][..], &site].concat(),
+            )
+            .await;
+            let inspect = call(&control, "inspect_run", json!({"run_id":run})).await;
+            assert_eq!(inspect["replay_verified"], true, "{inspect}");
+            // Follow one lot: every move takes exactly the registered minutes.
+            let mut stages = Vec::new();
+            let events = inspect["replay"]["timeline"]["events"].as_array().unwrap();
+            let first = events
+                .iter()
+                .find(|event| event["payload"]["stage"] == "handling")
+                .unwrap()["payload"]["work_order"]
+                .clone();
+            for event in events {
+                if event["kind"] == "work_order_stage_changed"
+                    && event["payload"]["work_order"] == first
+                {
+                    stages.push((
+                        event["payload"]["stage"]
+                            .as_str()
+                            .unwrap_or("done")
+                            .to_owned(),
+                        event["payload"]["work_center"].clone(),
+                        event["minute"].as_u64().unwrap(),
+                    ));
+                }
+            }
+            let moves: Vec<_> = stages
+                .windows(2)
+                .filter(|pair| pair[0].0 == "handling")
+                .map(|pair| (pair[0].1.clone(), pair[1].2 - pair[0].2))
+                .collect();
+            assert_eq!(
+                moves,
+                [(json!("WA-ASM"), 3), (json!("WA-QA"), 2)],
+                "{stages:?}"
+            );
+        }
+        answers.push(answer["data"].clone());
+    }
+    let gap = |data: &Value| {
+        data["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("handling_minutes"))
+    };
+    let (with, without) = (&answers[0], &answers[1]);
+    let steps = with["steps"].as_array().unwrap();
+    let carried: u64 = steps
+        .iter()
+        .map(|row| row["handling_minutes"].as_u64().unwrap())
+        .sum();
+    assert!(carried > 0, "{with}");
+    assert_eq!(with["handling_minutes"], carried);
+    assert!(!gap(with));
+    assert!(gap(without));
+    assert!(without["handling_minutes"].is_null());
+    // Nothing registered means unknown, not carried in no time.
+    for row in without["steps"].as_array().unwrap() {
+        assert!(row["handling_minutes_per_order"].is_null(), "{row}");
+    }
+}
+
+#[tokio::test]
 async fn arrival_due_leads_date_every_arriving_order_across_reads() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("arrival-due.sqlite");

@@ -257,12 +257,18 @@ impl Definition {
             }
         }
         if self.work_order_stages == Some(true) {
-            let stages =
-                crate::mes::work_order_stages(tx, run, setup, &self.work_orders, &|center| {
+            let stages = crate::mes::work_order_stages(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                minute as u64,
+                &|center| {
                     settings.map_or(Ok(false), |settings| {
                         settings.off_shift(center, minute as u64)
                     })
-                })?;
+                },
+            )?;
             if let Err(code) = state.record_work_order_stages(stages) {
                 return Ok(Err(code));
             }
@@ -694,6 +700,17 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
                         .all(|quantity| (1..=crate::mes::QUANTITY).contains(quantity))),
             "manufacturing.arrival_lot_sizes requires automatic CNC and 1 to 10 pieces per order"
         );
+        if let Some(handling) = &setup.handling {
+            anyhow::ensure!(
+                setup.auto_start_arrivals
+                    && setup.assembly_duration_minutes.is_some()
+                    && setup.automatic_inspection.is_some()
+                    && [handling.to_assembly_minutes, handling.to_inspection_minutes]
+                        .into_iter()
+                        .all(|minutes| (1..=mom_des::MAX_STEP_MINUTES).contains(&minutes)),
+                "manufacturing.handling requires automatic assembly and inspection and positive minutes"
+            );
+        }
         if let Some(mix) = &setup.product_mix {
             anyhow::ensure!(
                 setup.auto_start_arrivals && setup.automatic_inspection.is_some(),
@@ -2008,6 +2025,13 @@ impl Scenarios {
                             gaps.retain(|gap| gap != "product_family");
                         }
                     }
+                    crate::lean_value_stream::disclose_handling(
+                        &mut result,
+                        definition
+                            .manufacturing
+                            .as_ref()
+                            .is_some_and(|setup| setup.handling.is_some()),
+                    );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)

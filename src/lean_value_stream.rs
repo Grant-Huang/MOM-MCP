@@ -259,6 +259,7 @@ struct Step {
     processing: u64,
     waiting: u64,
     rework: u64,
+    handling: u64,
     orders: BTreeSet<String>,
     waiting_orders: BTreeSet<String>,
     offsets: Vec<u64>,
@@ -305,6 +306,7 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
         match stage {
             "processing" => step.processing += minutes,
             "rework" => step.rework += minutes,
+            "handling" => step.handling += minutes,
             "waiting_material" | "waiting_equipment" | "waiting_quality" => {
                 step.waiting += minutes;
                 step.waiting_orders.insert(segment.work_order.clone());
@@ -336,11 +338,32 @@ fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
                 "rework_minutes": step.rework,
                 "processing_minutes_per_order": step.processing as f64 / count,
                 "waiting_minutes_per_order": step.waiting as f64 / count,
+                "handling_minutes": step.handling,
+                "handling_minutes_per_order": step.handling as f64 / count,
                 "waiting_order_count": step.waiting_orders.len(),
                 "wip_order_count": wip.get(center).map_or(0, BTreeSet::len),
             })
         })
         .collect()
+}
+
+/// Handling is known only when the scenario registers it. Otherwise the minutes would read
+/// as "carried in no time", so they stay null and the gap remains.
+pub(crate) fn disclose_handling(result: &mut Value, registered: bool) {
+    if registered {
+        let minutes = result["by_stage_minutes"]["handling"].as_u64();
+        result["handling_minutes"] = json!(minutes.unwrap_or(0));
+        if let Some(gaps) = result["gaps"].as_array_mut() {
+            gaps.retain(|gap| gap != "handling_minutes");
+        }
+        return;
+    }
+    for rows in ["steps", "product_families"] {
+        for row in result[rows].as_array_mut().into_iter().flatten() {
+            row["handling_minutes"] = Value::Null;
+            row["handling_minutes_per_order"] = Value::Null;
+        }
+    }
 }
 
 /// One row per registered family over the same window, whatever family the reader selected.
@@ -361,7 +384,7 @@ pub(crate) fn families(
         .map(|(family, items)| {
             let own = of_family(segments, mix, family);
             let mut orders = BTreeSet::new();
-            let (mut processing, mut waiting, mut rework) = (0u64, 0u64, 0u64);
+            let (mut processing, mut waiting, mut rework, mut handling) = (0u64, 0u64, 0u64, 0u64);
             for segment in &own {
                 let (Some(stage), Some((start, end))) =
                     (segment.stage.as_deref(), clip(segment, from, to))
@@ -372,6 +395,7 @@ pub(crate) fn families(
                 match stage {
                     "processing" => processing += end - start,
                     "rework" => rework += end - start,
+                    "handling" => handling += end - start,
                     _ => waiting += end - start,
                 }
             }
@@ -387,6 +411,8 @@ pub(crate) fn families(
                 "rework_minutes": rework,
                 "processing_minutes_per_order": per_order(processing),
                 "waiting_minutes_per_order": per_order(waiting),
+                "handling_minutes": handling,
+                "handling_minutes_per_order": per_order(handling),
                 "completed_order_count": cycle["completed_order_count"],
                 "cycle_p50_minutes": cycle["p50_minutes"],
                 "cycle_p90_minutes": cycle["p90_minutes"],
@@ -632,15 +658,10 @@ pub(crate) fn has_stage_facts(events: &[Event]) -> bool {
 }
 
 pub(crate) fn known_stages() -> BTreeSet<&'static str> {
-    [
-        "waiting_material",
-        "waiting_equipment",
-        "processing",
-        "waiting_quality",
-        "rework",
-    ]
-    .into_iter()
-    .collect()
+    crate::work_order_stage_facts::Stage::ALL
+        .iter()
+        .map(|stage| stage.as_str())
+        .collect()
 }
 
 #[cfg(test)]

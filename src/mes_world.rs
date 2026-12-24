@@ -439,6 +439,18 @@ pub fn extend_run_card(
                     false
                 ),
                 field(
+                    "steps.handling_minutes",
+                    "integer",
+                    "累计运入本工序的搬运分钟；场景未登记搬运时为 null",
+                    true
+                ),
+                field(
+                    "steps.handling_minutes_per_order",
+                    "number",
+                    "每张工单平均运入本工序的搬运分钟；场景未登记搬运时为 null",
+                    true
+                ),
+                field(
                     "steps.wip_order_count",
                     "integer",
                     "窗口末仍停留的工单数",
@@ -501,6 +513,18 @@ pub fn extend_run_card(
                     true
                 ),
                 field(
+                    "product_families.handling_minutes",
+                    "integer",
+                    "累计搬运分钟；场景未登记搬运时为 null",
+                    true
+                ),
+                field(
+                    "product_families.handling_minutes_per_order",
+                    "number",
+                    "每张工单平均搬运分钟；没有工单或场景未登记搬运时为 null",
+                    true
+                ),
+                field(
                     "product_families.cycle_p50_minutes",
                     "integer",
                     "完工周期中位数；没有完工时为 null",
@@ -510,6 +534,12 @@ pub fn extend_run_card(
                     "product_families.cycle_p90_minutes",
                     "integer",
                     "完工周期 P90；没有完工时为 null",
+                    true
+                ),
+                field(
+                    "handling_minutes",
+                    "integer",
+                    "窗口内工序间搬运分钟合计；场景未登记搬运时为 null",
                     true
                 ),
                 field("changeover_minutes", "integer", "窗口内换型停机分钟", true),

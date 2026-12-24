@@ -79,5 +79,6 @@
 - Odoo `batch_impact` 可核对绑定公司、成品、库位、单位和批次的单条账面库存。质量放行、可发量及下游领用关系保留未知。
 - 受信 CNC 场景可设置 `manufacturing.arrival_lot_sizes`，单次配置可选 1–10 件，按已提交的进单游标选取，恢复运行使用相同数量。旧场景缺省仍为 10 件。首批外部预热的单工单样本继续使用 10 件。
 - 受信 CNC 场景可设置 `manufacturing.product_mix`，登记 1–8 种成品的料号、产品族和可选的加工、装配分钟，并按已提交的进单游标从 `sequence` 取产品，恢复运行取到的产品相同；中间有其他事件时不保证严格轮流。成品按各自料号入库，良率和班次达成按产品区分。各产品共用原料、工艺路线版本和 OEE 标准节拍；登记不同的加工分钟时，OEE 性能仍按同一标准计算。
+- 受信 CNC 场景可设置 `manufacturing.handling`，登记机加到装配、装配到检验的搬运分钟。搬运按连续分钟计时，不受班次限制，不占用搬运设备或人员；途中被人工派工的工单视为已送达。
 - `python3 -B scripts/check-des-arrival-lots.py` 验收 4、7、10 件同时出现，按只读绑定回看工单计划，与领用、成品批及趋势对账。
 - `node --test docs/references/mcp/analysis-native.test.mjs docs/references/mcp/analysis-live-snapshot.test.mjs` 复测来源权限及谱系。
