@@ -1932,6 +1932,7 @@ pub(crate) fn work_order_stages(
     run: &str,
     setup: &Setup,
     orders: &[String],
+    off_shift: &impl Fn(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<BTreeMap<String, crate::work_order_stage_facts::Observation>> {
     use crate::work_order_stage_facts::{Observation, Stage};
     let state = load(tx, run, setup, orders)?;
@@ -1992,6 +1993,13 @@ pub(crate) fn work_order_stages(
             Some(Stage::WaitingEquipment)
         } else {
             None
+        };
+        // A started operation keeps its device overnight, but nobody works on it.
+        let stage = match (stage, &center) {
+            (Some(Stage::Processing | Stage::Rework), Some(center)) if off_shift(center)? => {
+                Some(Stage::WaitingEquipment)
+            }
+            (stage, _) => stage,
         };
         if let Some(stage) = stage {
             stages.insert(

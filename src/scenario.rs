@@ -257,7 +257,12 @@ impl Definition {
             }
         }
         if self.work_order_stages == Some(true) {
-            let stages = crate::mes::work_order_stages(tx, run, setup, &self.work_orders)?;
+            let stages =
+                crate::mes::work_order_stages(tx, run, setup, &self.work_orders, &|center| {
+                    settings.map_or(Ok(false), |settings| {
+                        settings.off_shift(center, minute as u64)
+                    })
+                })?;
             if let Err(code) = state.record_work_order_stages(stages) {
                 return Ok(Err(code));
             }
