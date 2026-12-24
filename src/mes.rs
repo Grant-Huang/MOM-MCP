@@ -649,6 +649,10 @@ pub struct Setup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) flow_evidence: Option<flow_evidence::Config>,
     pub initial_stock: usize,
+    /// Quantity posted by every raw receipt event. Without it only the first
+    /// receipt is posted, which keeps registered scenarios unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_receipt_quantity: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival_lot_sizes: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1994,12 +1998,27 @@ pub fn project_receipts(
     orders: &[String],
     events: &[mom_des::Event],
 ) -> anyhow::Result<()> {
-    let Some(event) = events.iter().find(|event| event.kind == "receipt_arrival") else {
+    let mut receipts = events
+        .iter()
+        .filter(|event| event.kind == "receipt_arrival")
+        .peekable();
+    if receipts.peek().is_none() {
         return Ok(());
-    };
+    }
     let mut state = load(tx, run, setup, orders)?;
-    if state.receipt_cursor.is_none() {
-        state.stock += QUANTITY;
+    let repeating = setup.raw_receipt_quantity;
+    let quantity = repeating.unwrap_or(QUANTITY);
+    let mut posted = false;
+    for event in receipts {
+        // The scan may cover the retained timeline again, so a posted event is skipped.
+        let due = match state.receipt_cursor {
+            None => true,
+            Some(last) => repeating.is_some() && event.cursor > last,
+        };
+        if !due {
+            continue;
+        }
+        state.stock += quantity;
         state.receipt_cursor = Some(event.cursor);
         tx.execute(
             "UPDATE scenario_runs SET cursor=cursor+1 WHERE id=?1",
@@ -2013,11 +2032,14 @@ pub fn project_receipts(
         state.ledger.push(json!({
             "kind":"receipt",
             "batch":LOT,
-            "delta":QUANTITY,
+            "delta":quantity,
             "event_cursor":event.cursor,
             "minute":event.minute,
             "cursor":cursor
         }));
+        posted = true;
+    }
+    if posted {
         store(tx, run, &state)?;
     }
     Ok(())

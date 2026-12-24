@@ -20421,7 +20421,21 @@ async fn p25_39_warehouse_reconciles_replenishment_with_committed_output() {
             "event":"receipt_arrival","repeat":false,
             "delay":{"distribution":"uniform","min_minutes":6.1,"max_minutes":6.2}
         }));
+    let mut repeating = definition.clone();
     let result = register_definition(&db, definition);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    repeating["scenario_id"] = json!("wa-warehouse-repeating");
+    repeating["event_rules"][1] = json!({"event":"receipt_arrival",
+        "delay":{"distribution":"uniform","min_minutes":2.1,"max_minutes":2.2}});
+    let mut invalid = repeating.clone();
+    invalid["manufacturing"]["raw_receipt_quantity"] = json!(0);
+    assert!(!register_definition(&db, invalid).status.success());
+    repeating["manufacturing"]["raw_receipt_quantity"] = json!(25);
+    let result = register_definition(&db, repeating);
     assert!(
         result.status.success(),
         "{}",
@@ -20458,6 +20472,27 @@ async fn p25_39_warehouse_reconciles_replenishment_with_committed_output() {
         assert_eq!(receipt["ok"], true, "{receipt}");
         receipt
     };
+    // Every receipt event posts its quantity exactly once.
+    {
+        let stocked = open(&host, "wa-warehouse-repeating").await;
+        for minute in 1..=8 {
+            advance(&stocked, minute).await;
+        }
+        let window = read(
+            &stocked,
+            "read_inventory_window",
+            json!({"from_minute":0,"to_minute":8}),
+        )
+        .await;
+        let raw = window["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["position"]["item_id"] == "WA-RAW" || row["item_id"] == "WA-RAW")
+            .unwrap_or_else(|| panic!("{window}"));
+        // Each 2.1–2.2 minute gap lands three minutes later: minute 3 and minute 6.
+        assert_eq!(raw["window"]["received"], "50", "{window}");
+    }
     let shortage = read(
         &baseline,
         "read_material_readiness",

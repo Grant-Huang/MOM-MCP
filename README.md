@@ -366,7 +366,7 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 
 在场景 manufacturing.automatic_inspection.quality_facts 中加入
 `"sampling_v1":{"seed":42,"disturbed_start":false,"calibrated":true,"missing_trial":false}`。
-长周期运行可加 `"recurring_causes":[{"characteristic":"width","first":4,"every":11,"shift_um":30}]`，让不良反复出现。到达工单的交期用 `analysis_plan.arrival_due_lead_minutes` 登记。
+长周期运行可加 `"recurring_causes":[{"characteristic":"width","first":4,"every":11,"shift_um":30}]`，让不良反复出现。到达工单的交期用 `analysis_plan.arrival_due_lead_minutes` 登记。到货默认只在首次事件入账 10 件；加 `manufacturing.raw_receipt_quantity` 后，每次到货事件都按该数量入账，适合连续多天的库存分析。
 启用后以每批一件的五项实测代替 reject_every 周期判退，沿用返工与报废规则。受信 inspect_run 可核对 measurement 和首次终检的 gauge_study。省略本字段沿用原行为。见 [设计](docs/DESIGN.md) 与 P25-66。
 
 ### 采购分批模拟

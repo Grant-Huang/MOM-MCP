@@ -209,6 +209,8 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。绑定运行以虚拟分钟为时间基；`read_delay` / `read_plan` 回包顶层带机器可读的 `time_base: "run_virtual_minute"`，供消费侧透传，避免把虚拟分钟误读为墙钟。墙钟 `deadline` / `completed_at` 为 `null`，改看 `deadline_minute` / `completed_minute`。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。快照入口（`analysis_snapshot`）仍按墙钟证据计时，不加该取值。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
 
+省略 `from_minute` 时，设备总览与设备状态区间取终点之前一天，能耗与工艺曲线取一天，设备损失与库存经营取七天；运行较短时从第 0 分钟起。工作桌面不传窗口即可随业务水位滚动。
+
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，`arrival_due_lead_minutes` 按到达工单自身序号轮流取用，得到“到达分钟 + 提前期”的交期（已登记的 `due` 优先，交期每次由已提交的到达事件推出，不另存），只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
 ### 运行控制模式（定速与跟随）

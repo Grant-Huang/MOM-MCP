@@ -1237,7 +1237,7 @@ pub(crate) fn equipment_read_spec(name: &str) -> Spec {
         description,
         domain: "production",
         effect: "read",
-        input: object(&["from_minute"], properties),
+        input: object(&[], properties),
         output: json!({"oneOf":[object(&required, output),
             object(&["ok","code","field"],json!({"ok":{"const":false},"code":text(),"field":text()}))]}),
         preconditions: &["production_site_run"],

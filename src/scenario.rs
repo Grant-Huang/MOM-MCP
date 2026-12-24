@@ -716,6 +716,12 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             "manufacturing.initial_stock exceeds the supported range"
         );
         anyhow::ensure!(
+            setup
+                .raw_receipt_quantity
+                .is_none_or(|quantity| (1..=1_000_000).contains(&quantity)),
+            "manufacturing.raw_receipt_quantity must be 1 to 1000000"
+        );
+        anyhow::ensure!(
             definition.materials.contains_key("LOT-1"),
             "manufacturing requires materials.LOT-1"
         );
@@ -1985,8 +1991,10 @@ impl Scenarios {
                 let Some(config) = &definition.process_sampling else {
                     return Ok(None);
                 };
-                let from = selection.from_minute.unwrap_or(0);
                 let to = selection.to_minute.unwrap_or(clock + 1);
+                let from = selection.from_minute.unwrap_or_else(|| {
+                    crate::equipment_analysis::recent_from(to, crate::energy_efficiency::MAX_WINDOW)
+                });
                 let invalid_filter = selection
                     .equipment_id
                     .as_deref()
@@ -2043,8 +2051,10 @@ impl Scenarios {
                 let Some(config) = &definition.process_sampling else {
                     return Ok(None);
                 };
-                let from = selection.from_minute.unwrap_or(0);
                 let to = selection.to_minute.unwrap_or(clock + 1);
+                let from = selection.from_minute.unwrap_or_else(|| {
+                    crate::equipment_analysis::recent_from(to, crate::process_series::MAX_WINDOW)
+                });
                 let invalid_filter = [
                     selection.point_id.as_deref(),
                     selection.equipment_id.as_deref(),
@@ -2234,7 +2244,9 @@ impl Scenarios {
                     return Ok(None);
                 };
                 let to = selection.to_minute.unwrap_or(clock);
-                let from = selection.from_minute.unwrap_or(0);
+                let from = selection
+                    .from_minute
+                    .unwrap_or_else(|| crate::equipment_analysis::recent_from(to, 7 * 1440));
                 if from > to || to > clock || to - from > 7 * 1440 {
                     Some(json!({"error":"INVALID_ARGUMENT"}))
                 } else {
@@ -2349,8 +2361,13 @@ impl Scenarios {
                 else {
                     return Ok(None);
                 };
-                let from = selection.from_minute.unwrap_or(0);
                 let to = selection.to_minute.unwrap_or(clock + 1);
+                let from = selection.from_minute.unwrap_or_else(|| {
+                    crate::equipment_analysis::recent_from(
+                        to,
+                        crate::equipment_analysis::MAX_WINDOW,
+                    )
+                });
                 if from >= to || to > clock + 1 {
                     Some(json!({"error":"INVALID_ARGUMENT"}))
                 } else {
