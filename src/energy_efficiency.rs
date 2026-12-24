@@ -14,7 +14,7 @@ pub(crate) use mom_mcp::mes_world::{
 
 pub(crate) const LABEL: &str = mom_mcp::mes_world::ENERGY_EFFICIENCY_LABEL;
 const WATT_MINUTES_PER_KWH: f64 = 60_000.0;
-const MAX_WINDOW: u64 = 1440;
+pub(crate) const MAX_WINDOW: u64 = 1440;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

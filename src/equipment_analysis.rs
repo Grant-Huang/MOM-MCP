@@ -19,6 +19,12 @@ use crate::{
 pub(crate) const OVERVIEW: &str = "read_equipment_overview";
 pub(crate) const INTERVALS: &str = "read_equipment_state_intervals";
 pub(crate) const MAX_WINDOW: u64 = 7 * 1440;
+const DEFAULT_WINDOW: u64 = 1440;
+
+/// 省略窗口起点时取终点之前最近的一段，长期运行不会因默认从零开始而越过窗口上限。
+pub(crate) fn recent_from(to: u64, window: u64) -> u64 {
+    to.saturating_sub(window)
+}
 
 pub(crate) fn is_read(name: &str) -> bool {
     matches!(name, OVERVIEW | INTERVALS)
@@ -583,7 +589,7 @@ impl Run<'_> {
         args: &serde_json::Map<String, Value>,
     ) -> anyhow::Result<Result<Value, Rejection>> {
         let a = |key: &str| args.get(key).unwrap_or(&Value::Null);
-        let from = a("from_minute").as_u64().expect("validated window start");
+        let requested_from = a("from_minute").as_u64();
         let requested_to = a("to_minute").as_u64();
         let filter = a("equipment_id").as_str();
         let center_filter = a("work_center_id").as_str();
@@ -591,7 +597,7 @@ impl Run<'_> {
         let key: String = Sha256::digest(serde_json::to_vec(&json!([
             name,
             self.id,
-            from,
+            requested_from,
             requested_to,
             filter,
             center_filter,
@@ -621,6 +627,7 @@ impl Run<'_> {
         };
         let clock = cursor.clock;
         let to = requested_to.unwrap_or(clock + 1);
+        let from = requested_from.unwrap_or_else(|| recent_from(to, DEFAULT_WINDOW));
         if from >= to || to > clock + 1 || to - from > MAX_WINDOW {
             return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
         }
@@ -1052,6 +1059,13 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_window_start_stays_inside_the_limit_on_long_runs() {
+        assert_eq!(recent_from(481, DEFAULT_WINDOW), 0);
+        assert_eq!(recent_from(10_081, DEFAULT_WINDOW), 8_641);
+        assert_eq!(10_081 - recent_from(10_081, MAX_WINDOW), MAX_WINDOW);
+    }
 
     #[test]
     fn overlapping_faults_and_repeat_repairs_are_counted_once() {
