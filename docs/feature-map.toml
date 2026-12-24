@@ -2402,6 +2402,14 @@ layers = ["rust-integration"]
 tests = { rust-integration = "p25_88_product_mix_separates_families_stock_and_quality" }
 
 [[case]]
+id = "P25-91"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_91_process_series_card_requires_a_point_only_when_ambiguous" }
+
+[[case]]
 id = "P25-90"
 phase = "P25"
 spec = "acceptance/P25.md"

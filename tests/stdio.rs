@@ -30714,6 +30714,96 @@ async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
 }
 
 #[tokio::test]
+async fn p25_91_process_series_card_requires_a_point_only_when_ambiguous() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("process-points.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let point = |id: &str, equipment: &str| {
+        json!({"id": id, "equipment_id": equipment, "unit": "kW", "running_kw": 20.0,
+               "idle_kw": 3.0, "fault_kw": 0.0, "high_limit": 40.0, "hysteresis": 2.0})
+    };
+    for (scenario, points) in [
+        ("wa-one-point", vec![point("LOAD-1", "VMC-01")]),
+        (
+            "wa-two-points",
+            vec![point("LOAD-1", "VMC-01"), point("LOAD-2", "VMC-02")],
+        ),
+    ] {
+        let ambiguous = points.len() > 1;
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+        definition["scenario_id"] = json!(scenario);
+        definition["process_sampling"] = json!({
+            "interval_minutes": 1, "points": points,
+            "meters": [{"id": "M-1", "point_id": "LOAD-1", "parent": null}],
+            "interventions": []
+        });
+        let registered = register_definition(&db, definition);
+        assert!(registered.status.success(), "{registered:?}");
+        let (host, _host) =
+            connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+        let run = open(&host, scenario).await;
+        call(
+            &host,
+            "advance_to",
+            json!({"run_id": run, "target_minute": 2}),
+        )
+        .await;
+        let world = connect_mes_world(
+            &db,
+            &run,
+            &[site.as_slice(), &["--world-process-series"]].concat(),
+        )
+        .await;
+        let card = call(&world, "world.describe", json!({})).await;
+        let operation = card["capabilities"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|operation| operation["id"] == "mes.equipment.read_process_series")
+            .unwrap();
+        let parameter = operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|parameter| parameter["name"] == "point_id")
+            .unwrap();
+        let read = async |arguments| {
+            call(
+                &world,
+                "world.query",
+                json!({"operation":"mes.equipment.read_process_series","arguments":arguments}),
+            )
+            .await
+        };
+        assert_eq!(parameter["required"], ambiguous, "{operation}");
+        if ambiguous {
+            assert_eq!(parameter["enum"], json!(["LOAD-1", "LOAD-2"]));
+            assert_eq!(
+                operation["analysis"]["required_parameters"],
+                json!(["point_id"])
+            );
+            assert_eq!(read(json!({})).await["code"], "INVALID_ARGUMENT");
+        } else {
+            assert!(parameter.get("enum").is_none(), "{parameter}");
+            assert_eq!(read(json!({})).await["ok"], true);
+        }
+        // 卡片列出的每个可选值都必须真的能读
+        for id in parameter["enum"].as_array().into_iter().flatten() {
+            assert_eq!(read(json!({"point_id": id})).await["ok"], true, "{id}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn p25_77_same_equipment_changeover_aligns_alarm_inspection_and_raw_value() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("process-series-switch.sqlite");

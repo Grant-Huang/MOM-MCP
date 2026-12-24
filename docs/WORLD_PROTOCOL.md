@@ -418,7 +418,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 | `mes.warehouse.read_inventory_window` | `inventory_window@1` |
 
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-lot-genealogy` 后，同一说明也附在 `mes.quality.read_lot_genealogy` 上，分页字段为 `next_after_edge_id`。
-开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-quality-spc` 后，同一说明也附在 `mes.quality.read_spc` 上。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。开启 `--world-energy-efficiency` 后，同一说明也附在 `mes.equipment.read_energy_efficiency` 上。
+开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-quality-spc` 后，同一说明也附在 `mes.quality.read_spc` 上。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。开启 `--world-energy-efficiency` 后，同一说明也附在 `mes.equipment.read_energy_efficiency` 上。场景登记了多个工艺采样点时，`mes.equipment.read_process_series` 的 `point_id` 在卡片上为必填，并以 `enum` 列出可选点位；只有一个采样点时可省略。
 
 ## 班次达成与交付偏差
 

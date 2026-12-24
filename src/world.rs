@@ -70,6 +70,7 @@ pub struct World {
     inventory_operations_requested: bool,
     quality_measurements_requested: bool,
     process_series_requested: bool,
+    process_points: Vec<String>,
     lot_genealogy_requested: bool,
     quality_spc_requested: bool,
     energy_efficiency_requested: bool,
@@ -379,6 +380,11 @@ impl World {
                 && desktops.energy_efficiency
                 && scenarios.has_process_sampling(&run)?,
         };
+        let process_points = if query_access.process_series {
+            scenarios.process_points(&run)?
+        } else {
+            Vec::new()
+        };
         let mut disconnected_queries = Vec::new();
         if reference_scope.is_some() {
             scenarios.bind_desktop_reads(&run, desktops)?;
@@ -455,6 +461,7 @@ impl World {
             inventory_operations_requested: desktops.inventory_operations,
             quality_measurements_requested: desktops.quality_measurements,
             process_series_requested: desktops.process_series,
+            process_points,
             lot_genealogy_requested: desktops.lot_genealogy,
             quality_spc_requested: desktops.quality_spc,
             energy_efficiency_requested: desktops.energy_efficiency,
@@ -844,6 +851,12 @@ impl World {
             result["capabilities"]["source"] = json!({"system":"mom-mcp"});
         }
         result["capabilities"]["source"]["instance"] = json!(self.cursor_scope);
+        if self.query_access.process_series {
+            mom_mcp::mes_world::require_process_point(
+                &mut result["capabilities"],
+                &self.process_points,
+            );
+        }
         if result["capabilities"]["card_revision"].is_string() {
             mom_mcp::mes_world::revise_card(&mut result["capabilities"]);
         }
