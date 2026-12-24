@@ -2343,6 +2343,13 @@ impl Scenarios {
                             .map(|thresholds| thresholds.b_through)
                             .unwrap_or(0.95),
                     );
+                    crate::stock_policy::apply(
+                        &mut result,
+                        &facts,
+                        config.stock_policy.as_ref(),
+                        (from, to),
+                        (selection.item_id.as_deref(), selection.location.as_deref()),
+                    );
                     result["site"] = json!(settings.site());
                     result["committed_minute"] = json!(clock);
                     Some(result)
