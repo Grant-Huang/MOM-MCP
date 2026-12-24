@@ -1220,6 +1220,52 @@ fn post_usage(
     Ok(true)
 }
 
+/// Scheduled draws refused for lack of stock, summed by item and location. They never reached
+/// the books, so consumption in the same window understates real demand.
+pub(crate) fn unfilled_usage(
+    tx: &rusqlite::Connection,
+    run: &str,
+    events: &[mom_des::Event],
+    (from, to): (u64, u64),
+    (item, location): (Option<&str>, Option<&str>),
+) -> anyhow::Result<Vec<Value>> {
+    let rejected = tx
+        .prepare(
+            "SELECT reference FROM warehouse_event_postings WHERE run=?1 AND status='rejected'",
+        )?
+        .query_map([run], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+    let mut totals = std::collections::BTreeMap::<_, (u64, i64, u64)>::new();
+    for event in events.iter().filter(|event| {
+        event.kind == crate::warehouse_calendar::EVENT && (from..=to).contains(&event.minute)
+    }) {
+        let tick: CalendarPostings = serde_json::from_value(event.payload.clone())?;
+        for (ordinal, usage) in tick.consumptions.into_iter().enumerate() {
+            if !rejected.contains(&format!("CAL-U-{}-{ordinal}", event.cursor))
+                || item.is_some_and(|wanted| wanted != usage.item_id)
+                || location.is_some_and(|wanted| wanted != usage.location)
+            {
+                continue;
+            }
+            let quantity = crate::inventory::parse_quantity(&usage.quantity)
+                .ok_or_else(|| anyhow::anyhow!("invalid scheduled quantity"))?;
+            let total = totals
+                .entry((usage.item_id, usage.location, usage.unit))
+                .or_default();
+            total.0 += 1;
+            total.1 += quantity;
+            total.2 = event.minute;
+        }
+    }
+    Ok(totals
+        .into_iter()
+        .map(|((item, location, unit), (count, quantity, last))| {
+            json!({"item_id":item,"location":location,"unit":unit,"count":count,
+                "quantity":crate::inventory::quantity(quantity),"last_minute":last})
+        })
+        .collect())
+}
+
 pub(crate) fn project_events(
     tx: &Transaction<'_>,
     run: &str,

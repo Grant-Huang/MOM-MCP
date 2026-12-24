@@ -706,6 +706,23 @@ pub fn extend_run_card(
                     "预计可用量首次为负的交期、物料和工单",
                     true
                 ),
+                field(
+                    "unfilled_usage",
+                    "array",
+                    "因可用量不足被整笔拒绝的计划领用，按物料和库位汇总；不在消耗量内，有记录时需求、ABC 和安全库存偏低或失真",
+                    false
+                ),
+                field("unfilled_usage.item_id", "string", "物料编号", false),
+                field("unfilled_usage.location", "string", "库位编号", false),
+                field("unfilled_usage.unit", "string", "计量单位", false),
+                field("unfilled_usage.count", "integer", "被拒次数", false),
+                field("unfilled_usage.quantity", "string", "被拒数量合计", false),
+                field(
+                    "unfilled_usage.last_minute",
+                    "integer",
+                    "最近一次被拒的分钟",
+                    false
+                ),
                 field("gaps", "array", "缺少且未估算的证据", false)
             ]),
         );
