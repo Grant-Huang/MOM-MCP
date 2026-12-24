@@ -406,10 +406,12 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
-以下六项读取另以 `produces` 声明产出契约，对接方可按契约匹配读取，不必记住操作编号。契约只标识既有回包的结构，不改变参数、字段和数值；回包结构有不兼容变化时升版本号。
+以下八项读取另以 `produces` 声明产出契约，对接方可按契约匹配读取，不必记住操作编号。契约只标识既有回包的结构，不改变参数、字段和数值；回包结构有不兼容变化时升版本号。
 
 | 操作 | `produces` |
 | --- | --- |
+| `mes.equipment.list` | `equipment_list@1` |
+| `mes.equipment.read_overview` | `equipment_overview@1` |
 | `mes.equipment.read_state_intervals` | `equipment_state_intervals@1` |
 | `mes.lean.read_overview` | `lean_overview@1` |
 | `mes.planning.read_orders` | `planning_orders@1` |
