@@ -31,6 +31,8 @@ SITE_ZONE = ZoneInfo("America/Vancouver")
 SEED = 43
 DAY = 1440
 ITEMS = ["WA-RAW", "WA-PART", "WA-TOOL", "WA-BEARING", "WA-PACK"]
+# Supplier deliveries post only against an active item revision.
+PURCHASED = ["WA-TOOL", "WA-BEARING", "WA-PACK"]
 SHIFTS = [("A", "06:00", "14:00"), ("B", "14:00", "22:00")]
 # Every read group the binding can open; the shift list shares the shift_attainment switch.
 READS = {
@@ -197,6 +199,8 @@ def configure_shifts(binary, settings, d):
         successful(
             call, "create_mes_settings_draft", draft_id="RECENT", base_version=1, idempotency_key="draft",
             work_centers=[{"work_center": center, "active": True} for center in centers],
+            # Sound deliveries are usable on arrival; the calendar still holds nonconforming pieces.
+            default_receipt_inspection=False,
             shifts=[
                 {"shift_id": f"{center}-{name}", "work_center": center, "start_local": begin, "end_local": end}
                 for center in centers for name, begin, end in SHIFTS
@@ -270,14 +274,19 @@ def build(binary, folder, d, start, minutes, progress=True):
     with connections(binary, folder, start) as (execute, supervise):
         base = successful(execute, "open_scenario", scenario_id=SCENARIO, version=1)["run_id"]
         run = successful(execute, "open_from_base", run_id=base, seed=SEED, idempotency_key="recent")["run_id"]
-        for item in ITEMS:
+
+        def write(tool, key, **arguments):
+            cursor = successful(execute, "get_run", run_id=run)["cursor"]
             successful(
-                execute, "call_tool", run_id=run, name="create_item", authorization_ref=f"item-{item}",
-                arguments={
-                    "item_id": item, "base_unit": "each", "idempotency_key": f"item-{item}",
-                    "expected_cursor": successful(execute, "get_run", run_id=run)["cursor"],
-                },
+                execute, "call_tool", run_id=run, name=tool, authorization_ref=key,
+                arguments={**arguments, "idempotency_key": key, "expected_cursor": cursor},
             )
+
+        for item in ITEMS:
+            write("create_item", f"item-{item}", item_id=item, base_unit="each")
+        for item in PURCHASED:
+            write("create_item_revision", f"draft-{item}", item_id=item, revision=1, name=item)
+            write("activate_revision", f"activate-{item}", revision_type="item", item_id=item, revision=1)
         repairs = drive(execute, supervise, run, 1, minutes, 0, progress)
     save_json(folder / "run.json", {"run": run, "start": start})
     return run, repairs
@@ -328,12 +337,18 @@ def verify(binary):
     d["equipment_facts"]["devices"]["VMC-01"]["component"].update(
         random_failure_delay=normal(40, 5, 30), repair_delay=normal(20, 2, 15)
     )
+    d["warehouse_calendar"]["receipts"]["PACK"]["minute_of_day"] = 60
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
         run, repairs = build(binary, folder, d, start.strftime("%Y-%m-%dT%H:%M:%SZ"), 240, progress=False)
         require(repairs >= 1, ("no machine stopped", repairs))
         write_binding(folder, folder, run)
         enabled = check_reads(binary, folder)
+
+        with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
+            stock = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-PACK"})
+        delivered = [row["available"] for row in stock["data"]["items"]]
+        require(delivered == ["500"], ("scheduled delivery did not reach usable stock", stock))
 
         def states():
             with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
@@ -347,7 +362,7 @@ def verify(binary):
         require("running" in seen[repaired:], ("machine did not return to production", seen))
         extended = extend(binary, folder, 5)
         require(extended["committed_minute"] == 245 and states()["committed_minute"] == 245, extended)
-    return {"ok": True, "repairs": repairs, "enabled_operations": enabled, "states": seen}
+    return {"ok": True, "repairs": repairs, "enabled_operations": enabled, "delivered": delivered, "states": seen}
 
 
 def main():
