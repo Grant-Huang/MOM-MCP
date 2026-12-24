@@ -231,7 +231,7 @@ python3 -B scripts/run_five_domain_template.py prepare --output /srv/mom-mcp/fiv
 python3 -B scripts/run_five_domain_template.py verify
 ```
 
-`prepare` 一次完成登记、推进和绑定，供部署方切换公网入口使用。它只接受新的持久目录，核对全部操作已接入，不启动也不发布服务。 [切换步骤](docs/DEPLOYMENT_GUIDE.md#把公网入口切换到五域模板运行)
+`prepare` 一次完成登记、推进和绑定，供部署方切换公网入口使用。它只接受新的持久目录，核对全部操作已接入，不启动也不发布服务。 [切换步骤](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#把公网入口切换到五域模板运行)
 
 `register` 写入隔离场景库并配置站点班次。`advance` 创建产品、推进到第 36 分钟并保存快照。`bind` 写出五域桌面绑定。`verify` 在本机模拟运行上核对 18 项桌面读取、返工、盘点和班次产能。部署入口仍须单独验收。
 
