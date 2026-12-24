@@ -26788,6 +26788,23 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     )
     .await;
     assert_eq!(boundary["ok"], true, "{boundary}");
+    let measured = &boundary["data"]["measured"];
+    let excluded: u64 = measured["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["equipment_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(
+        measured["equipment_count"].as_u64().unwrap() + excluded,
+        measured["total_equipment_count"].as_u64().unwrap(),
+        "{measured}"
+    );
+    assert_eq!(
+        measured["total_equipment_count"],
+        boundary["data"]["items"].as_array().unwrap().len(),
+        "{measured}"
+    );
     for invalid in [
         json!({"micro_stop_threshold_minutes": 0}),
         json!({"threshold_version": "版".repeat(65)}),

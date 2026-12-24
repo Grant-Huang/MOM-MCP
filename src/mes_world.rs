@@ -568,6 +568,12 @@ pub fn extend_run_card(
             ]),
             json!([
                 field("items", "array", "各设备的效率因子、损失和故障恢复", false),
+                field(
+                    "measured",
+                    "object",
+                    "只汇总证据完整的设备：oee 与三因子、计入台数、总台数、计划时间占比和未计入原因；须连同覆盖台数展示，不代表全站；设备超过 100 台时为 null",
+                    true
+                ),
                 field("weighting", "string", "混合产品按标准时间加权", false),
                 field(
                     "predictive_maintenance",
