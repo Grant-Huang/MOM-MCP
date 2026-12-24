@@ -406,6 +406,17 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 旧客户端可以忽略 `analysis`。需要严格解析新增字段时，按 `analysis.contract` 识别 `analysis_read@1`。对照样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。验收见 [P25-62](acceptance/P25.md#分析读取契约)。
 
+以下六项读取另以 `produces` 声明产出契约，对接方可按契约匹配读取，不必记住操作编号。契约只标识既有回包的结构，不改变参数、字段和数值；回包结构有不兼容变化时升版本号。
+
+| 操作 | `produces` |
+| --- | --- |
+| `mes.equipment.read_state_intervals` | `equipment_state_intervals@1` |
+| `mes.lean.read_overview` | `lean_overview@1` |
+| `mes.planning.read_orders` | `planning_orders@1` |
+| `mes.planning.read_overview` | `planning_overview@1` |
+| `mes.warehouse.read_inventory_cycle_count` | `inventory_cycle_count@1` |
+| `mes.warehouse.read_inventory_window` | `inventory_window@1` |
+
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-lot-genealogy` 后，同一说明也附在 `mes.quality.read_lot_genealogy` 上，分页字段为 `next_after_edge_id`。
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-quality-spc` 后，同一说明也附在 `mes.quality.read_spc` 上。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。开启 `--world-energy-efficiency` 后，同一说明也附在 `mes.equipment.read_energy_efficiency` 上。
 

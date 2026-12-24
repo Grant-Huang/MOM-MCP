@@ -103,6 +103,8 @@ pub struct DesktopOperation {
     pub tool: &'static str,
     label: &'static str,
     pub domain: DesktopDomain,
+    /// Contract a client may match instead of our operation id. Declared where clients rely on the shape.
+    pub produces: Option<&'static str>,
 }
 
 pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
@@ -113,108 +115,126 @@ pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
             tool: "read_equipment_overview",
             label: "读取设备总览",
             domain: Equipment,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.equipment.read_state_intervals",
             tool: "read_equipment_state_intervals",
             label: "读取设备状态区间",
             domain: Equipment,
+            produces: Some("equipment_state_intervals@1"),
         },
         DesktopOperation {
             id: "mes.quality.read_overview",
             tool: "read_quality_overview",
             label: "读取质量总览",
             domain: Quality,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.quality.read_cohort",
             tool: "read_quality_cohort",
             label: "读取质量分组",
             domain: Quality,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.quality.read_disposition_queue",
             tool: "read_quality_disposition_queue",
             label: "读取质量待处置工单",
             domain: Quality,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.quality.read_observation",
             tool: "read_quality_observation",
             label: "读取工单检验和处置",
             domain: Quality,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.quality.read_batch_impact",
             tool: "read_batch_impact",
             label: "读取批次影响",
             domain: Quality,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.warehouse.read_overview",
             tool: "read_warehouse_overview",
             label: "读取仓库总览",
             domain: Warehouse,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.warehouse.read_stock_position",
             tool: "read_stock_position",
             label: "读取库存可发与批次",
             domain: Warehouse,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.warehouse.read_inventory_window",
             tool: "read_inventory_window",
             label: "读取库存收发存",
             domain: Warehouse,
+            produces: Some("inventory_window@1"),
         },
         DesktopOperation {
             id: "mes.warehouse.read_material_readiness",
             tool: "read_material_readiness",
             label: "读取工单齐套",
             domain: Warehouse,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.warehouse.read_inventory_cycle_count",
             tool: "read_inventory_cycle_count",
             label: "读取盘点差异",
             domain: Warehouse,
+            produces: Some("inventory_cycle_count@1"),
         },
         DesktopOperation {
             id: "mes.planning.read_overview",
             tool: "read_planning_overview",
             label: "读取计划总览",
             domain: Planning,
+            produces: Some("planning_overview@1"),
         },
         DesktopOperation {
             id: "mes.planning.read_orders",
             tool: "read_planning_orders",
             label: "读取计划工单队列",
             domain: Planning,
+            produces: Some("planning_orders@1"),
         },
         DesktopOperation {
             id: "mes.planning.read_changes",
             tool: "read_planning_changes",
             label: "读取交期和优先级变更",
             domain: Planning,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.production.read_trend",
             tool: "read_production_trend",
             label: "读取已提交生产趋势",
             domain: Planning,
+            produces: None,
         },
         DesktopOperation {
             id: "mes.lean.read_overview",
             tool: "read_lean_overview",
             label: "读取精益总览",
             domain: Lean,
+            produces: Some("lean_overview@1"),
         },
         DesktopOperation {
             id: "mes.lean.read_work_order_flow",
             tool: "read_work_order_flow",
             label: "读取工单流动时间",
             domain: Lean,
+            produces: None,
         },
     ]
 };
@@ -250,6 +270,9 @@ impl DesktopOperation {
             parameters,
             json!(fields::desktop(self.tool)),
         );
+        if let Some(contract) = self.produces {
+            card["produces"] = json!(contract);
+        }
         analysis::attach(&mut card);
         card
     }
