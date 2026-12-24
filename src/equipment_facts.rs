@@ -46,9 +46,23 @@ pub(crate) struct Changeover {
     pub to_minute: u64,
     from_part: String,
     to_part: String,
+    /// Part of the stop spent on work that does not need the machine stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_minutes: Option<u64>,
 }
 
 impl Config {
+    /// Registered external work of a changeover that ran exactly as planned. An interrupted
+    /// changeover matches no window, because nobody registered how its parts divide.
+    pub(crate) fn external_minutes(&self, asset: &str, start: u64, end: u64) -> Option<u64> {
+        self.devices
+            .get(asset)?
+            .changeovers
+            .iter()
+            .find(|window| window.from_minute == start && window.to_minute == end)?
+            .external_minutes
+    }
+
     pub(crate) fn fault_sources(&self) -> impl Iterator<Item = &str> {
         self.devices
             .iter()
@@ -88,7 +102,10 @@ impl Config {
                     .all(|window| window.from_minute < window.to_minute
                         && identifier(&window.from_part)
                         && identifier(&window.to_part)
-                        && window.from_part != window.to_part)
+                        && window.from_part != window.to_part
+                        && window.external_minutes.is_none_or(
+                            |external| external <= window.to_minute - window.from_minute
+                        ))
                     && device
                         .changeovers
                         .windows(2)
