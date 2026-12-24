@@ -471,6 +471,30 @@ pub fn extend_run_card(
                     false
                 ),
                 field(
+                    "product_families.completed_order_count",
+                    "integer",
+                    "窗口内完工的工单数",
+                    false
+                ),
+                field(
+                    "product_families.processing_minutes",
+                    "integer",
+                    "累计加工分钟",
+                    false
+                ),
+                field(
+                    "product_families.waiting_minutes",
+                    "integer",
+                    "累计等待分钟",
+                    false
+                ),
+                field(
+                    "product_families.rework_minutes",
+                    "integer",
+                    "累计返工分钟",
+                    false
+                ),
+                field(
                     "product_families.processing_minutes_per_order",
                     "number",
                     "每张工单平均加工分钟；没有工单时为 null",
