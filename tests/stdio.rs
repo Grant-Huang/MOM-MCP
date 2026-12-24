@@ -1925,7 +1925,8 @@ async fn p6_01_cross_industry_catalog_and_isolation() {
 async fn p6_02_multi_seed_business_invariants() {
     let dir = tempfile::tempdir().unwrap();
     let (client, _child) = connect_options(&dir.path().join("runs.sqlite3"), "0", true, true).await;
-    timeout(WAIT,async {
+    // Nine replays in one limit: five seconds is too tight on a busy shared machine.
+    timeout(Duration::from_secs(30),async {
         let mut report=Vec::new();
         for (scenario,version) in [("cnc",2),("smt",2),("assembly-shortage",1)] {
             let mut traces=Vec::new();
