@@ -163,7 +163,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 设备 | `--world-equipment-analysis` | 绑定站点、制造运行与设备拓扑。八态详情使用可用的设备状态证据。 | `mes.equipment.read_overview`、`mes.equipment.read_state_intervals` |
 | 质量 | `--world-quality-analysis` | 绑定站点与制造运行。返工、首件和检验依赖该运行启用的质量事实。 | `mes.quality.read_overview`、`mes.quality.read_cohort`、`mes.quality.read_disposition_queue`、`mes.quality.read_observation`、`mes.quality.read_batch_impact` |
 | 仓库 | `--world-warehouse-analysis` | `warehouse_plan` | `mes.warehouse.read_overview`、`mes.warehouse.read_stock_position`、`mes.warehouse.read_inventory_window`、`mes.warehouse.read_material_readiness`、`mes.warehouse.read_inventory_cycle_count` |
-| 计划 | `--world-planning-analysis` | 制造运行登记了 `analysis_plan.due`。趋势另需自动检验与已提交逐分钟历史。 | `mes.planning.read_overview`、`mes.planning.read_orders`、`mes.planning.read_changes`、`mes.production.read_trend` |
+| 计划 | `--world-planning-analysis` | 制造运行登记了 `analysis_plan.due` 或 `analysis_plan.arrival_due_lead_minutes`。趋势另需自动检验与已提交逐分钟历史。 | `mes.planning.read_overview`、`mes.planning.read_orders`、`mes.planning.read_changes`、`mes.production.read_trend` |
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
@@ -179,7 +179,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 精益工单流与等待汇总按已流逝时间计量。默认事件上界为提交分钟加一，以包含当分钟事件。开放阶段只累计至提交分钟，已结束工单的历时止于结束事件。例如第 2 分钟开始等料、第 25 分钟仍未结束时累计 23 分钟。
 
-部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
+部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。`steps` 按工单实际流经的先后列出各工作中心的加工、等待、返工分钟、单均分钟和窗口末在制工单数，只归集带工作中心的阶段事实；检验占用计入 `waiting_quality`，不另拆。缺搬运、产品族和换型内外部分类时对应字段为 null，并写入 `gaps`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
 
@@ -209,7 +209,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。绑定运行以虚拟分钟为时间基；`read_delay` / `read_plan` 回包顶层带机器可读的 `time_base: "run_virtual_minute"`，供消费侧透传，避免把虚拟分钟误读为墙钟。墙钟 `deadline` / `completed_at` 为 `null`，改看 `deadline_minute` / `completed_minute`。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。快照入口（`analysis_snapshot`）仍按墙钟证据计时，不加该取值。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
 
-受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
+受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，`arrival_due_lead_minutes` 按到达工单自身序号轮流取用，得到“到达分钟 + 提前期”的交期（已登记的 `due` 优先，交期每次由已提交的到达事件推出，不另存），只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
 ### 运行控制模式（定速与跟随）
 

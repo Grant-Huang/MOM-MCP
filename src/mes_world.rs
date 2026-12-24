@@ -405,6 +405,40 @@ pub fn extend_run_card(
                     "窗口内等待证据指向的工序或工位",
                     true
                 ),
+                field(
+                    "steps",
+                    "array",
+                    "按实际流经顺序排列的工作中心；缺工序事实时为空",
+                    false
+                ),
+                field("steps.sequence", "integer", "流经顺序", false),
+                field("steps.work_center", "string", "工作中心", false),
+                field("steps.processing_minutes", "integer", "加工分钟", false),
+                field(
+                    "steps.waiting_minutes",
+                    "integer",
+                    "等物料、设备和检验的分钟",
+                    false
+                ),
+                field("steps.rework_minutes", "integer", "返工分钟", false),
+                field(
+                    "steps.processing_minutes_per_order",
+                    "number",
+                    "每张工单平均加工分钟",
+                    false
+                ),
+                field(
+                    "steps.waiting_minutes_per_order",
+                    "number",
+                    "每张工单平均等待分钟",
+                    false
+                ),
+                field(
+                    "steps.wip_order_count",
+                    "integer",
+                    "窗口末仍停留的工单数",
+                    false
+                ),
                 field("changeovers", "array", "换型时长及前后零件", false),
                 field("gaps", "array", "缺少且未估算的证据", false)
             ]),

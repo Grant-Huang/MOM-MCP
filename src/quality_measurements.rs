@@ -572,6 +572,7 @@ mod tests {
             disturbed_start: false,
             calibrated: true,
             missing_trial: false,
+            recurring_causes: Vec::new(),
         }
     }
 

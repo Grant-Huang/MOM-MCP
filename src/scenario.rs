@@ -108,6 +108,19 @@ impl Definition {
         }
     }
 
+    /// Date the orders that have arrived so far, for plans that promise arrivals.
+    fn register_arrival_dues(&mut self, events: &[mom_des::Event]) {
+        if let Some(plan) = &mut self.analysis_plan {
+            plan.register_arrivals(
+                ARRIVAL_ORDER_PREFIX,
+                events
+                    .iter()
+                    .filter(|event| event.kind == ORDER_ARRIVAL_EVENT)
+                    .map(|event| (event.cursor, event.minute)),
+            );
+        }
+    }
+
     fn equipment_calendar(
         &self,
         settings: Option<&RunSettings>,
@@ -535,6 +548,14 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             .len()
             == orders.len(),
         "duplicate work_orders"
+    );
+    anyhow::ensure!(
+        definition.order_arrival_template.is_some()
+            || definition
+                .analysis_plan
+                .as_ref()
+                .is_none_or(|plan| !plan.promises_arrivals()),
+        "arrival due lead minutes require automatic order arrivals"
     );
     if let Some(template) = &definition.order_arrival_template {
         anyhow::ensure!(
@@ -1822,7 +1843,7 @@ impl Scenarios {
         let Some((definition, snapshot, cursor)) = record else {
             return Ok(None);
         };
-        let definition: Definition = serde_json::from_str(&definition)?;
+        let mut definition: Definition = serde_json::from_str(&definition)?;
         let settings: RunSettings = serde_json::from_str(&snapshot)?;
         if self.production.as_ref().map(|source| source.site.id()) != Some(settings.site()) {
             return Ok(None);
@@ -1837,6 +1858,9 @@ impl Scenarios {
             .map(serde_json::from_str::<Simulation>)
             .transpose()?;
         let timeline = simulation.as_ref().map(|state| &state.timeline);
+        if let Some(timeline) = timeline {
+            definition.register_arrival_dues(&timeline.events);
+        }
         let clock = timeline.map_or(0, |timeline| timeline.clock);
         let no_activity = |window: std::ops::Range<u64>| -> anyhow::Result<bool> {
             let Some(timeline) = timeline else {
@@ -3475,6 +3499,9 @@ impl Scenarios {
             |row| row.get(0),
         )?;
         let mut definition: Definition = serde_json::from_str(&source)?;
+        if let Some(state) = &stored {
+            definition.register_arrival_dues(&state.timeline.events);
+        }
         let quality_reads = self.quality_reads
             && access == ScenarioAccess::Execute
             && snapshot.is_some()

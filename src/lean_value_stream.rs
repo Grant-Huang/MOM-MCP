@@ -110,6 +110,7 @@ pub(crate) fn compose(
             "takt_status": if demand == Some(0.0) { "undefined_zero_demand" } else if demand.is_none() || available.is_none() { "missing_input" } else { "computed" },
             "bottleneck": Value::Null,
             "changeovers": changeovers.iter().map(changeover_row).collect::<Vec<_>>(),
+            "steps": [],
             "orders": [],
             "wip_age": Value::Null,
             "cycle_quantiles": Value::Null,
@@ -232,12 +233,89 @@ pub(crate) fn compose(
         "bottleneck": bottleneck,
         "by_stage_minutes": by_stage,
         "changeovers": changeovers.iter().map(changeover_row).collect::<Vec<_>>(),
+        "steps": steps(segments, from, to),
         "orders": order_rows,
         "wip_age": wip_age,
         "cycle_quantiles": cycle_quantiles,
         "little_law": {"status":"not_used","reason":"flow_not_stable_enough_for_prediction"},
         "gaps": gaps,
     })
+}
+
+#[derive(Default)]
+struct Step {
+    processing: u64,
+    waiting: u64,
+    rework: u64,
+    orders: BTreeSet<String>,
+    waiting_orders: BTreeSet<String>,
+    wip: BTreeSet<String>,
+    offsets: Vec<u64>,
+}
+
+/// One row per work centre in the order material was observed to reach them.
+/// Only committed stage evidence is used. A stage without a work centre stays in
+/// the totals and is not assigned to a neighbouring step.
+fn steps(segments: &[Segment], from: u64, to: u64) -> Vec<Value> {
+    let mut released = BTreeMap::<&str, u64>::new();
+    for segment in segments {
+        let first = released.entry(&segment.work_order).or_insert(segment.from);
+        *first = (*first).min(segment.from);
+    }
+    let mut steps = BTreeMap::<&str, Step>::new();
+    for segment in segments {
+        let (Some(center), Some(stage), Some((start, end))) = (
+            segment.work_center.as_deref(),
+            segment.stage.as_deref(),
+            clip(segment, from, to),
+        ) else {
+            continue;
+        };
+        let step = steps.entry(center).or_default();
+        let minutes = end - start;
+        match stage {
+            "processing" => step.processing += minutes,
+            "rework" => step.rework += minutes,
+            "waiting_material" | "waiting_equipment" | "waiting_quality" => {
+                step.waiting += minutes;
+                step.waiting_orders.insert(segment.work_order.clone());
+            }
+            _ => continue,
+        }
+        step.orders.insert(segment.work_order.clone());
+        step.offsets
+            .push(segment.from - released[segment.work_order.as_str()]);
+        // `until` is the committed minute for a stage that is still open.
+        if segment.until >= to {
+            step.wip.insert(segment.work_order.clone());
+        }
+    }
+    let mut rows: Vec<_> = steps
+        .into_iter()
+        .map(|(center, mut step)| {
+            step.offsets.sort_unstable();
+            (step.offsets[(step.offsets.len() - 1) / 2], center, step)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, (_, center, step))| {
+            let count = step.orders.len() as f64;
+            json!({
+                "sequence": index + 1,
+                "work_center": center,
+                "order_count": step.orders.len(),
+                "processing_minutes": step.processing,
+                "waiting_minutes": step.waiting,
+                "rework_minutes": step.rework,
+                "processing_minutes_per_order": step.processing as f64 / count,
+                "waiting_minutes_per_order": step.waiting as f64 / count,
+                "waiting_order_count": step.waiting_orders.len(),
+                "wip_order_count": step.wip.len(),
+            })
+        })
+        .collect()
 }
 
 fn wip_age(segments: &[Segment], from: u64, to: u64) -> Value {
@@ -597,6 +675,41 @@ mod tests {
                 .iter()
                 .all(|gap| gap != "changeover_work_order_pair")
         );
+    }
+
+    #[test]
+    fn steps_follow_observed_flow_and_reconcile_with_totals() {
+        let segments = [
+            segment("WO-1", "waiting_equipment", "WA-VMC", 0, 10),
+            segment("WO-1", "processing", "WA-VMC", 10, 40),
+            segment("WO-1", "waiting_equipment", "WA-ASM", 40, 60),
+            segment("WO-1", "processing", "WA-ASM", 60, 70),
+            segment("WO-2", "processing", "WA-VMC", 20, 60),
+            segment("WO-2", "waiting_equipment", "WA-ASM", 60, 100),
+            Segment {
+                work_order: "WO-1".into(),
+                stage: None,
+                work_center: None,
+                from: 70,
+                until: 100,
+            },
+        ];
+        let result = compose(&segments, &[], 0, 100, None, None, None, true);
+        let steps = result["steps"].as_array().unwrap();
+        // Alphabetical order would put assembly first.
+        assert_eq!(steps[0]["work_center"], "WA-VMC");
+        assert_eq!(steps[1]["work_center"], "WA-ASM");
+        assert_eq!(steps[0]["processing_minutes_per_order"], 35.0);
+        assert_eq!(steps[1]["waiting_minutes"], 60);
+        assert_eq!(steps[1]["waiting_order_count"], 2);
+        // Only the order still waiting at the cut-off counts as work in process.
+        assert_eq!(steps[0]["wip_order_count"], 0);
+        assert_eq!(steps[1]["wip_order_count"], 1);
+        let total = |key: &str| -> u64 { steps.iter().map(|s| s[key].as_u64().unwrap()).sum() };
+        assert_eq!(result["processing_minutes"], total("processing_minutes"));
+        assert_eq!(result["queue_minutes"], total("waiting_minutes"));
+        let missing = compose(&[], &[], 0, 100, None, None, None, false);
+        assert_eq!(missing["steps"], json!([]));
     }
 
     #[test]
