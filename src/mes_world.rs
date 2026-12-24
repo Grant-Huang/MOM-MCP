@@ -27,6 +27,9 @@ pub const LEAN_VALUE_STREAM_CONTRACT: &str = "lean_value_stream@1";
 pub const SHIFT_ATTAINMENT_LABEL: &str = "读取班次达成与交付偏差";
 pub const SHIFT_ATTAINMENT: &str = "mes.production.read_shift_attainment";
 pub const SHIFT_ATTAINMENT_CONTRACT: &str = "shift_attainment@1";
+pub const SHIFT_PLANS_LABEL: &str = "列出已登记的产线班次";
+pub const SHIFT_PLANS: &str = "mes.production.list_shift_plans";
+pub const SHIFT_PLANS_CONTRACT: &str = "shift_plans@1";
 pub const EQUIPMENT_LOSSES_LABEL: &str = "读取设备效率损失与故障恢复";
 pub const EQUIPMENT_LOSSES: &str = "mes.equipment.read_losses";
 pub const EQUIPMENT_LOSSES_CONTRACT: &str = "equipment_losses@1";
@@ -503,6 +506,52 @@ pub fn extend_run_card(
         attainment["produces"] = json!(SHIFT_ATTAINMENT_CONTRACT);
         analysis::attach(&mut attainment);
         operations.push(attainment);
+        // Callers cannot guess registered line and shift ids, so list them beside the read.
+        let mut plans = operation(
+            site,
+            SHIFT_PLANS,
+            SHIFT_PLANS_LABEL,
+            "shift_attainment",
+            json!([
+                {"name":"limit","type":"integer","required":false,"min_value":1,"max_value":100},
+                {"name":"offset","type":"integer","required":false,"min_value":0}
+            ]),
+            json!([
+                field(
+                    "items",
+                    "array",
+                    "已登记的产线班次；最近开始的在前，未开始的在后",
+                    false
+                ),
+                field("items[].line", "string", "产线编号", false),
+                field("items[].shift", "string", "班次编号", false),
+                field(
+                    "items[].local_date",
+                    "string",
+                    "班次在本站的开始日期",
+                    false
+                ),
+                field("items[].product", "string", "计划产品编号", false),
+                field("items[].plan_quantity", "number", "冻结班次计划量", false),
+                field(
+                    "items[].start_minute",
+                    "integer",
+                    "班次开始的运行分钟",
+                    false
+                ),
+                field("items[].end_minute", "integer", "班次结束的运行分钟", false),
+                field(
+                    "items[].status",
+                    "string",
+                    "ended 已结束、in_progress 进行中、upcoming 未开始",
+                    false
+                ),
+                field("total", "integer", "已登记班次总数", false),
+                field("next_offset", "integer", "下一页偏移；末页为 null", true)
+            ]),
+        );
+        plans["produces"] = json!(SHIFT_PLANS_CONTRACT);
+        operations.push(plans);
     }
     if access.equipment_losses {
         let mut losses = operation(

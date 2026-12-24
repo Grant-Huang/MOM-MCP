@@ -149,6 +149,10 @@ impl Plan {
             .find(|entry| entry.matches(selection))
     }
 
+    pub(crate) fn shift_plans(&self) -> impl Iterator<Item = &shift_capacity::Registration> {
+        self.shift_capacity.iter()
+    }
+
     pub(crate) fn capacity_cycle_seconds(
         &self,
         class: &str,
@@ -266,6 +270,7 @@ pub(crate) enum Read {
     EnergyEfficiency(energy_efficiency::Selection),
     LeanValueStream(lean_value_stream::Selection),
     ShiftAttainment(shift_attainment::Selection),
+    ShiftPlans(shift_attainment::ListSelection),
     ShiftCapacity(shift_capacity::Selection),
     Equipment,
     Order {
@@ -412,6 +417,7 @@ fn read_for(
             (identifier(&args.line) && identifier(&args.shift))
                 .then_some(Read::ShiftAttainment(args))
         }
+        shift_attainment::LIST if access.shift_attainment => Some(Read::ShiftPlans(parse(args)?)),
         EQUIPMENT if access.equipment && args.as_object().is_some_and(Map::is_empty) => {
             Some(Read::Equipment)
         }

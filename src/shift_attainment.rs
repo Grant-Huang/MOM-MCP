@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub(crate) use mom_mcp::mes_world::{
-    SHIFT_ATTAINMENT as OPERATION, SHIFT_ATTAINMENT_CONTRACT as CONTRACT,
+    SHIFT_ATTAINMENT as OPERATION, SHIFT_ATTAINMENT_CONTRACT as CONTRACT, SHIFT_PLANS as LIST,
 };
 
 pub(crate) const LABEL: &str = mom_mcp::mes_world::SHIFT_ATTAINMENT_LABEL;
@@ -30,6 +30,84 @@ pub(crate) struct Selection {
     pub limit: Option<u64>,
     pub offset: Option<u64>,
     pub hourly_plan_assumption: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListSelection {
+    pub limit: Option<u64>,
+    pub offset: Option<u64>,
+}
+
+/// List only the shifts that `Source::read` can resolve, latest started first, then upcoming.
+pub(crate) fn list(
+    clock: u64,
+    settings: &RunSettings,
+    topology: &Topology,
+    plan: &Plan,
+    request: &ListSelection,
+) -> anyhow::Result<Value> {
+    let limit = request.limit.unwrap_or(50);
+    let offset = request.offset.unwrap_or(0);
+    if !(1..=100).contains(&limit) || offset > 10_000 {
+        return Ok(json!({"error":"INVALID_ARGUMENT"}));
+    }
+    let mut rows = Vec::new();
+    for entry in plan.shift_plans() {
+        let Some((center, intervals)) =
+            settings.shift_intervals(entry.shift(), entry.local_date())?
+        else {
+            continue;
+        };
+        if topology.center_line(center) != Some(entry.line()) {
+            continue;
+        }
+        let Some(window) = intervals
+            .first()
+            .zip(intervals.last())
+            .and_then(|((start, _), (_, end))| settings.minute_window(*start, *end))
+        else {
+            continue;
+        };
+        rows.push((window, entry));
+    }
+    rows.sort_by_key(|(window, entry)| {
+        let upcoming = window.start > clock;
+        let distance = window.start.abs_diff(clock);
+        (upcoming, distance, entry.line(), entry.shift())
+    });
+    let total = rows.len();
+    let items = rows
+        .iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .map(|(window, entry)| {
+            json!({
+                "line": entry.line(),
+                "shift": entry.shift(),
+                "local_date": entry.local_date(),
+                "product": entry.product(),
+                "plan_quantity": entry.demand_quantity(),
+                "start_minute": window.start,
+                "end_minute": window.end,
+                "status": if window.start > clock {
+                    "upcoming"
+                } else if window.end > clock {
+                    "in_progress"
+                } else {
+                    "ended"
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let seen = offset as usize + items.len();
+    Ok(json!({
+        "site": settings.site(),
+        "items": items,
+        "total": total,
+        "next_offset": (seen < total).then_some(seen),
+        "committed_minute": clock,
+    }))
 }
 
 #[derive(Clone, Debug)]

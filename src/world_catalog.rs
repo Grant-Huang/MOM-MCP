@@ -223,6 +223,13 @@ const ENTRIES: &[Entry] = &[
         requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
     },
     Entry {
+        id: shift_attainment::LIST,
+        label: mom_mcp::mes_world::SHIFT_PLANS_LABEL,
+        kind: "query",
+        enable: Some(switches::SHIFT_ATTAINMENT),
+        requires: &[requires::SITE_BINDING, requires::SHIFT_CAPACITY_PLAN],
+    },
+    Entry {
         id: equipment_losses::OPERATION,
         label: equipment_losses::LABEL,
         kind: "query",
@@ -347,6 +354,9 @@ fn entry_json(entry: &Entry) -> Value {
     }
     if entry.id == shift_attainment::OPERATION {
         row["produces"] = json!(shift_attainment::CONTRACT);
+    }
+    if entry.id == shift_attainment::LIST {
+        row["produces"] = json!(mom_mcp::mes_world::SHIFT_PLANS_CONTRACT);
     }
     if entry.id == equipment_losses::OPERATION {
         row["produces"] = json!(equipment_losses::CONTRACT);

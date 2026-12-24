@@ -1987,6 +1987,14 @@ impl Scenarios {
                 }
                 .read(&tx, &selection)?
             }
+            Read::ShiftPlans(selection) => {
+                let (Some(topology), Some(plan)) = (&definition.production_flow, plan) else {
+                    return Ok(None);
+                };
+                Some(crate::shift_attainment::list(
+                    clock, &settings, topology, plan, &selection,
+                )?)
+            }
             Read::EnergyEfficiency(selection) => {
                 let Some(config) = &definition.process_sampling else {
                     return Ok(None);
