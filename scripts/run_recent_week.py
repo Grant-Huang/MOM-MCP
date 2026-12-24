@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate a run that ends now, so desktops have recent data to analyse.
 
-prepare  build N days of five-domain W-A data ending at the current hour (about 50 minutes for 7 days)
+prepare  build N days of five-domain W-A data ending at the current hour (20 to 50 minutes for 7 days)
 extend   move an existing run forward while the source and its desktops keep serving it
 verify   short fixed-start run: a machine fails, maintenance is requested, and it returns to production
 

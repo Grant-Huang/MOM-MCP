@@ -243,7 +243,7 @@ python3 -B scripts/run_recent_week.py extend --output /srv/mom-mcp/recent-week -
 python3 -B scripts/run_recent_week.py verify
 ```
 
-`prepare` 在五域模板上增加故障与维修、换型、短停、检验缺陷、采购到货、盘点、班次计划和用电，并打开全部 39 项读取。引擎逐分钟提交，七天约需 50 分钟。设备故障后不会自行恢复，脚本以监督连接读取停机事件并派出维修。`extend` 可在来源和桌面保持运行时继续推进。`verify` 用固定起点短跑，核对故障、派工、维修和恢复生产。脚本不启动也不发布服务，数据均为模拟。
+`prepare` 在五域模板上增加故障与维修、换型、短停、检验缺陷、采购到货、盘点、班次计划和用电，并打开全部 39 项读取。引擎逐分钟提交，七天约需 20 到 50 分钟，视机器负载而定。设备故障后不会自行恢复，脚本以监督连接读取停机事件并派出维修。`extend` 可在来源和桌面保持运行时继续推进。`verify` 用固定起点短跑，核对故障、派工、维修和恢复生产。脚本不启动也不发布服务，数据均为模拟。
 
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 

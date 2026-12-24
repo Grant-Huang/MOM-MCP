@@ -114,7 +114,7 @@ target/release/mom-mcp world-adapter --binding /srv/mom-mcp/mes.json \
 4. 从公网地址复核：未带令牌为 401，卡片没有 `not_connected`，五个域的总览都能读取。
 5. 任一步失败就还原启动项备份并重新加载。原运行库不受影响。
 
-需要近期一周的数据时，第 1 步改用 `python3 -B scripts/run_recent_week.py prepare --output <持久目录>/recent-week-<日期>`，约 50 分钟，其余步骤相同。它额外打开价值流、设备损失、质量测量等可选读取，发布前由负责人确认这个范围。
+需要近期一周的数据时，第 1 步改用 `python3 -B scripts/run_recent_week.py prepare --output <持久目录>/recent-week-<日期>`，约 20 到 50 分钟，其余步骤相同。它额外打开价值流、设备损失、质量测量等可选读取，发布前由负责人确认这个范围。
 
 切换后来源实例会变化，旧游标、引用和绑定旧运行的桌面需要重新读取。之后更新代码只需重新构建并重启，`mes.json` 与运行库保持不变。
 
