@@ -19675,10 +19675,65 @@ async fn p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope() {
     let reader = connect_mes_world(&db, &run, &flags).await;
     let card = call(&reader, "world.describe", json!({})).await;
     let ops = card["capabilities"]["operations"].as_array().unwrap();
-    assert_eq!(ops.len(), 29);
+    assert_eq!(ops.len(), 30);
     let declared = ops.iter().find(|op| op["id"] == operation).unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
     assert_eq!(declared["produces"], "shift_attainment@1");
+    // Every listed shift must be readable with exactly the ids the list returned.
+    let list = "mes.production.list_shift_plans";
+    assert!(closed_ops.iter().all(|op| op["id"] != list));
+    assert_eq!(
+        call(
+            &closed,
+            "world.query",
+            json!({"operation":list,"arguments":{}})
+        )
+        .await["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+    let plans = call(
+        &reader,
+        "world.query",
+        json!({"operation":list,"arguments":{}}),
+    )
+    .await;
+    assert_eq!(plans["ok"], true, "{plans}");
+    let items = plans["data"]["items"].as_array().unwrap();
+    assert!(!items.is_empty());
+    assert_eq!(plans["data"]["total"], items.len());
+    assert!(items.iter().any(|item| item["line"] == "LINE-A"
+        && item["shift"] == "SHIFT-0"
+        && item["local_date"] == "2026-03-08"
+        && item["plan_quantity"] == 100.0));
+    for item in items {
+        let read = call(
+            &reader,
+            "world.query",
+            json!({"operation":operation,"arguments":{"line":item["line"],
+                "shift":item["shift"],"local_date":item["local_date"]}}),
+        )
+        .await;
+        assert_eq!(read["ok"], true, "{item} {read}");
+        assert_eq!(read["data"]["from_minute"], item["start_minute"]);
+        assert_eq!(read["data"]["to_minute"], item["end_minute"]);
+    }
+    let page = call(
+        &reader,
+        "world.query",
+        json!({"operation":list,"arguments":{"limit":1}}),
+    )
+    .await;
+    assert_eq!(page["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["data"]["next_offset"].is_null(), items.len() == 1);
+    assert_eq!(
+        call(
+            &reader,
+            "world.query",
+            json!({"operation":list,"arguments":{"limit":0}})
+        )
+        .await["code"],
+        "INVALID_ARGUMENT"
+    );
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
     assert_eq!(declared["analysis"]["complete_analysis"], false);
 

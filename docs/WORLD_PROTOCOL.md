@@ -402,7 +402,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 ## 班次达成与交付偏差
 
-`mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
+`mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。同时启用 `mes.production.list_shift_plans`（契约 `shift_plans@1`），列出能被上一项读取的产线、班次和开始日期：最近开始的在前，未开始的在后，`limit` 为 1–100（默认 50），用 `next_offset` 续页。调用方据此给用户候选值，不必让用户记编号。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
 
 查询参数为 `line`、`shift`、`local_date`，可选 `plan_as_of_minute`、`limit`、`offset` 和 `hourly_plan_assumption`。计划量取冻结班次需求。合格量统计班次窗内已提交的合格完工。待检量为已完工且尚未通过或报废的数量，包含已进入终检、检验尚未给出通过或报废的工单。仍在加工或装配的数量不计入待检。达成率为合格量除以计划量；计划量为零时达成率为 null，合格量仍返回实测值。差额为计划量减合格量。
 

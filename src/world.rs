@@ -522,7 +522,8 @@ impl World {
                     && (self.disconnected_queries.contains(&operation)
                         || (operation == mom_mcp::mes_world::LEAN_VALUE_STREAM
                             && !self.query_access.lean_value_stream)
-                        || (operation == mom_mcp::mes_world::SHIFT_ATTAINMENT
+                        || ((operation == mom_mcp::mes_world::SHIFT_ATTAINMENT
+                            || operation == mom_mcp::mes_world::SHIFT_PLANS)
                             && !self.query_access.shift_attainment)
                         || (operation == mom_mcp::mes_world::EQUIPMENT_LOSSES
                             && !self.query_access.equipment_losses)
