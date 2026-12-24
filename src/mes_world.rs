@@ -18,6 +18,7 @@ pub const CALENDAR: &str = "mes.equipment.read_calendar";
 pub const CALENDAR_LABEL: &str = "读取设备计划日历";
 pub const EQUIPMENT: &str = "mes.equipment.list";
 pub const EQUIPMENT_LABEL: &str = "列出设备";
+pub const EQUIPMENT_CONTRACT: &str = "equipment_list@1";
 pub const SHIFT_CAPACITY_LABEL: &str = "读取班次产能快照";
 pub const SHIFT_CAPACITY: &str = "mes.production.read_shift_capacity_snapshot";
 pub const SHIFT_CAPACITY_CONTRACT: &str = "shift_capacity_snapshot@1";
@@ -115,7 +116,7 @@ pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
             tool: "read_equipment_overview",
             label: "读取设备总览",
             domain: Equipment,
-            produces: None,
+            produces: Some("equipment_overview@1"),
         },
         DesktopOperation {
             id: "mes.equipment.read_state_intervals",
@@ -1298,7 +1299,7 @@ pub fn extend_run_card(
         ]);
     }
     if access.equipment {
-        operations.push(operation(
+        let mut equipment = operation(
             site,
             EQUIPMENT,
             EQUIPMENT_LABEL,
@@ -1316,7 +1317,9 @@ pub fn extend_run_card(
                 ),
                 field("equipment.work_center_id", "string", "所属工位编号", false)
             ]),
-        ));
+        );
+        equipment["produces"] = json!(EQUIPMENT_CONTRACT);
+        operations.push(equipment);
     }
     capabilities["operations"] = json!(operations);
     revise_card(capabilities);

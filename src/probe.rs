@@ -13,6 +13,10 @@ use serde_json::{Map, Value, json};
 
 use crate::catalog::ScenarioAccess;
 
+/// 等待写锁的上限。写事务先取锁再改数据，SQLite 等锁不排队；
+/// 磁盘慢、多个请求连续写时，两秒不够，会把正常请求变成 `database is locked`。
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 pub struct Probe {
     db: PathBuf,
@@ -79,7 +83,7 @@ impl Probe {
 
     fn connect(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open(&self.db)?;
-        db.busy_timeout(Duration::from_secs(2))?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         Ok(db)
     }
 

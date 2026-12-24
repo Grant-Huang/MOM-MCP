@@ -1662,7 +1662,7 @@ impl Scenarios {
 
     fn connect(&self) -> rusqlite::Result<Connection> {
         let connection = Connection::open(&self.db)?;
-        connection.busy_timeout(Duration::from_secs(2))?;
+        connection.busy_timeout(crate::probe::BUSY_TIMEOUT)?;
         Ok(connection)
     }
 
@@ -5997,4 +5997,34 @@ fn run_view(
         );
     }
     view
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    /// 另一个连接占着写锁超过两秒时，写请求应当等到它释放，而不是报 `database is locked`。
+    #[test]
+    fn writes_wait_for_a_slow_writer_instead_of_failing() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("busy.sqlite3");
+        let store = Scenarios::new(db.clone(), None).unwrap();
+        let source = directory.path().join("scenario.json");
+        let mut definition: Value =
+            serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+        definition["scenario_id"] = json!("busy-writer");
+        std::fs::write(&source, definition.to_string()).unwrap();
+
+        let (locked, ready) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let connection = Connection::open(db).unwrap();
+            connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(3000));
+            connection.execute_batch("COMMIT").unwrap();
+        });
+        ready.recv().unwrap();
+        store.register(&source).unwrap();
+        writer.join().unwrap();
+    }
 }

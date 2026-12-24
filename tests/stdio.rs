@@ -25676,6 +25676,8 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
     assert_eq!(checked, 19);
     // Clients match these contracts, not our operation ids. Renaming one is a breaking change.
     for (id, contract) in [
+        ("mes.equipment.list", "equipment_list@1"),
+        ("mes.equipment.read_overview", "equipment_overview@1"),
         (
             "mes.equipment.read_state_intervals",
             "equipment_state_intervals@1",
