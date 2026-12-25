@@ -34,6 +34,9 @@ const DEFAULT_PAGE_ROWS: usize = 200;
 /// Leaves room for the envelope under the protocol's 262144 character limit.
 const MAX_PAGE_BYTES: usize = 240 * 1024;
 
+/// Unknown values listed per column. Enough to start a mapping without filling the reply.
+const MAX_REPORTED_VALUES: usize = 20;
+
 /// How one named query is collected. Add an entry only after its paging, coverage and
 /// missing-value rules have been checked against the operation itself.
 struct Reader {
@@ -53,6 +56,8 @@ struct Reader {
     missing: &'static [(&'static str, fn(&Value) -> bool)],
     /// The coded column and the codes this mapping version knows.
     codes: (&'static str, &'static [&'static str]),
+    /// A table the customer exported. Its cleaning and unmatched numbers come with the data.
+    customer_file: bool,
     /// Columns whose meaning a person has to confirm for the customer before they carry a metric.
     key_fields: &'static [&'static str],
 }
@@ -79,6 +84,7 @@ const READERS: &[Reader] = &[
                 "planned_stop",
             ],
         ),
+        customer_file: false,
         key_fields: &["items.state"],
     },
     Reader {
@@ -109,6 +115,7 @@ const READERS: &[Reader] = &[
                 "not_due",
             ],
         ),
+        customer_file: false,
         key_fields: &["items.outcome"],
     },
     Reader {
@@ -121,9 +128,28 @@ const READERS: &[Reader] = &[
         gap: |row| row["window"]["opening"].is_null() || row["window"]["closing"].is_null(),
         missing: &[],
         codes: ("", &[]),
+        customer_file: false,
         key_fields: &["items.window.issued", "items.window.closing"],
     },
 ];
+
+/// The person who imported a customer file described its columns, so there is no key field to confirm.
+/// The files are fixed for the life of the process, which is why leaking the few names is fine.
+fn customer_file_reader(operation: String) -> &'static Reader {
+    Box::leak(Box::new(Reader {
+        operation: operation.leak(),
+        collection: "items",
+        paging: &[("offset", "next_offset")],
+        volatile: &[],
+        // The table shows what was exported, not everything that happened.
+        empty_is_proof: false,
+        gap: |_| false,
+        missing: &[],
+        codes: ("", &[]),
+        customer_file: true,
+        key_fields: &[],
+    }))
+}
 
 const OFFSET_PAGING: &[(&str, &str)] = &[
     ("offset", "next_offset"),
@@ -138,17 +164,6 @@ pub fn fail(code: &str, message: &str) -> Value {
 fn expired() -> Value {
     // One answer for unknown, expired, restarted and revoked, so nobody can probe for packs.
     fail("EVIDENCE_EXPIRED", "The evidence is not available")
-}
-
-/// Declares the capability on a card. Only operations that are enabled on it are listed.
-pub fn declare(card: &mut Value) {
-    let operations: Vec<_> = READERS
-        .iter()
-        .map(|reader| reader.operation)
-        .filter(|operation| offers(card, operation))
-        .collect();
-    card["evidence"] = json!({"contract":CONTRACT,"ttl_seconds":TTL.as_secs(),
-        "max_items":MAX_ITEMS,"max_page_rows":MAX_PAGE_ROWS,"operations":operations});
 }
 
 fn offers(card: &Value, operation: &str) -> bool {
@@ -258,7 +273,10 @@ struct State {
 
 /// Evidence for one binding. Lives and dies with the process; nothing is written to disk.
 #[derive(Clone, Default)]
-pub struct Store(Arc<Mutex<State>>);
+pub struct Store {
+    state: Arc<Mutex<State>>,
+    customer_files: Arc<Vec<&'static Reader>>,
+}
 
 /// Gives the place back if preparation fails or the caller disconnects half way.
 struct Place<'a>(&'a Store);
@@ -270,8 +288,31 @@ impl Drop for Place<'_> {
 }
 
 impl Store {
+    /// Also accepts these customer file operations.
+    pub fn new(customer_files: impl Iterator<Item = String>) -> Self {
+        Self {
+            customer_files: Arc::new(customer_files.map(customer_file_reader).collect()),
+            ..Self::default()
+        }
+    }
+
+    fn readers(&self) -> impl Iterator<Item = &'static Reader> {
+        READERS.iter().chain(self.customer_files.iter().copied())
+    }
+
+    /// Declares the capability on a card. Only operations that are enabled on it are listed.
+    pub fn declare(&self, card: &mut Value) {
+        let operations: Vec<_> = self
+            .readers()
+            .map(|reader| reader.operation)
+            .filter(|operation| offers(card, operation))
+            .collect();
+        card["evidence"] = json!({"contract":CONTRACT,"ttl_seconds":TTL.as_secs(),
+            "max_items":MAX_ITEMS,"max_page_rows":MAX_PAGE_ROWS,"operations":operations});
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn reserve(&self, now: Instant) -> Option<Place<'_>> {
@@ -312,8 +353,8 @@ impl Store {
         let mut items = Vec::new();
         let mut bytes = 0;
         for (index, item) in request.items.into_iter().enumerate() {
-            let reader = READERS
-                .iter()
+            let reader = self
+                .readers()
                 .find(|reader| reader.operation == item.operation)
                 .filter(|reader| offers(card, reader.operation));
             let collected = match reader {
@@ -332,7 +373,7 @@ impl Store {
                         "operation":item.operation,"usable":found.usable,
                         "collections":[{"path":found.evidence.reader.collection,
                             "count":found.evidence.rows.len()}],
-                        "cleaning":[],"checks":found.checks,"digest":found.evidence.digest,
+                        "cleaning":found.cleaning,"checks":found.checks,"digest":found.evidence.digest,
                         "mapping":{"version":card["source"]["mapping_version"],
                             "unmapped":found.unmapped},
                         "alignment":alignment::states(records, card, &item.operation,
@@ -446,6 +487,8 @@ struct Collected {
     checks: Vec<Value>,
     /// Codes the mapping version does not know, kept as the source wrote them.
     unmapped: Vec<Value>,
+    /// What was removed before the rows were published. Only customer files are cleaned.
+    cleaning: Value,
     /// Time fields of the source answer, passed through unchanged.
     context: Vec<(&'static str, Value)>,
 }
@@ -511,14 +554,52 @@ where
         }
     }
     let mut first = first.expect("at least one page was read");
-    let (usable, checks, unmapped) = check(reader, &first, &rows, truncated, changed);
+    let (mut usable, mut checks, mut unmapped) = check(reader, &first, &rows, truncated, changed);
+    let mut cleaning = json!([]);
+    if reader.customer_file {
+        cleaning = first["data"]["cleaning"].take();
+        if let Value::Array(found) = first["data"]["unmapped"].take() {
+            for entry in &found {
+                let path = entry["field"].as_str().unwrap_or_default();
+                let column = path.rsplit('.').next().unwrap_or_default();
+                let values = entry["values"].as_array().map_or(&[][..], Vec::as_slice);
+                let count = rows
+                    .iter()
+                    .filter(|row| values.contains(&row[column]))
+                    .count();
+                checks.push(
+                    json!({"code":"UNMAPPED_VALUES","path":path,"count":count,"total":rows.len()}),
+                );
+                if usable == "yes" {
+                    usable = "limited";
+                }
+            }
+            unmapped = found
+                .into_iter()
+                .map(|mut entry| {
+                    if let Some(values) = entry["values"].as_array_mut() {
+                        values.truncate(MAX_REPORTED_VALUES);
+                    }
+                    entry
+                })
+                .collect();
+        }
+    }
     let context = ["as_of", "time_base", "time_context"]
         .into_iter()
         .filter_map(|name| Some((name, first.get(name)?.clone())))
         .collect();
     let mut summary = first["data"].take();
     if let Some(fields) = summary.as_object_mut() {
-        for name in [reader.collection, reader.paging[0].1, "run_id", "ok"] {
+        for name in [
+            reader.collection,
+            reader.paging[0].1,
+            "run_id",
+            "ok",
+            // Already moved into the entry for customer files; no other operation has them.
+            "cleaning",
+            "unmapped",
+        ] {
             fields.remove(name);
         }
     }
@@ -532,6 +613,7 @@ where
         },
         usable,
         checks,
+        cleaning,
         unmapped,
         context,
     }))
@@ -589,8 +671,7 @@ fn check(
         checks.push(json!({"code":"UNMAPPED_VALUES","path":path,
             "count":foreign.len(),"total":total}));
         let values: BTreeSet<&str> = foreign.into_iter().collect();
-        // Enough to start a mapping; a source with free text here must not fill the reply.
-        let values: Vec<&str> = values.into_iter().take(20).collect();
+        let values: Vec<&str> = values.into_iter().take(MAX_REPORTED_VALUES).collect();
         unmapped.push(json!({"field":path,"values":values}));
     }
     if !first["time_base"].is_string() {

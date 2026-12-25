@@ -42,11 +42,15 @@ def describe(binary, binding, path):
         return call("world.describe")["capabilities"]
 
 
-def write(path, records):
+def replace_json(path, value):
     """Replace the file in one step, so a running service never reads half of it."""
     partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps({"records": records}, ensure_ascii=False, indent=2) + "\n")
+    partial.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(partial, path)
+
+
+def write(path, records):
+    replace_json(path, {"records": records})
 
 
 def field_definition(card, operation, field):

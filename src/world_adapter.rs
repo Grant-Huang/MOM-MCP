@@ -5,7 +5,7 @@ use crate::{
 };
 use clap::ValueEnum;
 use mom_mcp::{
-    evidence,
+    customer_files, evidence, knowledge,
     streamable_http::{self, Options},
 };
 use rmcp::{
@@ -18,7 +18,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 const QUERY: &str = "world.query";
 
@@ -61,6 +61,7 @@ impl OdooBinding {
             json!({"mode":"per_request"}),
             tools,
             None,
+            Extras::default(),
             http,
         )
         .await
@@ -83,6 +84,10 @@ enum Source {
         evidence: bool,
         /// What people confirmed about the fields behind the customer's metrics.
         alignment: Option<PathBuf>,
+        /// Also publish the business knowledge people confirmed. See `knowledge.rs`.
+        knowledge: Option<PathBuf>,
+        /// Also publish tables the customer exported by hand. See `customer_files.rs`.
+        customer_files: Option<PathBuf>,
     },
     Odoo {
         instance: String,
@@ -114,6 +119,8 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             desktops,
             evidence,
             alignment,
+            knowledge,
+            customer_files,
         } => {
             anyhow::ensure!(
                 db.is_file() && settings.is_file() && !run.trim().is_empty(),
@@ -126,6 +133,13 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             if let Some(path) = &alignment {
                 evidence::alignment::load(path)?;
             }
+            if let Some(path) = &knowledge {
+                knowledge::load(path)?;
+            }
+            let files = match &customer_files {
+                Some(path) => customer_files::load(path)?,
+                None => Vec::new(),
+            };
             let source = crate::production_settings::Source {
                 site: crate::settings::Site::from_str(&site, false).map_err(anyhow::Error::msg)?,
                 db: settings,
@@ -143,9 +157,13 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 json!({"mode":"run_virtual_minute"}),
                 &[DESCRIBE, OBSERVE, SUBSCRIBE, QUERY],
                 evidence.then(|| Evidence {
-                    store: evidence::Store::default(),
+                    store: evidence::Store::new(files.iter().map(customer_files::File::operation)),
                     alignment,
                 }),
+                Extras {
+                    knowledge,
+                    customer_files: files.into(),
+                },
                 http,
             )
             .await
@@ -175,6 +193,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 json!({"mode":"snapshot","as_of":observed}),
                 &[DESCRIBE, QUERY],
                 None,
+                Extras::default(),
                 http,
             )
             .await
@@ -190,6 +209,32 @@ struct Adapter<S> {
     tools: &'static [&'static str],
     /// Present only when the deployer enabled evidence packs. Shared by all HTTP requests.
     evidence: Option<Evidence>,
+    extras: Extras,
+}
+
+/// Operations the adapter answers itself, next to those of the bound source.
+#[derive(Clone, Default)]
+struct Extras {
+    /// File with the confirmed business knowledge.
+    knowledge: Option<PathBuf>,
+    customer_files: Arc<[customer_files::File]>,
+}
+
+impl Extras {
+    fn declare(&self, card: &mut Value) {
+        if self.knowledge.is_some() {
+            knowledge::declare(card);
+        }
+        customer_files::declare(&self.customer_files, card);
+    }
+
+    /// `None` leaves the call to the bound source.
+    fn answer(&self, call: &Map<String, Value>) -> Option<Value> {
+        match &self.knowledge {
+            Some(path) if knowledge::requested(call) => Some(knowledge::answer(path, call)),
+            _ => customer_files::answer(&self.customer_files, call),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -218,6 +263,7 @@ async fn launch<S: ServerHandler + Clone>(
     clock: Value,
     tools: &'static [&'static str],
     evidence: Option<Evidence>,
+    extras: Extras,
     http: Options,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -233,6 +279,7 @@ async fn launch<S: ServerHandler + Clone>(
         clock,
         tools,
         evidence,
+        extras,
     };
     if let Some(listen) = http.http_listen {
         return streamable_http::serve(service, listen, http).await;
@@ -274,8 +321,9 @@ impl<S: ServerHandler> Adapter<S> {
                 }
             }
         }
-        if self.evidence.is_some() {
-            evidence::declare(card);
+        self.extras.declare(card);
+        if let Some(evidence) = &self.evidence {
+            evidence.store.declare(card);
         }
         mom_mcp::mes_world::revise_card(card);
     }
@@ -314,7 +362,13 @@ impl<S: ServerHandler> Adapter<S> {
             let mut call = Map::new();
             call.insert("operation".into(), json!(operation));
             call.insert("arguments".into(), Value::Object(arguments));
-            self.inner_call(QUERY, call, ctx.clone())
+            let ctx = ctx.clone();
+            async move {
+                match self.extras.answer(&call) {
+                    Some(answer) => Ok(answer),
+                    None => self.inner_call(QUERY, call, ctx).await,
+                }
+            }
         };
         let arguments = request.arguments.unwrap_or_default();
         if request.name == evidence::PREPARE {
@@ -359,6 +413,12 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
         }
         if !self.tools.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
+        }
+        if request.name == QUERY
+            && let Some(call) = &request.arguments
+            && let Some(answer) = self.extras.answer(call)
+        {
+            return Ok(CallToolResult::structured(answer).into());
         }
         let describe = request.name == DESCRIBE;
         let mut result = self.inner.call_tool(request, ctx).await?;

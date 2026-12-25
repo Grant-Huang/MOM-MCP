@@ -18,6 +18,22 @@ workflow = ".github/workflows/acceptance.yml"
 tests = ["src/evidence.rs", "src/evidence/alignment.rs", "scripts/test_evidence_alignment.py", "scripts/run_five_domain_template.py", "scripts/check_world_adapter.py"]
 
 [[adapter_case]]
+id = "ADAPTER-KNOWLEDGE-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+# Opt-in confirmed knowledge: import, update, refusal, removal and reading without a restart.
+tests = ["src/knowledge.rs", "scripts/test_confirmed_knowledge.py", "scripts/run_five_domain_template.py"]
+
+[[adapter_case]]
+id = "ADAPTER-CUSTOMER-FILE-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+# Opt-in customer tables: refusal of unreadable cells, dropped total rows, number links and packs.
+tests = ["src/customer_files.rs", "scripts/test_customer_files.py", "scripts/run_five_domain_template.py"]
+
+[[adapter_case]]
 id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
