@@ -459,7 +459,14 @@ python3 -B scripts/evidence_alignment.py --binding mes.json list
 python3 -B scripts/evidence_alignment.py --binding mes.json record --record stop-time \
   --operation mes.equipment.read_state_intervals --field items.state \
   --metric 停机时长 --definition "只算故障和维修，不含换型" --status confirmed --by FDE-7
+python3 -B scripts/evidence_alignment.py --binding mes.json import --file agentpod-metric-checks.json
 ```
+
+`import` 登记 AgentPod“指标口径核对”导出的文件，由维护者在本机执行，没有对应的协议工具：
+
+- 逐条用现场卡片重新核对绑定别名、映射版本和字段的名称、类型、单位、含义，不符的拒绝并写明原因，其余照常登记。有拒绝时命令以失败退出。
+- 沿用导出文件里的编号和核对时间。内容没变的不产生新版本，比已登记更早的核对不能覆盖较新的。
+- 只接受证据包支持的操作。
 
 - 每次登记都新增一个版本，旧版本保留，最新版本生效。下一个证据包就会用到，不必重启服务。
 - 绑定别名、映射版本或字段说明变化后，记录自动变成 `stale`，需要重新核对。
@@ -468,7 +475,7 @@ python3 -B scripts/evidence_alignment.py --binding mes.json record --record stop
 
 `world-adapter` 发布的卡片都带 `source.instance`，用来区分数据来自哪个绑定。运行和自带来源实例的快照保留原值；Odoo 和没有填写来源实例的快照取 `binding.id`，这两类卡片的版本因此变化一次。
 
-验收执行 `cargo test --lib evidence` 和 `python3 -B scripts/run_five_domain_template.py verify`。后者用真实运行核对三项读取的行与普通查询相同、指纹可重复、登记口径后立即生效、运行没有推进、重启后失效。未验证 HTTP 部署和真实工厂数据。
+验收执行 `cargo test --lib evidence`、`python3 -B scripts/test_evidence_alignment.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。最后一项用真实运行核对三项读取的行与普通查询相同、指纹可重复、登记口径后立即生效、运行没有推进、重启后失效。未验证 HTTP 部署和真实工厂数据。
 
 ## 班次达成与交付偏差
 
