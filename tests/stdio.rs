@@ -27168,6 +27168,65 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
         .await["data"]["committed_minute"],
         30
     );
+
+    // P25-92: planned stops are already outside planned time, so they never explain the loss.
+    for minute in 31..=38 {
+        advance(minute).await;
+    }
+    let window = json!({"from_minute":0,"to_minute":39,"equipment_id":"VMC-01"});
+    let losses = query(&enabled, window.clone()).await;
+    let analysis = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-equipment-analysis"]].concat(),
+    )
+    .await;
+    let intervals = call(
+        &analysis,
+        "world.query",
+        json!({"operation":"mes.equipment.read_state_intervals","arguments":window}),
+    )
+    .await;
+    assert_eq!(intervals["ok"], true, "{intervals}");
+    let mut expected = 0;
+    for span in intervals["data"]["items"].as_array().unwrap() {
+        if matches!(
+            span["state"].as_str(),
+            Some("fault" | "repair" | "changeover")
+        ) {
+            let start = span["start_minute"].as_u64().unwrap();
+            let end = span["end_minute"].as_u64().unwrap_or(38).min(39);
+            expected += (start..end).filter(|m| !(32..36).contains(m)).count() as u64;
+        }
+    }
+    let item = &losses["data"]["items"][0];
+    assert!(
+        item["losses"]["planned_stop_minutes"].as_u64().unwrap() > 0,
+        "{item}"
+    );
+    assert_eq!(
+        item["classified_stop_minutes"], expected,
+        "{item} {intervals}"
+    );
+    assert_eq!(
+        item["classified_stop_minutes"].as_u64().unwrap()
+            + item["losses"]["unallocated_minutes"].as_u64().unwrap(),
+        item["availability_loss_minutes"].as_u64().unwrap(),
+        "{item}"
+    );
+    let overview = call(
+        &analysis,
+        "world.query",
+        json!({"operation":"mes.equipment.read_overview","arguments":window}),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "{overview}");
+    assert!(
+        overview["data"]["items"][0]["states"]
+            .get("classified_in_plan_minutes")
+            .is_none(),
+        "{overview}"
+    );
 }
 
 #[tokio::test]
