@@ -35,6 +35,12 @@ def connect(config, source, clock, names):
         card = successful(call, "world.describe")["capabilities"]
         assert card["domain"]["id"] == "mes" and card["binding"]["access"] == "read_only"
         assert card["binding"]["id"] == source["instance"]
+        # Every card names its origin. Sources without a name of their own use the binding's.
+        assert card["source"]["instance"]
+        if source["kind"] != "run":
+            assert card["source"]["instance"] == source["instance"]
+        # Evidence packs are opt-in: existing bindings must not gain tools or a declaration.
+        assert "evidence" not in card
         assert card["binding"]["time_basis"]["mode"] == clock
         assert {"world." + op["kind"] for op in card["operations"]
                 if op["status"] == "enabled"} == names
