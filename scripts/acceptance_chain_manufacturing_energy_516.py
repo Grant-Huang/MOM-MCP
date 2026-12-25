@@ -137,8 +137,9 @@ def chain3(db, settings):
         ops = successful(w, "world.describe")["capabilities"]["operations"]
         row = next((o for o in ops
                     if o["id"] == "mes.production.read_shift_attainment"), None)
-        check("C3-1 attainment card 29 with contract",
-              len(ops) == 29 and row and row["produces"] == "shift_attainment@2",
+        # The shift list is published beside the attainment read, hence two cards over the base 28.
+        check("C3-1 attainment card 30 with contract",
+              len(ops) == 30 and row and row["produces"] == "shift_attainment@2",
               f"cards={len(ops)} produces={row and row.get('produces')}")
         q = w("world.query", operation="mes.production.read_shift_attainment",
               arguments=sel)
