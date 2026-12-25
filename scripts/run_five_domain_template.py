@@ -253,6 +253,64 @@ def read_matrix(binary, binding, expect_wip):
         }
 
 
+def check_evidence(binary, binding):
+    """Evidence packs must return exactly the rows the ordinary query returns."""
+    enabled = json.loads(binding.read_text())
+    enabled["mes"]["evidence"] = True
+    path = binding.with_name("evidence.json")
+    save_json(path, enabled)
+    operation, arguments = "mes.equipment.read_state_intervals", {"from_minute": 0}
+    with mcp(binary, "world-adapter", "--binding", str(path)) as (call, exchange):
+        tools = {tool["name"]: tool for tool in exchange("tools/list", {})["tools"]}
+        for name in ("world.prepare_evidence", "world.read_evidence"):
+            require(tools[name]["annotations"]["readOnlyHint"] is True, tools[name])
+        card = successful(call, "world.describe")["capabilities"]
+        require(card["source"]["instance"], card["source"])
+        require(card["evidence"]["operations"] == [operation], card["evidence"])
+
+        items = [
+            {"key": "stops", "operation": operation, "arguments": arguments},
+            {"key": "orders", "operation": "mes.planning.read_orders", "arguments": {}},
+        ]
+        before = successful(call, "world.query", operation=operation, arguments=arguments)
+        pack = call("world.prepare_evidence", items=items)
+        require(pack["ok"] is True, pack)
+        stops, orders = pack["items"]
+        require(orders == {"key": "orders", "usable": "no", "code": "UNSUPPORTED_CAPABILITY"}, orders)
+        require(stops["usable"] in ("yes", "limited"), stops)
+        require(stops["time_base"] == "run_virtual_minute" and "time_context" in stops, stops)
+        again = call("world.prepare_evidence", items=items[:1])
+        require(again["items"][0]["digest"] == stops["digest"], (stops, again))
+
+        numbers = {"pack_id": pack["pack_id"], "evidence_id": stops["evidence_id"]}
+        rows, offset = [], 0
+        while offset is not None:
+            page = call("world.read_evidence", **numbers, path="items", offset=offset, limit=3)
+            require(page["ok"] is True and page["digest"] == stops["digest"], page)
+            rows += page["rows"]
+            offset = page["next_offset"]
+        require(len(rows) == page["total"] == stops["collections"][0]["count"], stops)
+        direct, cursor = list(before["items"]), before["next_cursor"]
+        while cursor:
+            more = successful(call, "world.query", operation=operation,
+                              arguments={**arguments, "cursor": cursor})
+            direct, cursor = direct + more["items"], more["next_cursor"]
+        require(rows == direct, "evidence rows differ from the ordinary query")
+        summary = call("world.read_evidence", **numbers)
+        require("items" not in summary["data"] and summary["data"]["from_minute"] == 0, summary)
+        after = successful(call, "world.query", operation=operation, arguments=arguments)
+        require(after["event_cursor"] == before["event_cursor"], "reading evidence moved the run")
+        run = enabled["mes"]["run"]
+        require(run not in json.dumps([pack, summary, rows]), "internal run number was exposed")
+
+    # A new process holds nothing, and answers like it does for a number that never existed.
+    with mcp(binary, "world-adapter", "--binding", str(path)) as (call, _):
+        lost = call("world.read_evidence", **numbers)
+        never = call("world.read_evidence", pack_id="none", evidence_id="E1")
+        require(lost == never and lost["code"] == "EVIDENCE_EXPIRED", (lost, never))
+    return {"rows": len(rows), "usable": stops["usable"], "checks": stops["checks"]}
+
+
 def expect_disconnected(binary, binding, operations):
     with mcp(binary, "world-adapter", "--binding", str(binding)) as (call, _):
         card = successful(call, "world.describe")
@@ -319,6 +377,7 @@ def verify(binary, keep):
         binding = positive / "binding.json"
         write_binding(binding, database, settings, run, ALL_DESKTOPS)
         evidence = read_matrix(binary, binding, expect_wip=True)
+        prepared_evidence = check_evidence(binary, binding)
         restored_binding = positive / "restored.json"
         write_binding(restored_binding, database, settings, restored, ALL_DESKTOPS)
         restored_evidence = read_matrix(binary, restored_binding, expect_wip=True)
@@ -436,6 +495,7 @@ def verify(binary, keep):
                     "minutes": MINUTES,
                     "rework_attempts": evidence["rework"]["attempts"],
                     "wip": evidence["wip"],
+                    "evidence_pack": prepared_evidence,
                     "local_simulation": True,
                     "deployment_verified": False,
                 },

@@ -10,6 +10,14 @@ workflow = ".github/workflows/acceptance.yml"
 tests = ["scripts/check_world_adapter.py", "scripts/check-world-workspace.mjs", "tests/world_protocol.rs"]
 
 [[adapter_case]]
+id = "ADAPTER-EVIDENCE-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+# Opt-in evidence packs: paging, checks, digest, limits, expiry and row equality with world.query.
+tests = ["src/evidence.rs", "scripts/run_five_domain_template.py", "scripts/check_world_adapter.py"]
+
+[[adapter_case]]
 id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]

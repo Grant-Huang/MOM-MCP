@@ -4,7 +4,10 @@ use crate::{
     world::{DESCRIBE, OBSERVE, SUBSCRIBE},
 };
 use clap::ValueEnum;
-use mom_mcp::streamable_http::{self, Options};
+use mom_mcp::{
+    evidence,
+    streamable_http::{self, Options},
+};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -14,8 +17,10 @@ use rmcp::{
     service::RequestContext,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+
+const QUERY: &str = "world.query";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +50,7 @@ impl OdooBinding {
         .map_err(|_| anyhow::anyhow!("Invalid Odoo binding"))?;
         let tools: &[_] = match domain {
             OdooWorldDomain::Mes => &[DESCRIBE, OBSERVE],
-            OdooWorldDomain::Erp => &[DESCRIBE, OBSERVE, "world.query"],
+            OdooWorldDomain::Erp => &[DESCRIBE, OBSERVE, QUERY],
         };
         launch(
             OdooWorld {
@@ -55,6 +60,7 @@ impl OdooBinding {
             self.instance,
             json!({"mode":"per_request"}),
             tools,
+            false,
             http,
         )
         .await
@@ -72,6 +78,9 @@ enum Source {
         settings: PathBuf,
         #[serde(default)]
         desktops: mom_mcp::mes_world::DesktopDomains,
+        /// Also publish `evidence_pack@1`. Off by default, so existing clients see no new tools.
+        #[serde(default)]
+        evidence: bool,
     },
     Odoo {
         instance: String,
@@ -101,6 +110,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             site,
             settings,
             desktops,
+            evidence,
         } => {
             anyhow::ensure!(
                 db.is_file() && settings.is_file() && !run.trim().is_empty(),
@@ -121,7 +131,8 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 inner,
                 instance,
                 json!({"mode":"run_virtual_minute"}),
-                &[DESCRIBE, OBSERVE, SUBSCRIBE, "world.query"],
+                &[DESCRIBE, OBSERVE, SUBSCRIBE, QUERY],
+                evidence,
                 http,
             )
             .await
@@ -149,7 +160,8 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 inner,
                 instance,
                 json!({"mode":"snapshot","as_of":observed}),
-                &[DESCRIBE, "world.query"],
+                &[DESCRIBE, QUERY],
+                false,
                 http,
             )
             .await
@@ -163,6 +175,8 @@ struct Adapter<S> {
     instance: String,
     clock: Value,
     tools: &'static [&'static str],
+    /// Present only when the deployer enabled evidence packs. Shared by all HTTP requests.
+    evidence: Option<evidence::Store>,
 }
 
 async fn launch<S: ServerHandler + Clone>(
@@ -170,6 +184,7 @@ async fn launch<S: ServerHandler + Clone>(
     instance: String,
     clock: Value,
     tools: &'static [&'static str],
+    evidence: bool,
     http: Options,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -184,6 +199,7 @@ async fn launch<S: ServerHandler + Clone>(
         instance,
         clock,
         tools,
+        evidence: evidence.then(evidence::Store::default),
     };
     if let Some(listen) = http.http_listen {
         return streamable_http::serve(service, listen, http).await;
@@ -194,6 +210,86 @@ async fn launch<S: ServerHandler + Clone>(
         .waiting()
         .await?;
     Ok(())
+}
+
+impl<S: ServerHandler> Adapter<S> {
+    /// Adds the public binding to a card and removes what must stay inside the deployment.
+    fn publish_card(&self, card: &mut Value) {
+        card["binding"] = json!({"id":self.instance,"access":"read_only","time_basis":self.clock});
+        // Tells clients which deployment the data came from. A run or snapshot may already
+        // name its own origin, which is more precise than the binding. A card without a source keeps none.
+        if let Some(source) = card.get_mut("source").and_then(Value::as_object_mut) {
+            source
+                .entry("instance")
+                .or_insert_with(|| json!(self.instance));
+        }
+        for operation in card["operations"].as_array_mut().unwrap() {
+            if let Some(op) = operation.as_object_mut() {
+                op.remove("tool");
+                if let Some(limits) = op
+                    .get_mut("scope")
+                    .and_then(|scope| scope.get_mut("limits"))
+                    .and_then(Value::as_array_mut)
+                {
+                    for limit in limits {
+                        if matches!(limit["dimension"].as_str(), Some("database" | "company"))
+                            && let Some(fields) = limit.as_object_mut()
+                        {
+                            fields.remove("value");
+                        }
+                    }
+                }
+            }
+        }
+        if self.evidence.is_some() {
+            evidence::declare(card);
+        }
+        mom_mcp::mes_world::revise_card(card);
+    }
+
+    /// Calls a tool of the bound world and returns its envelope.
+    async fn inner_call(
+        &self,
+        name: &'static str,
+        arguments: Map<String, Value>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        let request = CallToolRequestParams::new(name).with_arguments(arguments);
+        match self.inner.call_tool(request, ctx).await? {
+            CallToolResponse::Complete(result) => result.structured_content,
+            _ => None,
+        }
+        .ok_or_else(|| ErrorData::internal_error("The bound world returned no data", None))
+    }
+
+    async fn call_evidence(
+        &self,
+        store: &evidence::Store,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        let mut described = self.inner_call(DESCRIBE, Map::new(), ctx.clone()).await?;
+        if described["ok"] != true {
+            return Ok(evidence::fail(
+                "WORLD_UNAVAILABLE",
+                "The source is unavailable",
+            ));
+        }
+        let mut card = described["capabilities"].take();
+        self.publish_card(&mut card);
+        let query = |operation: &'static str, arguments: Map<String, Value>| {
+            let mut call = Map::new();
+            call.insert("operation".into(), json!(operation));
+            call.insert("arguments".into(), Value::Object(arguments));
+            self.inner_call(QUERY, call, ctx.clone())
+        };
+        let arguments = request.arguments.unwrap_or_default();
+        if request.name == evidence::PREPARE {
+            store.prepare(arguments, &card, query).await
+        } else {
+            store.read(arguments, &card, query).await
+        }
+    }
 }
 
 impl<S: ServerHandler> ServerHandler for Adapter<S> {
@@ -209,6 +305,9 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
         result
             .tools
             .retain(|t| self.tools.contains(&t.name.as_ref()));
+        if self.evidence.is_some() {
+            result.tools.extend(evidence::tools());
+        }
         Ok(result)
     }
     async fn call_tool(
@@ -216,6 +315,12 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(store) = &self.evidence
+            && matches!(request.name.as_ref(), evidence::PREPARE | evidence::READ)
+        {
+            let result = self.call_evidence(store, request, ctx).await?;
+            return Ok(CallToolResult::structured(result).into());
+        }
         if !self.tools.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
@@ -226,28 +331,7 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
             && let Some(data) = response.structured_content.as_mut()
             && data["ok"] == true
         {
-            let card = &mut data["capabilities"];
-            card["binding"] =
-                json!({"id":self.instance,"access":"read_only","time_basis":self.clock});
-            for operation in card["operations"].as_array_mut().unwrap() {
-                if let Some(op) = operation.as_object_mut() {
-                    op.remove("tool");
-                    if let Some(limits) = op
-                        .get_mut("scope")
-                        .and_then(|scope| scope.get_mut("limits"))
-                        .and_then(Value::as_array_mut)
-                    {
-                        for limit in limits {
-                            if matches!(limit["dimension"].as_str(), Some("database" | "company"))
-                                && let Some(fields) = limit.as_object_mut()
-                            {
-                                fields.remove("value");
-                            }
-                        }
-                    }
-                }
-            }
-            mom_mcp::mes_world::revise_card(card);
+            self.publish_card(&mut data["capabilities"]);
             return Ok(CallToolResult::structured(data.take()).into());
         }
         Ok(result)
