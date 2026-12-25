@@ -477,6 +477,25 @@ python3 -B scripts/evidence_alignment.py --binding mes.json import --file agentp
 
 验收执行 `cargo test --lib evidence`、`python3 -B scripts/test_evidence_alignment.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。最后一项用真实运行核对三项读取的行与普通查询相同、指纹可重复、登记口径后立即生效、运行没有推进、重启后失效。未验证 HTTP 部署和真实工厂数据。
 
+## 已确认的业务知识
+
+绑定里加 `"knowledge": "knowledge.json"` 后，卡片增加只读查询 `mes.knowledge.read_confirmed`，契约为 `confirmed_knowledge@1`，返回由人确认过的指标口径、名称对应、规则和处置经验。默认关闭，只支持 `run` 绑定，路径相对启动目录。
+
+```sh
+python3 -B scripts/confirmed_knowledge.py --binding mes.json import --file agentpod-knowledge.json
+python3 -B scripts/confirmed_knowledge.py --binding mes.json list
+python3 -B scripts/confirmed_knowledge.py --binding mes.json remove --id <编号>
+```
+
+- 导入的是 AgentPod“知识候选”里 FDE 确认后导出的文件，由维护者在本机执行。没有对应的协议工具，AgentPod 和模型都不能写入。
+- 首次启动前先执行一次 `import`：配置了 `knowledge` 而文件不存在或格式不对时，服务拒绝启动。之后的导入和删除立即生效，不必重启。
+- 同一编号再次导入时更新，内容没变不改动，较早的确认不能覆盖较新的。不合格的条目拒绝并写明原因，其余照常导入，命令以失败退出。在 AgentPod 撤回确认不会自动删除，需用 `remove`。
+- 最多 200 条。返回主题、内容、适用范围和确认时间，不接受参数。运行中文件无法读取时返回 `WORLD_UNAVAILABLE`。
+- 能查询这个连接的人都能读到，导入前要去掉人名、客户数据和一次性数值。脚本不检查这些内容，文件没有加密。
+- 知识只是文字，不改变任何读数，也不影响口径核对状态。
+
+验收执行 `cargo test --lib knowledge`、`python3 -B scripts/test_confirmed_knowledge.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。
+
 ## 班次达成与交付偏差
 
 `mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。同时启用 `mes.production.list_shift_plans`（契约 `shift_plans@1`），列出能被上一项读取的产线、班次和开始日期：最近开始的在前，未开始的在后，`limit` 为 1–100（默认 50），用 `next_offset` 续页。调用方据此给用户候选值，不必让用户记编号。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。

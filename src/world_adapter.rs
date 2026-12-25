@@ -5,7 +5,7 @@ use crate::{
 };
 use clap::ValueEnum;
 use mom_mcp::{
-    evidence,
+    evidence, knowledge,
     streamable_http::{self, Options},
 };
 use rmcp::{
@@ -61,6 +61,7 @@ impl OdooBinding {
             json!({"mode":"per_request"}),
             tools,
             None,
+            None,
             http,
         )
         .await
@@ -83,6 +84,8 @@ enum Source {
         evidence: bool,
         /// What people confirmed about the fields behind the customer's metrics.
         alignment: Option<PathBuf>,
+        /// Also publish the business knowledge people confirmed. See `knowledge.rs`.
+        knowledge: Option<PathBuf>,
     },
     Odoo {
         instance: String,
@@ -114,6 +117,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             desktops,
             evidence,
             alignment,
+            knowledge,
         } => {
             anyhow::ensure!(
                 db.is_file() && settings.is_file() && !run.trim().is_empty(),
@@ -125,6 +129,9 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             );
             if let Some(path) = &alignment {
                 evidence::alignment::load(path)?;
+            }
+            if let Some(path) = &knowledge {
+                knowledge::load(path)?;
             }
             let source = crate::production_settings::Source {
                 site: crate::settings::Site::from_str(&site, false).map_err(anyhow::Error::msg)?,
@@ -146,6 +153,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                     store: evidence::Store::default(),
                     alignment,
                 }),
+                knowledge,
                 http,
             )
             .await
@@ -175,6 +183,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 json!({"mode":"snapshot","as_of":observed}),
                 &[DESCRIBE, QUERY],
                 None,
+                None,
                 http,
             )
             .await
@@ -190,6 +199,8 @@ struct Adapter<S> {
     tools: &'static [&'static str],
     /// Present only when the deployer enabled evidence packs. Shared by all HTTP requests.
     evidence: Option<Evidence>,
+    /// File with the confirmed business knowledge, when the deployer publishes it.
+    knowledge: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -218,6 +229,7 @@ async fn launch<S: ServerHandler + Clone>(
     clock: Value,
     tools: &'static [&'static str],
     evidence: Option<Evidence>,
+    knowledge: Option<PathBuf>,
     http: Options,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -233,6 +245,7 @@ async fn launch<S: ServerHandler + Clone>(
         clock,
         tools,
         evidence,
+        knowledge,
     };
     if let Some(listen) = http.http_listen {
         return streamable_http::serve(service, listen, http).await;
@@ -273,6 +286,9 @@ impl<S: ServerHandler> Adapter<S> {
                     }
                 }
             }
+        }
+        if self.knowledge.is_some() {
+            knowledge::declare(card);
         }
         if self.evidence.is_some() {
             evidence::declare(card);
@@ -359,6 +375,13 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
         }
         if !self.tools.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params("Unknown tool", None));
+        }
+        if let Some(path) = &self.knowledge
+            && request.name == QUERY
+            && knowledge::requested(request.arguments.as_ref())
+        {
+            let result = knowledge::answer(path, &request.arguments.unwrap_or_default());
+            return Ok(CallToolResult::structured(result).into());
         }
         let describe = request.name == DESCRIBE;
         let mut result = self.inner.call_tool(request, ctx).await?;

@@ -119,7 +119,7 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 ### AgentPod 接入方式
 
-部署方通过 `target/debug/mom-mcp world-adapter --binding mes.json` 发布唯一的 `mes` 连接。可用 stdio 或加 HTTP 参数经 TLS 代理发布。AgentPod 先调用 `world.describe`，仅使用当前绑定开放的操作。[三种配置与可执行验收](docs/WORLD_PROTOCOL.md#接入模式)覆盖冻结运行、本机 Odoo 替身和授权快照，未验证生产 Odoo。运行绑定加 `"evidence": true` 后可一次取齐设备状态、计划工单和库存收发存，检查后按编号读取，并由 FDE 登记口径核对结果，或导入 AgentPod 导出的核对记录，默认关闭，见[证据包](docs/WORLD_PROTOCOL.md#证据包第一版)。
+部署方通过 `target/debug/mom-mcp world-adapter --binding mes.json` 发布唯一的 `mes` 连接。可用 stdio 或加 HTTP 参数经 TLS 代理发布。AgentPod 先调用 `world.describe`，仅使用当前绑定开放的操作。[三种配置与可执行验收](docs/WORLD_PROTOCOL.md#接入模式)覆盖冻结运行、本机 Odoo 替身和授权快照，未验证生产 Odoo。运行绑定加 `"evidence": true` 后可一次取齐设备状态、计划工单和库存收发存，检查后按编号读取，并由 FDE 登记口径核对结果，或导入 AgentPod 导出的核对记录，默认关闭，见[证据包](docs/WORLD_PROTOCOL.md#证据包第一版)。加 `"knowledge"` 后可发布 FDE 确认过的口径、规则和经验，见[已确认的业务知识](docs/WORLD_PROTOCOL.md#已确认的业务知识)。
 
 以下是运行来源的独立运维命令，仅用于核对冻结运行及桌面授权。
 

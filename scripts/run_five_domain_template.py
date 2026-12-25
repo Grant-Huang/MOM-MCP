@@ -253,6 +253,37 @@ def read_matrix(binary, binding, expect_wip):
         }
 
 
+def check_knowledge(binary, binding):
+    """Confirmed knowledge is opt-in, and an import is readable without a restart."""
+    operation = "mes.knowledge.read_confirmed"
+    with mcp(binary, "world-adapter", "--binding", str(binding)) as (call, _):
+        card = successful(call, "world.describe")["capabilities"]
+        require(operation not in [op["id"] for op in card["operations"]], "knowledge must be opt-in")
+        require(call("world.query", operation=operation, arguments={})["ok"] is False, "hidden operation answered")
+    enabled = json.loads(binding.read_text())
+    enabled["mes"]["knowledge"] = str(binding.with_name("knowledge.json"))
+    path, exported = binding.with_name("with-knowledge.json"), binding.with_name("exported.json")
+    save_json(path, enabled)
+    script = [sys.executable, "-B", str(ROOT / "scripts/confirmed_knowledge.py"), "--binding", str(path)]
+
+    def bring(*items):
+        save_json(exported, {"format": "agentpod-knowledge", "version": 1, "items": list(items)})
+        subprocess.run([*script, "import", "--file", str(exported)], check=True, stdout=subprocess.DEVNULL)
+
+    bring()
+    with mcp(binary, "world-adapter", "--binding", str(path)) as (call, _):
+        card = successful(call, "world.describe")["capabilities"]
+        require(operation in [op["id"] for op in card["operations"] if op["status"] == "enabled"], "not published")
+        require(call("world.query", operation=operation, arguments={})["data"] == {"items": []}, "expected no items")
+        bring({"id": "k-1", "kind": "metric", "title": "良品率", "content": "返工件不算良品", "scope": "全厂",
+               "confirmedAt": "2026-12-25T08:00:00.000Z"})
+        answered = call("world.query", operation=operation, arguments={})
+        require([item["content"] for item in answered["data"]["items"]] == ["返工件不算良品"], answered)
+        require(call("world.query", operation=operation, arguments={"x": 1})["code"] == "INVALID_ARGUMENT", "arguments")
+        subprocess.run([*script, "remove", "--id", "k-1"], check=True)
+        require(call("world.query", operation=operation, arguments={})["data"] == {"items": []}, "still published")
+
+
 def check_evidence(binary, binding):
     """Evidence packs must return exactly the rows the ordinary query returns."""
     enabled = json.loads(binding.read_text())
@@ -406,6 +437,7 @@ def verify(binary, keep):
         write_binding(binding, database, settings, run, ALL_DESKTOPS)
         evidence = read_matrix(binary, binding, expect_wip=True)
         prepared_evidence = check_evidence(binary, binding)
+        check_knowledge(binary, binding)
         restored_binding = positive / "restored.json"
         write_binding(restored_binding, database, settings, restored, ALL_DESKTOPS)
         restored_evidence = read_matrix(binary, restored_binding, expect_wip=True)
