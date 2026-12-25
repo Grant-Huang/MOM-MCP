@@ -14,8 +14,8 @@ id = "ADAPTER-EVIDENCE-01"
 spec = "WORLD_PROTOCOL.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-# Opt-in evidence packs: paging, checks, digest, limits, expiry and row equality with world.query.
-tests = ["src/evidence.rs", "scripts/run_five_domain_template.py", "scripts/check_world_adapter.py"]
+# Opt-in evidence packs: paging, checks, digest, limits, expiry, code mapping, alignment records and row equality with world.query.
+tests = ["src/evidence.rs", "src/evidence/alignment.rs", "scripts/run_five_domain_template.py", "scripts/check_world_adapter.py"]
 
 [[adapter_case]]
 id = "ADAPTER-WQ-01"

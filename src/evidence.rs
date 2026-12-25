@@ -3,6 +3,8 @@
 //!
 //! This module never changes a business value and never touches the run. It only calls the
 //! `world.query` operations the card already offers, through the function it is given.
+pub mod alignment;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -38,28 +40,96 @@ struct Reader {
     operation: &'static str,
     /// The single paged list in `data`.
     collection: &'static str,
-    /// Parameter and field that carry the source's page cursor.
-    cursor_argument: &'static str,
-    cursor_field: &'static str,
+    /// `(parameter, field)` pairs copied from one page into the request for the next. The first
+    /// pair is the page position, and a null there ends the list. The rest pin the snapshot.
+    paging: &'static [(&'static str, &'static str)],
     /// Moves with every commit even when the rows do not, so it stays out of the digest.
     volatile: &'static [&'static str],
-    /// A row with this field set marks a stretch the source has no evidence for.
-    gap_field: &'static str,
-    /// A row with this flag true lacks the value found at the given path.
-    missing_flag: &'static str,
-    missing_path: &'static str,
+    /// True when an empty list proves there is nothing, not just that nothing was found.
+    empty_is_proof: bool,
+    /// True for a row that stands for a stretch the source has no evidence for.
+    gap: fn(&Value) -> bool,
+    /// Path to report and the test for a row that lacks this value.
+    missing: &'static [(&'static str, fn(&Value) -> bool)],
+    /// The coded column and the codes this mapping version knows.
+    codes: (&'static str, &'static [&'static str]),
+    /// Columns whose meaning a person has to confirm for the customer before they carry a metric.
+    key_fields: &'static [&'static str],
 }
 
-const READERS: &[Reader] = &[Reader {
-    operation: "mes.equipment.read_state_intervals",
-    collection: "items",
-    cursor_argument: "cursor",
-    cursor_field: "next_cursor",
-    volatile: &["committed_minute", "event_cursor"],
-    gap_field: "gap_reason",
-    missing_flag: "reason_missing",
-    missing_path: "items.reason",
-}];
+const READERS: &[Reader] = &[
+    Reader {
+        operation: "mes.equipment.read_state_intervals",
+        collection: "items",
+        paging: &[("cursor", "next_cursor")],
+        volatile: &["committed_minute", "event_cursor"],
+        empty_is_proof: false,
+        gap: |row| !row["gap_reason"].is_null(),
+        missing: &[("items.reason", |row| row["reason_missing"] == true)],
+        codes: (
+            "state",
+            &[
+                "running",
+                "idle",
+                "starved",
+                "blocked",
+                "fault",
+                "repair",
+                "changeover",
+                "planned_stop",
+            ],
+        ),
+        key_fields: &["items.state"],
+    },
+    Reader {
+        operation: "mes.planning.read_orders",
+        collection: "items",
+        paging: OFFSET_PAGING,
+        volatile: &["committed_minute", "business_cursor"],
+        // The ledger holds every order of the site up to the committed minute.
+        empty_is_proof: true,
+        gap: |_| false,
+        missing: &[
+            ("items.due_minute", |row| row["outcome"] == "missing_due"),
+            ("items.qualified_minute", |row| {
+                row["outcome"] == "completion_time_unknown"
+            }),
+        ],
+        codes: (
+            "outcome",
+            &[
+                "cancelled",
+                "missing_due",
+                "on_time",
+                "completed_late",
+                "not_qualified",
+                "completion_time_unknown",
+                "overdue_open",
+                "due_now",
+                "not_due",
+            ],
+        ),
+        key_fields: &["items.outcome"],
+    },
+    Reader {
+        operation: "mes.warehouse.read_inventory_window",
+        collection: "items",
+        paging: OFFSET_PAGING,
+        volatile: &["committed_minute", "business_cursor"],
+        empty_is_proof: false,
+        // Undated or incomplete movements leave the balances empty instead of zero.
+        gap: |row| row["window"]["opening"].is_null() || row["window"]["closing"].is_null(),
+        missing: &[],
+        codes: ("", &[]),
+        key_fields: &["items.window.issued", "items.window.closing"],
+    },
+];
+
+const OFFSET_PAGING: &[(&str, &str)] = &[
+    ("offset", "next_offset"),
+    ("at_business_cursor", "business_cursor"),
+    ("at_committed_minute", "committed_minute"),
+];
 
 pub fn fail(code: &str, message: &str) -> Value {
     json!({"ok":false,"protocol_version":1,"code":code,"message":message})
@@ -225,6 +295,7 @@ impl Store {
         &self,
         arguments: Map<String, Value>,
         card: &Value,
+        records: &[alignment::Record],
         query: Q,
     ) -> Result<Value, E>
     where
@@ -261,7 +332,11 @@ impl Store {
                         "operation":item.operation,"usable":found.usable,
                         "collections":[{"path":found.evidence.reader.collection,
                             "count":found.evidence.rows.len()}],
-                        "cleaning":[],"checks":found.checks,"digest":found.evidence.digest});
+                        "cleaning":[],"checks":found.checks,"digest":found.evidence.digest,
+                        "mapping":{"version":card["source"]["mapping_version"],
+                            "unmapped":found.unmapped},
+                        "alignment":alignment::states(records, card, &item.operation,
+                            found.evidence.reader.key_fields)});
                     for (name, value) in found.context {
                         entry[name] = value;
                     }
@@ -369,6 +444,8 @@ struct Collected {
     evidence: Evidence,
     usable: &'static str,
     checks: Vec<Value>,
+    /// Codes the mapping version does not know, kept as the source wrote them.
+    unmapped: Vec<Value>,
     /// Time fields of the source answer, passed through unchanged.
     context: Vec<(&'static str, Value)>,
 }
@@ -386,7 +463,8 @@ where
     F: Future<Output = Result<Value, E>>,
 {
     // Paging belongs to the service here. Accepting it would silently return part of the data.
-    if arguments.contains_key(reader.cursor_argument) || arguments.contains_key("limit") {
+    let paged = |name: &str| reader.paging.iter().any(|(argument, _)| *argument == name);
+    if arguments.keys().any(|name| name == "limit" || paged(name)) {
         return Ok(Err("INVALID_ARGUMENT".into()));
     }
     let mut request = arguments.clone();
@@ -398,6 +476,11 @@ where
     for _ in 0..MAX_SOURCE_PAGES {
         let mut page = query(reader.operation, request.clone()).await?;
         if page["ok"] != true {
+            if first.is_some() && page["code"] == "INVALID_CURSOR" {
+                // The source refuses to continue a list that has moved on since the first page.
+                changed = true;
+                break;
+            }
             let code = page["code"].as_str().unwrap_or("INVALID_SOURCE_RESPONSE");
             return Ok(Err(code.to_owned()));
         }
@@ -410,29 +493,32 @@ where
         *bytes += page["data"].to_string().len()
             + found.iter().map(|row| row.to_string().len()).sum::<usize>();
         rows.append(&mut found);
-        let next = page["data"][reader.cursor_field].take();
+        let position = reader.paging[0].1;
+        let last = page["data"][position].is_null();
+        for (argument, field) in reader.paging {
+            request.insert((*argument).into(), page["data"][*field].clone());
+        }
         match &first {
             None => first = Some(page),
             Some(start) => changed |= token(start) != token(&page),
         }
-        if next.is_null() {
+        if last {
             truncated = false;
             break;
         }
         if *bytes > MAX_PACK_BYTES {
             break;
         }
-        request.insert(reader.cursor_argument.into(), next);
     }
     let mut first = first.expect("at least one page was read");
-    let (usable, checks) = check(reader, &first, &rows, truncated, changed);
+    let (usable, checks, unmapped) = check(reader, &first, &rows, truncated, changed);
     let context = ["as_of", "time_base", "time_context"]
         .into_iter()
         .filter_map(|name| Some((name, first.get(name)?.clone())))
         .collect();
     let mut summary = first["data"].take();
     if let Some(fields) = summary.as_object_mut() {
-        for name in [reader.collection, reader.cursor_field, "run_id"] {
+        for name in [reader.collection, reader.paging[0].1, "run_id", "ok"] {
             fields.remove(name);
         }
     }
@@ -446,6 +532,7 @@ where
         },
         usable,
         checks,
+        unmapped,
         context,
     }))
 }
@@ -460,20 +547,24 @@ fn check(
     rows: &[Value],
     truncated: bool,
     changed: bool,
-) -> (&'static str, Vec<Value>) {
+) -> (&'static str, Vec<Value>, Vec<Value>) {
     let total = rows.len();
-    let gaps = rows
+    let gaps = rows.iter().filter(|row| (reader.gap)(row)).count();
+    let (column, known) = reader.codes;
+    let foreign: Vec<&str> = rows
         .iter()
-        .filter(|row| !row[reader.gap_field].is_null())
-        .count();
-    let missing = rows
-        .iter()
-        .filter(|row| row[reader.missing_flag] == true)
-        .count();
+        .filter_map(|row| row[column].as_str())
+        .filter(|code| !known.contains(code))
+        .collect();
     let mut checks = Vec::new();
     if total == 0 {
-        // This source does not state that an empty answer covers the whole window.
-        checks.push(json!({"code":"EMPTY_UNPROVEN","path":reader.collection}));
+        let proven = reader.empty_is_proof && !truncated && !changed;
+        let code = if proven {
+            "EMPTY_CONFIRMED"
+        } else {
+            "EMPTY_UNPROVEN"
+        };
+        checks.push(json!({"code":code,"path":reader.collection}));
     }
     if changed {
         checks.push(json!({"code":"SNAPSHOT_CHANGED","path":reader.collection}));
@@ -485,22 +576,39 @@ fn check(
         checks.push(json!({"code":"PARTIAL_COVERAGE","path":reader.collection,
             "count":gaps,"total":total}));
     }
-    if missing > 0 {
-        checks.push(json!({"code":"MISSING_VALUES","path":reader.missing_path,
-            "count":missing,"total":total}));
+    for (path, lacks) in reader.missing {
+        let missing = rows.iter().filter(|row| lacks(row)).count();
+        if missing > 0 {
+            checks.push(json!({"code":"MISSING_VALUES","path":path,
+                "count":missing,"total":total}));
+        }
+    }
+    let mut unmapped = Vec::new();
+    if !foreign.is_empty() {
+        let path = format!("{}.{column}", reader.collection);
+        checks.push(json!({"code":"UNMAPPED_VALUES","path":path,
+            "count":foreign.len(),"total":total}));
+        let values: BTreeSet<&str> = foreign.into_iter().collect();
+        // Enough to start a mapping; a source with free text here must not fill the reply.
+        let values: Vec<&str> = values.into_iter().take(20).collect();
+        unmapped.push(json!({"field":path,"values":values}));
     }
     if !first["time_base"].is_string() {
         checks.push(json!({"code":"TIME_BASIS_UNKNOWN"}));
     }
     // Nothing but gaps means there is no evidence at all, however many rows came back.
-    let usable = if gaps == total || changed {
+    let unproven = checks.iter().any(|check| check["code"] == "EMPTY_UNPROVEN");
+    let usable = if unproven || changed || (total > 0 && gaps == total) {
         "no"
-    } else if checks.is_empty() {
+    } else if checks
+        .iter()
+        .all(|check| check["code"] == "EMPTY_CONFIRMED")
+    {
         "yes"
     } else {
         "limited"
     };
-    (usable, checks)
+    (usable, checks, unmapped)
 }
 
 /// Same source, query and rows give the same digest. Collection times are not part of it.
@@ -546,11 +654,13 @@ mod tests {
     use std::convert::Infallible;
 
     const OPERATION: &str = "mes.equipment.read_state_intervals";
+    const ORDERS: &str = "mes.planning.read_orders";
 
     fn card() -> Value {
-        json!({"card_revision":"r1","source":{"system":"mom-mcp","instance":"line-A",
+        json!({"card_revision":"r1","binding":{"id":"line-A"},"source":{"system":"mom-mcp","instance":"line-A",
             "mapping_version":"v1"},
-            "operations":[{"id":OPERATION,"kind":"query","status":"enabled"}]})
+            "operations":[{"id":OPERATION,"kind":"query","status":"enabled"},
+                {"id":ORDERS,"kind":"query","status":"enabled"}]})
     }
 
     fn row(start: usize) -> Value {
@@ -602,7 +712,7 @@ mod tests {
     async fn prepare(store: &Store, source: &Source, items: Value) -> Value {
         let arguments = json!({"items":items}).as_object().unwrap().clone();
         store
-            .prepare(arguments, &card(), |_, args| source.query(args))
+            .prepare(arguments, &card(), &[], |_, args| source.query(args))
             .await
             .unwrap()
     }
@@ -814,5 +924,72 @@ mod tests {
         let large = Source::new(vec![json!({"text":"x".repeat(MAX_PACK_BYTES)})]);
         let refused = prepare(&Store::default(), &large, one(json!({}))).await;
         assert_eq!(refused["code"], "EVIDENCE_LIMIT");
+    }
+
+    #[tokio::test]
+    async fn offset_pages_are_pinned_to_the_first_page() {
+        let store = Store::default();
+        let requests = RefCell::new(Vec::new());
+        let moved = Cell::new(false);
+        let answer = async |arguments: Map<String, Value>| -> Result<Value, Infallible> {
+            let second = arguments.contains_key("offset");
+            requests.borrow_mut().push(Value::Object(arguments));
+            if second && moved.get() {
+                return Ok(fail("INVALID_CURSOR", "offset"));
+            }
+            let order = if second { "B" } else { "A" };
+            Ok(json!({"ok":true,"time_base":"run_virtual_minute","data":{
+                "business_cursor":7,"committed_minute":9,
+                "next_offset":if second { Value::Null } else { json!(1) },
+                "items":[{"work_order":order,"outcome":if second { "paused" } else { "missing_due" }}]}}))
+        };
+        let items = json!({"items":[{"key":"o","operation":ORDERS,"arguments":{}}]});
+        let items = items.as_object().unwrap();
+        let pack = store
+            .prepare(items.clone(), &card(), &[], |_, args| answer(args))
+            .await
+            .unwrap();
+        assert_eq!(
+            requests.borrow()[1],
+            json!({"limit":100,"offset":1,"at_business_cursor":7,"at_committed_minute":9})
+        );
+        let item = &pack["items"][0];
+        assert_eq!(item["usable"], "limited");
+        assert_eq!(
+            item["checks"],
+            json!([{"code":"MISSING_VALUES","path":"items.due_minute","count":1,"total":2},
+                {"code":"UNMAPPED_VALUES","path":"items.outcome","count":1,"total":2}])
+        );
+        assert_eq!(
+            item["mapping"],
+            json!({"version":"v1","unmapped":[{"field":"items.outcome","values":["paused"]}]})
+        );
+        assert_eq!(
+            item["alignment"],
+            json!([{"field":"items.outcome","status":"unconfirmed"}])
+        );
+
+        // The source moved between pages: half a list must not pass as evidence.
+        moved.set(true);
+        let pack = store
+            .prepare(items.clone(), &card(), &[], |_, args| answer(args))
+            .await
+            .unwrap();
+        assert_eq!(pack["items"][0]["usable"], "no");
+        assert_eq!(pack["items"][0]["checks"][0]["code"], "SNAPSHOT_CHANGED");
+    }
+
+    #[tokio::test]
+    async fn an_empty_order_list_is_a_fact_and_an_empty_state_list_is_not() {
+        let store = Store::default();
+        for (operation, usable, code) in [
+            (ORDERS, "yes", "EMPTY_CONFIRMED"),
+            (OPERATION, "no", "EMPTY_UNPROVEN"),
+        ] {
+            let items = json!([{"key":"x","operation":operation,"arguments":{}}]);
+            let pack = prepare(&store, &Source::new(vec![]), items).await;
+            assert_eq!(pack["items"][0]["usable"], usable, "{pack}");
+            assert_eq!(pack["items"][0]["checks"][0]["code"], code);
+        }
     }
 }

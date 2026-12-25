@@ -60,7 +60,7 @@ impl OdooBinding {
             self.instance,
             json!({"mode":"per_request"}),
             tools,
-            false,
+            None,
             http,
         )
         .await
@@ -81,6 +81,8 @@ enum Source {
         /// Also publish `evidence_pack@1`. Off by default, so existing clients see no new tools.
         #[serde(default)]
         evidence: bool,
+        /// What people confirmed about the fields behind the customer's metrics.
+        alignment: Option<PathBuf>,
     },
     Odoo {
         instance: String,
@@ -111,11 +113,19 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             settings,
             desktops,
             evidence,
+            alignment,
         } => {
             anyhow::ensure!(
                 db.is_file() && settings.is_file() && !run.trim().is_empty(),
                 "Missing run binding"
             );
+            anyhow::ensure!(
+                evidence || alignment.is_none(),
+                "Alignment records need evidence packs"
+            );
+            if let Some(path) = &alignment {
+                evidence::alignment::load(path)?;
+            }
             let source = crate::production_settings::Source {
                 site: crate::settings::Site::from_str(&site, false).map_err(anyhow::Error::msg)?,
                 db: settings,
@@ -132,7 +142,10 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 instance,
                 json!({"mode":"run_virtual_minute"}),
                 &[DESCRIBE, OBSERVE, SUBSCRIBE, QUERY],
-                evidence,
+                evidence.then(|| Evidence {
+                    store: evidence::Store::default(),
+                    alignment,
+                }),
                 http,
             )
             .await
@@ -161,7 +174,7 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 instance,
                 json!({"mode":"snapshot","as_of":observed}),
                 &[DESCRIBE, QUERY],
-                false,
+                None,
                 http,
             )
             .await
@@ -176,7 +189,27 @@ struct Adapter<S> {
     clock: Value,
     tools: &'static [&'static str],
     /// Present only when the deployer enabled evidence packs. Shared by all HTTP requests.
-    evidence: Option<evidence::Store>,
+    evidence: Option<Evidence>,
+}
+
+#[derive(Clone)]
+struct Evidence {
+    store: evidence::Store,
+    alignment: Option<PathBuf>,
+}
+
+impl Evidence {
+    /// Read again for every pack, so a new confirmation counts without a restart.
+    fn records(&self) -> Vec<evidence::alignment::Record> {
+        let Some(path) = &self.alignment else {
+            return Vec::new();
+        };
+        evidence::alignment::load(path).unwrap_or_else(|_| {
+            // Without readable records every field is reported as unconfirmed, the safe side.
+            eprintln!("The alignment file cannot be read; fields are reported as unconfirmed");
+            Vec::new()
+        })
+    }
 }
 
 async fn launch<S: ServerHandler + Clone>(
@@ -184,7 +217,7 @@ async fn launch<S: ServerHandler + Clone>(
     instance: String,
     clock: Value,
     tools: &'static [&'static str],
-    evidence: bool,
+    evidence: Option<Evidence>,
     http: Options,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -199,7 +232,7 @@ async fn launch<S: ServerHandler + Clone>(
         instance,
         clock,
         tools,
-        evidence: evidence.then(evidence::Store::default),
+        evidence,
     };
     if let Some(listen) = http.http_listen {
         return streamable_http::serve(service, listen, http).await;
@@ -264,7 +297,7 @@ impl<S: ServerHandler> Adapter<S> {
 
     async fn call_evidence(
         &self,
-        store: &evidence::Store,
+        evidence: &Evidence,
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
@@ -285,9 +318,12 @@ impl<S: ServerHandler> Adapter<S> {
         };
         let arguments = request.arguments.unwrap_or_default();
         if request.name == evidence::PREPARE {
-            store.prepare(arguments, &card, query).await
+            evidence
+                .store
+                .prepare(arguments, &card, &evidence.records(), query)
+                .await
         } else {
-            store.read(arguments, &card, query).await
+            evidence.store.read(arguments, &card, query).await
         }
     }
 }
@@ -315,10 +351,10 @@ impl<S: ServerHandler> ServerHandler for Adapter<S> {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(store) = &self.evidence
+        if let Some(evidence) = &self.evidence
             && matches!(request.name.as_ref(), evidence::PREPARE | evidence::READ)
         {
-            let result = self.call_evidence(store, request, ctx).await?;
+            let result = self.call_evidence(evidence, request, ctx).await?;
             return Ok(CallToolResult::structured(result).into());
         }
         if !self.tools.contains(&request.name.as_ref()) {
