@@ -15,6 +15,12 @@ from pathlib import Path
 
 from run_weekly_des import ROOT, mcp, require
 
+STATUSES = ("confirmed", "mismatch")
+IMPORTED = ("record_id", "operation", "field", "metric", "definition", "status", "binding",
+            "mapping_version", "confirmed_by", "confirmed_at")
+# What the person saw next to the field. The rest of its definition is filled in from the live card.
+SEEN = ("name", "type", "unit", "meaning")
+
 
 def load(path):
     return json.loads(path.read_text())["records"] if path.exists() else []
@@ -74,6 +80,49 @@ def record(card, records, args):
     }
 
 
+def accept(card, records, row):
+    """One exported row as a record, or None if it is already on file. Refuses what no longer holds."""
+    require(isinstance(row, dict) and all(isinstance(row.get(name), str) for name in IMPORTED), "incomplete row")
+    require(row["status"] in STATUSES, "unknown status")
+    require(row["binding"] == card["binding"]["id"], "checked against another source binding")
+    require(row["mapping_version"] == card["source"]["mapping_version"], "the mapping changed; check it again")
+    seen = row.get("field_definition")
+    now = field_definition(card, row["operation"], row["field"])
+    require(isinstance(seen, dict) and all(seen.get(name) == now.get(name) for name in SEEN),
+            "the field definition changed; check it again")
+    added = record(card, records, argparse.Namespace(
+        record=row["record_id"], by=row["confirmed_by"],
+        **{name: row[name] for name in ("operation", "field", "metric", "definition", "status")}))
+    # Keep when the person checked it, not when the file was imported.
+    added["confirmed_at"] = datetime.fromisoformat(row["confirmed_at"].replace("Z", "+00:00")).isoformat(timespec="seconds")
+    latest = max((old for old in records if old["record_id"] == added["record_id"]),
+                 key=lambda old: old["version"], default=None)
+    if latest and {**latest, "version": 0} == {**added, "version": 0}:
+        return None
+    require(latest is None or datetime.fromisoformat(latest["confirmed_at"]) <= datetime.fromisoformat(added["confirmed_at"]),
+            "a newer check is already on file")
+    return added
+
+
+def import_file(card, records, exported):
+    """Add the metric checks exported by AgentPod. A row that fails does not hold back the others."""
+    require(isinstance(exported, dict) and exported.get("format") == "agentpod-metric-checks"
+            and exported.get("version") == 1 and isinstance(exported.get("records"), list),
+            "not a metric check export")
+    records, result = list(records), {"added": [], "unchanged": [], "rejected": []}
+    for row in exported["records"]:
+        name = row.get("metric") if isinstance(row, dict) else None
+        try:
+            added = accept(card, records, row)
+        except Exception as error:
+            result["rejected"].append({"metric": name, "reason": str(error)})
+            continue
+        result["added" if added else "unchanged"].append(name)
+        if added:
+            records.append(added)
+    return records, result
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--binding", type=Path, required=True)
@@ -86,8 +135,10 @@ def main():
     add.add_argument("--field", required=True)
     add.add_argument("--metric", required=True, help="The customer's name for the metric")
     add.add_argument("--definition", required=True, help="How the customer defines it")
-    add.add_argument("--status", choices=["confirmed", "mismatch"], required=True)
+    add.add_argument("--status", choices=STATUSES, required=True)
     add.add_argument("--by", required=True, help="Who confirmed it; stays in the file")
+    bring = commands.add_parser("import", help="Add the metric checks exported by AgentPod")
+    bring.add_argument("--file", type=Path, required=True)
     args = cli.parse_args()
 
     path = settings(args.binding)
@@ -97,6 +148,14 @@ def main():
         added = record(card, records, args)
         write(path, records + [added])
         print(json.dumps(added, ensure_ascii=False, indent=2))
+        return
+    if args.command == "import":
+        kept, result = import_file(card, records, json.loads(args.file.read_text(encoding="utf-8")))
+        if result["added"]:
+            write(path, kept)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        # Partial success still exits with an error, so nobody overlooks a rejected row.
+        require(not result["rejected"], "some checks were rejected; see the reasons above")
         return
     fields = {op["id"]: [row["name"] for row in op["fields"]] for op in card["operations"]
               if op["id"] in card["evidence"]["operations"]}
