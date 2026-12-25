@@ -20042,6 +20042,17 @@ async fn p25_68_shift_attainment_counts_finished_pending_inspection() {
         }
         let orders = data["orders"].as_array().unwrap();
         assert!(orders.iter().all(|o| o["pending_inspection"] == false));
+        // Orders qualified outside this shift are finished, not overdue or open.
+        assert!(
+            orders
+                .iter()
+                .filter(|o| !o["qualified_minute"].is_null())
+                .all(|o| !matches!(o["outcome"].as_str(), Some("overdue_open" | "open"))),
+            "{data}"
+        );
+        if line == "LINE-A" {
+            assert!(orders.iter().any(|o| !o["qualified_minute"].is_null()));
+        }
         if line == "LINE-B" {
             assert!(orders.is_empty());
         }
@@ -28631,6 +28642,16 @@ async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
     .await;
     assert_eq!(frozen["ok"], true, "{frozen}");
     assert_eq!(frozen["data"]["baseline_frozen"], true);
+    // The only gauge study was made with the first inspection, before this window.
+    let study = &frozen["data"]["capability"]["measurement_study"];
+    assert_eq!(study["in_window"], false, "{frozen}");
+    assert!(study["minute"].as_u64().unwrap() < 20);
+    assert!(
+        !frozen["data"]["capability"]["limitations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("measurement_system_untrusted"))
+    );
     assert_eq!(
         frozen["data"]["chart"]["center"],
         frozen_again["data"]["chart"]["center"]
@@ -31188,8 +31209,25 @@ async fn p25_80_cycle_count_freezes_confirmed_book_before_reversal() {
             "key":{"item_id":"WIRE","revision":1,"location":"RAW-01","unit":"m"},
             "minute":1,
             "counted":"2"
+        },{
+            "count_id":"WIRE-DIFFERENCE",
+            "key":{"item_id":"WIRE","revision":1,"location":"RAW-01","unit":"m"},
+            "minute":1,
+            "variance":"-0.5"
         }]
     });
+    // A count is either a fixed quantity or a difference from the book, never both or neither.
+    for (counted, variance) in [(json!("2"), json!("1")), (Value::Null, Value::Null)] {
+        let mut invalid = definition.clone();
+        invalid["warehouse_plan"]["cycle_counts"][1]["counted"] = counted;
+        invalid["warehouse_plan"]["cycle_counts"][1]["variance"] = variance;
+        let refused = register_definition(&db, invalid);
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("invalid warehouse count observation")
+        );
+    }
     let registered = register_definition(&db, definition.clone());
     assert!(
         registered.status.success(),
@@ -31286,6 +31324,16 @@ async fn p25_80_cycle_count_freezes_confirmed_book_before_reversal() {
     assert_eq!(counted["physical_variance"], "0");
     assert_eq!(counted["order_status"], "frozen");
     assert_eq!(counted["corrections"], json!([]));
+    let difference = page["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["count_id"] == "WIRE-DIFFERENCE")
+        .unwrap();
+    assert_eq!(difference["book"], "2", "{difference}");
+    assert_eq!(difference["counted"], "1.5");
+    assert_eq!(difference["physical_variance"], "-0.5");
+    assert_eq!(difference["order_status"], "frozen");
     let after_read = call(&host, "get_run", json!({"run_id":run})).await;
     assert_eq!(after_read["clock"], before["clock"]);
     assert_eq!(after_read["cursor"], before["cursor"]);

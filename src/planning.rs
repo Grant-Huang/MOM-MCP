@@ -198,13 +198,11 @@ impl Row {
     }
 
     fn scrap(&self) -> bool {
-        self.order.inspection.as_deref() == Some("scrap")
+        self.order.scrapped()
     }
 
     fn finished(&self) -> bool {
-        !self.cancelled()
-            && (self.scrap() || self.order.inspection.as_deref() == Some("pass"))
-            && matches!(self.order.phase, "complete" | "closed")
+        self.order.finished()
     }
 
     fn open(&self) -> bool {

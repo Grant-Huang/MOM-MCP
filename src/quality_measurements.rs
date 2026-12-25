@@ -299,6 +299,30 @@ fn study_from(events: &[Event], from: u64, to: u64) -> Option<(u64, Value)> {
     })
 }
 
+/// The gauge study that supports a window: a study stays usable after it was done, so take
+/// the latest eligible one before `to`. A newer failed study is disclosed, not hidden.
+pub(crate) fn supporting_study(events: &[Event], from: u64, to: u64) -> Option<Value> {
+    let mut later_ineligible = None;
+    for event in events.iter().rev().filter(|event| event.minute < to) {
+        let Some((minute, study)) =
+            study_from(std::slice::from_ref(event), event.minute, event.minute + 1)
+        else {
+            continue;
+        };
+        let view = study_view(minute, &study);
+        if view["eligible"] == true {
+            return Some(json!({
+                "minute": minute,
+                "characteristic": view["characteristic"],
+                "in_window": minute >= from,
+                "later_ineligible_minute": later_ineligible,
+            }));
+        }
+        later_ineligible.get_or_insert(minute);
+    }
+    None
+}
+
 fn anova(records: &[(u64, u64, u64, f64)]) -> Option<Value> {
     let parts: BTreeSet<_> = records.iter().map(|row| row.0).collect();
     let appraisers: BTreeSet<_> = records.iter().map(|row| row.1).collect();
@@ -402,6 +426,10 @@ fn msa(events: &[Event], from: u64, to: u64) -> (Value, Vec<&'static str>) {
             },
         );
     };
+    (study_view(minute, &study), Vec::new())
+}
+
+fn study_view(minute: u64, study: &Value) -> Value {
     let mut limitations = Vec::new();
     if study["calibrated"] != true {
         limitations.push("uncalibrated");
@@ -444,21 +472,18 @@ fn msa(events: &[Event], from: u64, to: u64) -> (Value, Vec<&'static str>) {
             })
         })
         .collect();
-    (
-        json!({
-            "minute": minute,
-            "characteristic": study["characteristic"],
-            "unit": study["unit"],
-            "method": METHOD,
-            "design": "balanced_crossed",
-            "record_count": public_records.len(),
-            "records": public_records,
-            "components": components,
-            "eligible": eligible,
-            "limitations": limitations,
-        }),
-        Vec::new(),
-    )
+    json!({
+        "minute": minute,
+        "characteristic": study["characteristic"],
+        "unit": study["unit"],
+        "method": METHOD,
+        "design": "balanced_crossed",
+        "record_count": public_records.len(),
+        "records": public_records,
+        "components": components,
+        "eligible": eligible,
+        "limitations": limitations,
+    })
 }
 
 pub(crate) fn compose(events: &[Event], from: u64, to: u64, selection: &Selection) -> Value {

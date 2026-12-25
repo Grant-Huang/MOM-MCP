@@ -3985,6 +3985,18 @@ pub(crate) struct PlanningOrder {
     pub on_final_inspection: bool,
 }
 
+impl PlanningOrder {
+    pub(crate) fn scrapped(&self) -> bool {
+        self.inspection.as_deref() == Some("scrap")
+    }
+
+    /// Final quality decision recorded and no work left. Cancelled orders are not finished.
+    pub(crate) fn finished(&self) -> bool {
+        (self.scrapped() || self.inspection.as_deref() == Some("pass"))
+            && matches!(self.phase, "complete" | "closed")
+    }
+}
+
 pub(crate) struct WarehouseRaw {
     pub on_hand: i64,
     pub reserved: i64,

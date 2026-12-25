@@ -115,6 +115,8 @@ pub(crate) struct OrderFact {
     pub id: String,
     pub quantity: f64,
     pub cancelled: bool,
+    pub scrapped: bool,
+    pub finished: bool,
     pub qualified_at: Option<u64>,
     pub pending_inspection: bool,
     pub due_minute: Option<u64>,
@@ -142,6 +144,31 @@ fn qualified(order: &OrderFact, plan: &PlanView, clock: u64) -> bool {
         && order
             .qualified_at
             .is_some_and(|minute| in_window(minute, plan.window_start, plan.window_end, clock))
+}
+
+/// Work still to do at the committed minute. Unlike `qualified`, this ignores the shift
+/// window: an order finished before or after the shift is not open.
+fn open(order: &OrderFact) -> bool {
+    !order.cancelled && !order.scrapped && !order.finished && order.qualified_at.is_none()
+}
+
+fn overdue(order: &OrderFact, clock: u64) -> bool {
+    open(order) && order.due_minute.is_some_and(|due| due < clock)
+}
+
+/// Order status at the committed minute, in the vocabulary of the planning reads.
+fn outcome(order: &OrderFact, clock: u64) -> &'static str {
+    match (order.qualified_at, order.due_minute) {
+        _ if order.cancelled => "cancelled",
+        (Some(_), None) => "missing_due",
+        (Some(done), Some(due)) if done > due => "completed_late",
+        (Some(_), Some(_)) => "on_time",
+        _ if order.scrapped => "not_qualified",
+        _ if order.finished => "completion_time_unknown",
+        _ if overdue(order, clock) => "overdue_open",
+        _ if order.pending_inspection => "pending_inspection",
+        _ => "open",
+    }
 }
 
 fn ratio(numerator: f64, denominator: f64) -> Value {
@@ -177,7 +204,7 @@ pub(crate) fn compose(
         .fold(0.0, |total, quantity| total + quantity);
     let inserted_open_quantity = rows
         .iter()
-        .filter(|order| order.inserted && !order.cancelled && !qualified(order, plan, clock))
+        .filter(|order| order.inserted && open(order))
         .map(|order| order.quantity)
         .fold(0.0, |total, quantity| total + quantity);
     let cancelled_quantity = rows
@@ -185,14 +212,7 @@ pub(crate) fn compose(
         .filter(|order| order.cancelled)
         .map(|order| order.quantity)
         .fold(0.0, |total, quantity| total + quantity);
-    let overdue_open = rows
-        .iter()
-        .filter(|order| {
-            !order.cancelled
-                && !qualified(order, plan, clock)
-                && order.due_minute.is_some_and(|due| due < clock)
-        })
-        .count();
+    let overdue_open = rows.iter().filter(|order| overdue(order, clock)).count();
     let completed_late = rows
         .iter()
         .filter(|order| {
@@ -273,25 +293,6 @@ pub(crate) fn compose(
     let details = rows
         .iter()
         .map(|order| {
-            let outcome = if order.cancelled {
-                "cancelled"
-            } else if qualified(order, plan, clock) {
-                if order
-                    .qualified_at
-                    .zip(order.due_minute)
-                    .is_some_and(|(done, due)| done > due)
-                {
-                    "completed_late"
-                } else {
-                    "on_time"
-                }
-            } else if order.due_minute.is_some_and(|due| due < clock) {
-                "overdue_open"
-            } else if order.pending_inspection {
-                "pending_inspection"
-            } else {
-                "open"
-            };
             json!({
                 "work_order": order.id,
                 "quantity": order.quantity,
@@ -301,7 +302,7 @@ pub(crate) fn compose(
                 "pending_inspection": order.pending_inspection,
                 "due_minute": order.due_minute,
                 "original_due_minute": order.original_due_minute,
-                "outcome": outcome,
+                "outcome": outcome(order, clock),
                 "clues": clues(order),
             })
         })
@@ -592,6 +593,8 @@ impl Source<'_> {
             facts.push(OrderFact {
                 inserted: !self.initial_orders.iter().any(|id| id == &order.id),
                 cancelled: order.phase == "cancelled",
+                scrapped: order.scrapped(),
+                finished: order.finished(),
                 pending_inspection: pending
                     && order
                         .assembly_completed_at
@@ -673,6 +676,8 @@ mod tests {
             id: id.into(),
             quantity,
             cancelled: false,
+            scrapped: false,
+            finished: qualified_at.is_some(),
             qualified_at,
             pending_inspection,
             due_minute,
@@ -728,6 +733,57 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(page.len(), unique.len());
+    }
+
+    #[test]
+    fn orders_finished_outside_the_shift_are_not_overdue_open() {
+        let mut shift = plan(100.0);
+        (shift.window_start, shift.window_end) = (100, 280);
+        let mut scrapped = order("WO-SCRAP", 10.0, None, false, Some(40));
+        (scrapped.scrapped, scrapped.finished) = (true, true);
+        let mut orders = vec![
+            order("WO-BEFORE", 10.0, Some(20), false, Some(40)),
+            order("WO-BEFORE-LATE", 10.0, Some(60), false, Some(40)),
+            scrapped,
+            order("WO-IN-SHIFT", 10.0, Some(150), false, Some(200)),
+            order("WO-AFTER", 10.0, Some(300), false, Some(320)),
+            order("WO-OPEN", 10.0, None, false, Some(40)),
+            order("WO-DUE-NOW", 10.0, None, false, Some(400)),
+        ];
+        for order in &mut orders {
+            order.inserted = true;
+        }
+        let result = compose(&shift, &orders, 400, 400, 20, 0, false);
+        let outcomes: std::collections::BTreeMap<_, _> = result["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["work_order"].as_str().unwrap(),
+                    row["outcome"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("WO-AFTER", "on_time"),
+                ("WO-BEFORE", "on_time"),
+                ("WO-BEFORE-LATE", "completed_late"),
+                ("WO-DUE-NOW", "open"),
+                ("WO-IN-SHIFT", "on_time"),
+                ("WO-OPEN", "overdue_open"),
+                ("WO-SCRAP", "not_qualified"),
+            ]
+            .into()
+        );
+        assert_eq!(result["delivery"]["overdue_open"], 1);
+        // Shift output keeps counting only what was qualified inside the window.
+        assert_eq!(result["delivery"]["completed_late"], 0);
+        assert_eq!(result["qualified_quantity"], 10.0);
+        assert_eq!(result["attainment_rate"], 0.1);
+        assert_eq!(result["inserted_open_quantity"], 20.0);
     }
 
     #[test]

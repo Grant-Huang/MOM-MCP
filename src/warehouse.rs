@@ -113,7 +113,34 @@ struct CycleCount {
     count_id: String,
     key: StockKey,
     minute: u64,
-    counted: String,
+    /// Exactly one of the two: a fixed count, or the signed difference this simulated
+    /// count finds against the book frozen at its minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    variance: Option<String>,
+}
+
+impl CycleCount {
+    fn valid_quantity(&self) -> bool {
+        match (&self.counted, &self.variance) {
+            (Some(counted), None) => parse_nonnegative(counted),
+            (None, Some(variance)) => parse_signed(variance),
+            _ => None,
+        }
+        .is_some_and(|n| self.key.unit != "each" || n % 1000 == 0)
+    }
+
+    /// Unknown while a registered difference has no book to apply to. Stock cannot be negative.
+    fn counted(&self, book: Option<i64>) -> Option<i64> {
+        match &self.variance {
+            Some(variance) => {
+                let variance = parse_signed(variance).expect("validated cycle count");
+                book.map(|book| book.saturating_add(variance).max(0))
+            }
+            None => self.counted.as_deref().and_then(parse_nonnegative),
+        }
+    }
 }
 
 impl Config {
@@ -152,8 +179,7 @@ impl Config {
                     && counts.insert(&count.count_id)
                     && count.key.valid()
                     && count.minute <= i64::MAX as u64
-                    && parse_nonnegative(&count.counted)
-                        .is_some_and(|n| count.key.unit != "each" || n % 1000 == 0),
+                    && count.valid_quantity(),
                 "invalid warehouse count observation"
             );
         }
@@ -233,7 +259,6 @@ pub(crate) fn confirm_due_counts(
         if exists {
             continue;
         }
-        let counted = parse_nonnegative(&count.counted).expect("validated cycle count");
         let position = positions.get(&count.key);
         let on_time = count.minute == clock;
         let ordered = on_time
@@ -244,6 +269,7 @@ pub(crate) fn confirm_due_counts(
                     .and_then(|position| position.book_through_confirmation(count.minute, cursor))
             })
             .flatten();
+        let counted = count.counted(book);
         let before = book.and_then(|book| {
             position
                 .and_then(|position| position.book_through_confirmation(0, cursor))
@@ -273,9 +299,10 @@ pub(crate) fn confirm_due_counts(
                 site,
                 count.minute as i64,
                 cursor,
-                counted,
+                // The column is required and never read back; the status says it is unknown.
+                counted.unwrap_or(0),
                 book,
-                book.map(|book| counted - book),
+                counted.zip(book).map(|(counted, book)| counted - book),
                 before,
                 book_variance,
                 status
@@ -926,7 +953,6 @@ impl Run<'_> {
         from: u64,
         positions: &BTreeMap<StockKey, Position>,
     ) -> anyhow::Result<Value> {
-        let counted = parse_nonnegative(&count.counted).expect("validated cycle count");
         let freeze = tx
             .query_row(
                 "SELECT confirmation_cursor,book,physical_variance,movements_before_count,book_variance,status
@@ -981,7 +1007,7 @@ impl Run<'_> {
             "count_id": count.count_id,
             "position": count.key,
             "minute": count.minute,
-            "counted": quantity(counted),
+            "counted": count.counted(book).map(quantity),
             "book": book.map(quantity),
             "physical_variance": variance.map(quantity),
             "movements_before_count": before.map(quantity),
@@ -1568,6 +1594,29 @@ mod tests {
         assert_eq!(negative["negative_on_hand"], true);
         assert_eq!(negative["negative_available"], true);
         assert!(negative["coverage_days"].is_null());
+    }
+
+    #[test]
+    fn a_registered_difference_needs_a_book_and_never_goes_below_zero() {
+        let count = |variance: &str| CycleCount {
+            count_id: "COUNT".into(),
+            key: StockKey {
+                item_id: "RAW".into(),
+                revision: 1,
+                unit: "each".into(),
+                location: "RAW-01".into(),
+            },
+            minute: 1,
+            counted: None,
+            variance: Some(variance.into()),
+        };
+        assert_eq!(count("-3").counted(Some(10_000)), Some(7_000));
+        assert_eq!(count("0").counted(Some(10_000)), Some(10_000));
+        assert_eq!(count("-30").counted(Some(10_000)), Some(0));
+        assert_eq!(count("-3").counted(None), None);
+        assert!(count("-3").valid_quantity());
+        assert!(!count("-0.5").valid_quantity());
+        assert!(!count("few").valid_quantity());
     }
 
     #[test]
