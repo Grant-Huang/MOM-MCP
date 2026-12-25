@@ -257,20 +257,29 @@ def check_evidence(binary, binding):
     """Evidence packs must return exactly the rows the ordinary query returns."""
     enabled = json.loads(binding.read_text())
     enabled["mes"]["evidence"] = True
+    enabled["mes"]["alignment"] = str(binding.with_name("alignment.json"))
     path = binding.with_name("evidence.json")
     save_json(path, enabled)
     operation, arguments = "mes.equipment.read_state_intervals", {"from_minute": 0}
+    script = [sys.executable, "-B", str(ROOT / "scripts/evidence_alignment.py"),
+              "--binding", str(path), "--binary", str(binary)]
+    listed = json.loads(subprocess.check_output([*script, "list"]))
+    require(listed["records"] == [] and "items.state" in listed["fields"][operation], listed)
     with mcp(binary, "world-adapter", "--binding", str(path)) as (call, exchange):
         tools = {tool["name"]: tool for tool in exchange("tools/list", {})["tools"]}
         for name in ("world.prepare_evidence", "world.read_evidence"):
             require(tools[name]["annotations"]["readOnlyHint"] is True, tools[name])
         card = successful(call, "world.describe")["capabilities"]
         require(card["source"]["instance"], card["source"])
-        require(card["evidence"]["operations"] == [operation], card["evidence"])
+        others = {
+            "mes.planning.read_orders": {"view": "all"},
+            "mes.warehouse.read_inventory_window": {"from_minute": 0},
+        }
+        require(set(card["evidence"]["operations"]) == {operation, *others}, card["evidence"])
 
         items = [
             {"key": "stops", "operation": operation, "arguments": arguments},
-            {"key": "orders", "operation": "mes.planning.read_orders", "arguments": {}},
+            {"key": "orders", "operation": "mes.lean.read_overview", "arguments": {}},
         ]
         before = successful(call, "world.query", operation=operation, arguments=arguments)
         pack = call("world.prepare_evidence", items=items)
@@ -281,6 +290,25 @@ def check_evidence(binary, binding):
         require(stops["time_base"] == "run_virtual_minute" and "time_context" in stops, stops)
         again = call("world.prepare_evidence", items=items[:1])
         require(again["items"][0]["digest"] == stops["digest"], (stops, again))
+        require(stops["alignment"] == [{"field": "items.state", "status": "unconfirmed"}], stops)
+
+        # A confirmation counts for the next pack without restarting the service.
+        subprocess.run([*script, "record", "--record", "stop-time", "--operation", operation,
+                        "--field", "items.state", "--metric", "停机时长", "--definition", "只算故障和维修",
+                        "--status", "confirmed", "--by", "FDE-7"], check=True, stdout=subprocess.DEVNULL)
+        aligned = call("world.prepare_evidence", items=items[:1])["items"][0]["alignment"]
+        require([row["status"] for row in aligned] == ["confirmed"], aligned)
+        require("FDE-7" not in json.dumps(aligned), "the confirming person was exposed")
+
+        for other, query_arguments in others.items():
+            pack_of = call("world.prepare_evidence", items=[
+                {"key": "x", "operation": other, "arguments": query_arguments}])
+            found = pack_of["items"][0]
+            require(found["usable"] in ("yes", "limited") and found["mapping"]["unmapped"] == [], found)
+            page = call("world.read_evidence", pack_id=pack_of["pack_id"],
+                        evidence_id=found["evidence_id"], path="items")
+            plain = successful(call, "world.query", operation=other, arguments=query_arguments)
+            require(plain["next_offset"] is None and page["rows"] == plain["items"], (other, found))
 
         numbers = {"pack_id": pack["pack_id"], "evidence_id": stops["evidence_id"]}
         rows, offset = [], 0

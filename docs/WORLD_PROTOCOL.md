@@ -432,18 +432,43 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 {"mes":{"kind":"run","instance":"line-A","db":"runs.sqlite","run":"RUN-ID","site":"SITE-A","settings":"settings.sqlite","desktops":{"equipment":true},"evidence":true}}
 ```
 
-**已支持的读取**：`mes.equipment.read_state_intervals`。其他操作返回 `UNSUPPORTED_CAPABILITY`，仍用 `world.query` 读取。新增一项前，先核对它的分页、覆盖和缺值规则，再登记到 `src/evidence.rs` 的 `READERS`。
+**已支持的读取**
 
-- **取数**：参数校验、授权和错误与直接调用 `world.query` 一致。服务端沿同一筛选条件读到末页，最多 50 页、每页 100 行，超出标 `TRUNCATED`。清单里带 `limit` 或 `cursor` 时返回 `INVALID_ARGUMENT`。
-- **检查**：各页 `consistency_token` 不同标 `SNAPSHOT_CHANGED`。带 `gap_reason` 的区间计入 `PARTIAL_COVERAGE`，全部是缺口时整条不可用。`reason_missing` 为真的区间计入 `MISSING_VALUES`。没有区间时标 `EMPTY_UNPROVEN`，不当成“没有停机”。
-- **清洗与对齐**：第一版不改数据，`cleaning` 为空数组，不返回 `mapping` 和 `alignment`。后续实现时，未映射的状态沿用[工单本体](WORK_ORDER_ONTOLOGY.md)的 `unmapped` 规则，不猜测。
+| 操作 | 视为覆盖缺口 | 视为缺值 | 空列表 | 需要核对口径的字段 |
+| --- | --- | --- | --- | --- |
+| `mes.equipment.read_state_intervals` | 带 `gap_reason` 的区间 | 缺少故障、待料或换型原因 | 不能证明没有停机 | `items.state` |
+| `mes.planning.read_orders` | 无 | 缺交期、缺合格完工时间 | 台账完整，可以说“没有” | `items.outcome` |
+| `mes.warehouse.read_inventory_window` | 期初或期末为空 | 无 | 不能证明没有库存 | `items.window.issued`、`items.window.closing` |
+
+其他操作返回 `UNSUPPORTED_CAPABILITY`，仍用 `world.query` 读取。新增一项前，先核对它的分页、覆盖和缺值规则，再登记到 `src/evidence.rs` 的 `READERS`。设备状态区间保留原始起止时间，可能早于窗口起点，计算时长时要按窗口截断。
+
+- **取数**：参数校验、授权和错误与直接调用 `world.query` 一致。服务端沿同一筛选条件读到末页，最多 50 页、每页 100 行，超出标 `TRUNCATED`。清单里带 `limit`、`cursor`、`offset` 等分页参数时返回 `INVALID_ARGUMENT`。
+- **检查**：各页 `consistency_token` 不同，或来源拒绝续读时，标 `SNAPSHOT_CHANGED`，整条不可用。全部是覆盖缺口时也不可用。其余规则见上表。
+- **映射**：`mapping.version` 取卡片的映射版本。状态或交期结果出现该版本不认识的取值时，保留原值，列入 `mapping.unmapped` 并标 `UNMAPPED_VALUES`，不猜测。
+- **清洗**：目前没有清洗规则，`cleaning` 总是空数组。现有来源没有合计行和重复行，等接入真实来源、确认有需要后再加。
 - **保存**：只放内存，不写库、不写日志，60 分钟后失效。同时最多 16 包，每包最多 4 MiB，超出返回 `EVIDENCE_LIMIT`，不提前清掉未到期的包。
 - **每次读取都重查**：先核对卡片版本，再用原参数读一行，确认操作仍开放。被拒绝时删除该包。到期、重启、被拒绝与不存在都返回 `EVIDENCE_EXPIRED`。来源暂时不可用时返回 `WORLD_UNAVAILABLE`，保留该包。
 - **边界**：读取不推进运行、不改绑定、不发布。证据包不含运行编号、种子、库路径和凭据，也不接收附件、网页或会话内容。
 
+### 口径核对记录
+
+客户说的“停机时长”是否等于来源里的某个字段，由 FDE 核对后登记。绑定里加 `"alignment": "alignment.json"` 指定记录文件，路径相对启动目录，需同时开启 `evidence`。
+
+```sh
+python3 -B scripts/evidence_alignment.py --binding mes.json list
+python3 -B scripts/evidence_alignment.py --binding mes.json record --record stop-time \
+  --operation mes.equipment.read_state_intervals --field items.state \
+  --metric 停机时长 --definition "只算故障和维修，不含换型" --status confirmed --by FDE-7
+```
+
+- 每次登记都新增一个版本，旧版本保留，最新版本生效。下一个证据包就会用到，不必重启服务。
+- 绑定别名、映射版本或字段说明变化后，记录自动变成 `stale`，需要重新核对。
+- 没有记录，或文件无法读取时，按 `unconfirmed` 返回。文件在启动时有错则拒绝启动。
+- 记录只写定义，不写业务数值和客户数据。`confirmed_by` 只留在文件里，不返回给客户端。文件没有加密，也没有登录校验，由部署方控制谁能修改。
+
 `world-adapter` 发布的卡片都带 `source.instance`，用来区分数据来自哪个绑定。运行和自带来源实例的快照保留原值；Odoo 和没有填写来源实例的快照取 `binding.id`，这两类卡片的版本因此变化一次。
 
-验收执行 `cargo test --lib evidence` 和 `python3 -B scripts/run_five_domain_template.py verify`。后者用真实运行核对证据包的行与普通查询逐行相同、指纹可重复、运行没有推进、重启后失效。未验证 HTTP 部署和真实工厂数据。
+验收执行 `cargo test --lib evidence` 和 `python3 -B scripts/run_five_domain_template.py verify`。后者用真实运行核对三项读取的行与普通查询相同、指纹可重复、登记口径后立即生效、运行没有推进、重启后失效。未验证 HTTP 部署和真实工厂数据。
 
 ## 班次达成与交付偏差
 
