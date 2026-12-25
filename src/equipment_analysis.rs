@@ -890,7 +890,14 @@ impl Run<'_> {
             let fault_history_available =
                 self.fault_sources.contains(id) || !service.faults.is_empty();
             let mtbf = divide(operating.map(|n| n as f64), Some(starts as f64));
+            // State at the snapshot, whatever the window. Null when the last stretch has no evidence.
+            let current_state = segments
+                .last()
+                .filter(|segment| segment.end.is_none())
+                .and_then(|segment| segment.status)
+                .map(|status| status.state);
             items.push(json!({"equipment_id":id,"equipment_type":device["equipment_type"],
+                "current_state":current_state,
                 "line_id":line,"work_center_id":center,"efficiency":oee.json(),
                 "reliability":{"fault_history_available":fault_history_available,"fault_minutes":fault_minutes,
                     "fault_starts":starts,"recovered_count":recovered.len(),"unrecovered":open_faults,"faults":faults,

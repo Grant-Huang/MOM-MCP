@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-use crate::{catalog::ScenarioAccess, scenario::Scenarios, world_analysis};
+use crate::{
+    catalog::ScenarioAccess, scenario::Scenarios, world_analysis, world_clock::WorldClock,
+};
 
 pub const DESCRIBE: &str = "world.describe";
 pub const OBSERVE: &str = "world.observe";
@@ -74,6 +76,8 @@ pub struct World {
     lot_genealogy_requested: bool,
     quality_spc_requested: bool,
     energy_efficiency_requested: bool,
+    /// Publishes instants instead of run minutes. Absent on the raw developer entry points.
+    clock: Option<std::sync::Arc<WorldClock>>,
 }
 
 pub(crate) fn fail(code: &str, message: &str) -> Value {
@@ -328,7 +332,8 @@ impl World {
         reference_scope: Option<mom_mcp::mes_world::ReferenceScope>,
         desktops: mom_mcp::mes_world::DesktopDomains,
     ) -> anyhow::Result<Self> {
-        let site = scenarios.check_world_binding(&run)?;
+        let settings = scenarios.check_world_binding(&run)?;
+        let site = settings.as_ref().map(|settings| settings.site().to_owned());
         // Site-bound public reads use the same bound event view as --world-read-run.
         // Without that binding, component fault and repair events stay off the page
         // even though the site card lists them.
@@ -446,6 +451,11 @@ impl World {
                 .map(|byte| format!("{byte:02x}"))
                 .collect()
         };
+        let clock = settings
+            .filter(|_| reference_scope.is_some())
+            .map(WorldClock::new)
+            .transpose()?
+            .map(std::sync::Arc::new);
         let world = Self {
             scenarios,
             run,
@@ -465,6 +475,7 @@ impl World {
             lot_genealogy_requested: desktops.lot_genealogy,
             quality_spc_requested: desktops.quality_spc,
             energy_efficiency_requested: desktops.energy_efficiency,
+            clock,
         };
         let view = world.gateway("get_run", json!({"run_id": world.run}))?;
         anyhow::ensure!(
@@ -497,7 +508,32 @@ impl World {
     }
 
     /// 调用一个协议工具。业务失败以 `{ok:false, code}` 返回；`Err` 只表示内部故障。
-    pub fn invoke(&self, name: &str, args: Map<String, Value>) -> anyhow::Result<Value> {
+    pub fn invoke(&self, name: &str, mut args: Map<String, Value>) -> anyhow::Result<Value> {
+        let Some(clock) = &self.clock else {
+            return self.read(name, args);
+        };
+        let mut operation = String::new();
+        if name == world_analysis::QUERY
+            && let Some(id) = args.get("operation").and_then(Value::as_str)
+            && let Some(arguments) = args.get("arguments").and_then(Value::as_object)
+        {
+            operation = id.to_owned();
+            // No operation takes an unnamed argument. Passing one on lets the source answer in its
+            // usual order: an operation it does not offer comes before an invalid argument.
+            let arguments = clock
+                .arguments(id, arguments)
+                .unwrap_or_else(|| Map::from_iter([(String::new(), Value::Null)]));
+            args.insert("arguments".into(), Value::Object(arguments));
+        }
+        let mut reply = self.read(name, args)?;
+        if name != DESCRIBE {
+            clock.publish(&operation, &mut reply)?;
+        }
+        Ok(reply)
+    }
+
+    /// Reads the bound run in its own committed minutes.
+    fn read(&self, name: &str, args: Map<String, Value>) -> anyhow::Result<Value> {
         match name {
             DESCRIBE if args.is_empty() => Ok(self.describe()),
             DESCRIBE => Ok(fail("INVALID_ARGUMENT", "no arguments expected")),
@@ -856,6 +892,9 @@ impl World {
                 &mut result["capabilities"],
                 &self.process_points,
             );
+        }
+        if self.clock.is_some() {
+            mom_mcp::mes_world::instants::publish_card(&mut result["capabilities"]);
         }
         if result["capabilities"]["card_revision"].is_string() {
             mom_mcp::mes_world::revise_card(&mut result["capabilities"]);

@@ -85,7 +85,7 @@
           "timezone": "America/Vancouver"
         },
         "site": "SITE-A",
-        "snapshotId": "718220255aab33ae121ded61ce888710a7982dcd7155b2c646cfba9ed14b17a7",
+        "snapshotId": "2d6bbcab22e0def046c7e5e5efa4d96d2a8fe00c24a263e794920a1b2b1a01c6",
         "sources": [
           {
             "asOf": "2026-03-08T00:36:00-08:00",
@@ -99,8 +99,7 @@
             "asOf": "2026-03-08T00:36:00-08:00",
             "name": "设备停机与维修记录"
           }
-        ],
-        "time_base": "run_virtual_minute"
+        ]
       }
     },
     "missing_evidence": {
@@ -166,13 +165,13 @@
       "pagination": "next_offset",
       "question": "窗口内检验结果和返工实绩是什么",
       "required_parameters": [
-        "from_minute"
+        "from"
       ]
     },
     "success": {
       "operation": "mes.quality.read_overview",
       "arguments": {
-        "from_minute": 0
+        "from": "2026-03-08T08:00:00Z"
       },
       "ok": true,
       "code": null,
@@ -198,8 +197,7 @@
             "unknown_quantity_observations": 0
           }
         },
-        "committed_minute": 36,
-        "from_minute": 0,
+        "from": "2026-03-08T00:00:00-08:00",
         "gate_denial_count": null,
         "isolated_lots": 0,
         "items": [
@@ -278,15 +276,15 @@
           "quantity": 60
         },
         "site_id": "SITE-A",
-        "time_base": "run_virtual_minute",
-        "to_minute": 37,
+        "snapshot_time": "2026-03-08T00:36:00-08:00",
+        "to": "2026-03-08T00:37:00-08:00",
         "undated_observations": 0
       }
     },
     "empty": {
       "operation": "mes.quality.read_overview",
       "arguments": {
-        "from_minute": 0
+        "from": "2026-03-08T08:00:00Z"
       },
       "ok": true,
       "items": [],

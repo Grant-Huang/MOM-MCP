@@ -2,6 +2,7 @@
 """Generate, register, advance, bind and verify the five-domain W-A template."""
 
 import argparse
+from datetime import datetime
 import json
 import shutil
 import subprocess
@@ -211,7 +212,7 @@ def read_matrix(binary, binding, expect_wip):
             require(response.get("ok") is True, (operation, response))
             data = response["data"]
             require(field in data, (operation, field, data))
-            require(data.get("time_base") == "run_virtual_minute", (operation, data.get("time_base")))
+            require(response.get("time_base") == "rfc3339", (operation, response.get("time_base")))
             evidence[operation] = data
         quality = evidence["mes.quality.read_overview"]
         rework = quality["rework"]
@@ -321,7 +322,8 @@ def check_evidence(binary, binding):
     enabled["mes"]["alignment"] = str(binding.with_name("alignment.json"))
     path = binding.with_name("evidence.json")
     save_json(path, enabled)
-    operation, arguments = "mes.equipment.read_state_intervals", {"from_minute": 0}
+    # Packs carry what the query published, so this check names instants, not minutes.
+    operation, arguments = "mes.equipment.read_state_intervals", {"from": START}
     script = [sys.executable, "-B", str(ROOT / "scripts/evidence_alignment.py"),
               "--binding", str(path), "--binary", str(binary)]
     listed = json.loads(subprocess.check_output([*script, "list"]))
@@ -334,7 +336,7 @@ def check_evidence(binary, binding):
         require(card["source"]["instance"], card["source"])
         others = {
             "mes.planning.read_orders": {"view": "all"},
-            "mes.warehouse.read_inventory_window": {"from_minute": 0},
+            "mes.warehouse.read_inventory_window": {"from": START},
         }
         require(set(card["evidence"]["operations"]) == {operation, *others}, card["evidence"])
 
@@ -342,13 +344,19 @@ def check_evidence(binary, binding):
             {"key": "stops", "operation": operation, "arguments": arguments},
             {"key": "orders", "operation": "mes.lean.read_overview", "arguments": {}},
         ]
-        before = successful(call, "world.query", operation=operation, arguments=arguments)
+
+        def published(operation, arguments):
+            response = query(call, operation, arguments)
+            require(response.get("ok") is True, (operation, response))
+            return response["published"]
+
+        before = published(operation, arguments)
         pack = call("world.prepare_evidence", items=items)
         require(pack["ok"] is True, pack)
         stops, orders = pack["items"]
         require(orders == {"key": "orders", "usable": "no", "code": "UNSUPPORTED_CAPABILITY"}, orders)
         require(stops["usable"] in ("yes", "limited"), stops)
-        require(stops["time_base"] == "run_virtual_minute" and "time_context" in stops, stops)
+        require(stops["time_base"] == "rfc3339" and "time_context" in stops, stops)
         again = call("world.prepare_evidence", items=items[:1])
         require(again["items"][0]["digest"] == stops["digest"], (stops, again))
         require(stops["alignment"] == [{"field": "items.state", "status": "unconfirmed"}], stops)
@@ -368,7 +376,7 @@ def check_evidence(binary, binding):
             require(found["usable"] in ("yes", "limited") and found["mapping"]["unmapped"] == [], found)
             page = call("world.read_evidence", pack_id=pack_of["pack_id"],
                         evidence_id=found["evidence_id"], path="items")
-            plain = successful(call, "world.query", operation=other, arguments=query_arguments)
+            plain = published(other, query_arguments)
             require(plain["next_offset"] is None and page["rows"] == plain["items"], (other, found))
 
         numbers = {"pack_id": pack["pack_id"], "evidence_id": stops["evidence_id"]}
@@ -381,13 +389,12 @@ def check_evidence(binary, binding):
         require(len(rows) == page["total"] == stops["collections"][0]["count"], stops)
         direct, cursor = list(before["items"]), before["next_cursor"]
         while cursor:
-            more = successful(call, "world.query", operation=operation,
-                              arguments={**arguments, "cursor": cursor})
+            more = published(operation, {**arguments, "cursor": cursor})
             direct, cursor = direct + more["items"], more["next_cursor"]
         require(rows == direct, "evidence rows differ from the ordinary query")
         summary = call("world.read_evidence", **numbers)
-        require("items" not in summary["data"] and summary["data"]["from_minute"] == 0, summary)
-        after = successful(call, "world.query", operation=operation, arguments=arguments)
+        require("items" not in summary["data"] and datetime.fromisoformat(summary["data"]["from"]) == datetime.fromisoformat(START), summary)
+        after = published(operation, arguments)
         require(after["event_cursor"] == before["event_cursor"], "reading evidence moved the run")
         run = enabled["mes"]["run"]
         require(run not in json.dumps([pack, summary, rows]), "internal run number was exposed")

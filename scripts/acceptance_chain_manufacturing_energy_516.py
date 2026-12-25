@@ -138,7 +138,7 @@ def chain3(db, settings):
         row = next((o for o in ops
                     if o["id"] == "mes.production.read_shift_attainment"), None)
         check("C3-1 attainment card 29 with contract",
-              len(ops) == 29 and row and row["produces"] == "shift_attainment@1",
+              len(ops) == 29 and row and row["produces"] == "shift_attainment@2",
               f"cards={len(ops)} produces={row and row.get('produces')}")
         q = w("world.query", operation="mes.production.read_shift_attainment",
               arguments=sel)
@@ -242,7 +242,7 @@ def chain3(db, settings):
         row = next((o for o in ops
                     if o["id"] == "mes.lean.read_value_stream"), None)
         check("C3-12 value stream card 29 with contract",
-              len(ops) == 29 and row and row["produces"] == "lean_value_stream@1",
+              len(ops) == 29 and row and row["produces"] == "lean_value_stream@2",
               f"cards={len(ops)} produces={row and row.get('produces')}")
         vs_args = {"net_available_minutes": 420, "demand_quantity": 210}
         q = w("world.query", operation="mes.lean.read_value_stream",
@@ -300,7 +300,7 @@ def chain3(db, settings):
         row = next((o for o in ops
                     if o["id"] == "mes.equipment.read_losses"), None)
         check("C3-9 losses card with contract",
-              len(ops) == 29 and row and row["produces"] == "equipment_losses@1",
+              len(ops) == 29 and row and row["produces"] == "equipment_losses@2",
               f"cards={len(ops)}")
         q = w("world.query", operation="mes.equipment.read_losses",
               arguments={"equipment_id": "VMC-01",
@@ -376,8 +376,8 @@ def chain4(db, settings):
         se = next((o for o in ops
                    if o["id"] == "mes.equipment.read_process_series"), None)
         check("C4-1 energy and series cards with contracts",
-              len(ops) == 30 and en and en["produces"] == "energy_efficiency@1"
-              and se and se["produces"] == "process_series@1",
+              len(ops) == 30 and en and en["produces"] == "energy_efficiency@2"
+              and se and se["produces"] == "process_series@2",
               f"cards={len(ops)} energy={en and en.get('produces')} "
               f"series={se and se.get('produces')}")
         qe = w("world.query", operation="mes.equipment.read_energy_efficiency",

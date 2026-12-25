@@ -221,7 +221,7 @@ def main():
             record(rows, "quality_success", outcome, started, 1)
 
             started = time.monotonic()
-            invalid = query(call, QUALITY, {"from_minute": -1})
+            invalid = query(call, QUALITY, {"from": "yesterday"})
             outcome = classify(invalid)
             require(outcome == "invalid_argument", invalid)
             record(rows, "invalid_window", outcome, started, 1)

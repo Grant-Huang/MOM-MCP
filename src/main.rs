@@ -61,6 +61,7 @@ mod world;
 mod world_adapter;
 mod world_analysis;
 mod world_catalog;
+mod world_clock;
 mod world_time;
 
 use clap::{Parser, Subcommand};

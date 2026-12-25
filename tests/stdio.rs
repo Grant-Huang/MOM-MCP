@@ -1,3 +1,6 @@
+#[path = "support/minute_view.rs"]
+mod minute_view;
+
 use std::{path::Path, process::Stdio, time::Duration};
 
 use rmcp::{RoleClient, ServiceExt, model::CallToolRequestParams, service::RunningService};
@@ -127,7 +130,24 @@ async fn call(client: &RunningService<RoleClient, ()>, name: &str, args: Value) 
     result
 }
 
-async fn call_raw(client: &RunningService<RoleClient, ()>, name: &str, args: Value) -> Value {
+async fn call_raw(client: &RunningService<RoleClient, ()>, name: &str, mut args: Value) -> Value {
+    if name == "world.query" {
+        let operation = args["operation"].as_str().unwrap_or_default().to_owned();
+        if let Some(arguments) = args["arguments"].as_object_mut()
+            && arguments.keys().any(|name| name.ends_with("_minute"))
+        {
+            let observed = Box::pin(call_raw(
+                client,
+                "world.observe",
+                json!({"selection":{"type":"work_order"},"limit":1}),
+            ))
+            .await;
+            if observed["time_base"] == "rfc3339" {
+                let start = observed["time_context"]["anchor"]["start_utc"].as_str();
+                minute_view::arguments(&operation, arguments, start.unwrap());
+            }
+        }
+    }
     let action = args.get("name").and_then(Value::as_str);
     let request = CallToolRequestParams::new(name.to_owned())
         .with_arguments(args.as_object().unwrap().clone());
@@ -142,6 +162,10 @@ async fn call_raw(client: &RunningService<RoleClient, ()>, name: &str, args: Val
             .borrow_mut()
             .push(json!({"tool":name,"arguments":args,"response":result}));
     });
+    let mut result = result;
+    if name == "world.query" {
+        minute_view::reply(&mut result);
+    }
     result
 }
 
@@ -19103,7 +19127,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     let operation = "mes.production.read_shift_capacity_snapshot";
     let ops = card["capabilities"]["operations"].as_array().unwrap();
     let declaration = ops.iter().find(|entry| entry["id"] == operation).unwrap();
-    assert_eq!(declaration["produces"], "shift_capacity_snapshot@1");
+    assert_eq!(declaration["produces"], "shift_capacity_snapshot@2");
     assert_eq!(declaration["kind"], "query");
     assert_eq!(declaration["status"], "enabled");
     let query = async |arguments| {
@@ -19135,8 +19159,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert_world_query_fields(&card, &output);
     assert_eq!(output["as_of"], "2026-03-08T00:10:00-08:00");
     let snapshot = &output["data"];
-    assert_eq!(output["time_base"], "run_virtual_minute");
-    assert_eq!(snapshot["time_base"], "run_virtual_minute");
+    assert_eq!(output["time_base"], "rfc3339");
     assert_eq!(snapshot["asOf"], output["as_of"]);
     assert_eq!(
         output["time_context"]["business_as_of"],
@@ -19248,10 +19271,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     )
     .await;
     assert_eq!(overview["ok"], true, "{overview}");
-    assert_eq!(
-        overview["data"]["time_base"], "run_virtual_minute",
-        "{overview}"
-    );
+    assert_eq!(overview["time_base"], "rfc3339", "{overview}");
     let flow = call(
         &lean,
         "world.query",
@@ -19260,7 +19280,7 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     )
     .await;
     assert_eq!(flow["ok"], true, "{flow}");
-    assert_eq!(flow["data"]["time_base"], "run_virtual_minute", "{flow}");
+    assert_eq!(flow["time_base"], "rfc3339", "{flow}");
     let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
     assert!(!segments.is_empty(), "{flow}");
     assert_eq!(flow["data"]["to_minute"], 11, "{flow}");
@@ -19679,7 +19699,7 @@ async fn p25_68_shift_attainment_keeps_frozen_plan_and_read_only_scope() {
     assert_eq!(ops.len(), 30);
     let declared = ops.iter().find(|op| op["id"] == operation).unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "shift_attainment@1");
+    assert_eq!(declared["produces"], "shift_attainment@2");
     // Every listed shift must be readable with exactly the ids the list returned.
     let list = "mes.production.list_shift_plans";
     assert!(closed_ops.iter().all(|op| op["id"] != list));
@@ -21515,20 +21535,15 @@ async fn p25_41_planning_interventions_preserve_history_and_queue_ranks() {
         json!({"cursor":start,"limit":1}),
     )
     .await;
-    assert_eq!(page["events"][0]["payload"], planning[0]["payload"]);
+    assert_eq!(minute_view::payload(&page, 0), planning[0]["payload"]);
     let next = call(
         &reader,
         "world.subscribe",
         json!({"cursor":page["next_cursor"]}),
     )
     .await;
-    for (public, fact) in next["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(&planning[1..])
-    {
-        assert_eq!(public["payload"], fact["payload"]);
+    for (index, fact) in planning[1..].iter().enumerate() {
+        assert_eq!(minute_view::payload(&next, index), fact["payload"]);
     }
     assert_eq!(next["events"].as_array().unwrap().len(), 4);
     let query = async |arguments: Value| {
@@ -23403,17 +23418,16 @@ async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
     let delay = "mes.work_order.read_delay";
     let found = query(&runtime, find, json!({"order_number":"WO-123"})).await;
     assert_eq!(found["ok"], true, "{found}");
-    assert_eq!(found["time_base"], "run_virtual_minute");
+    assert_eq!(found["time_base"], "rfc3339");
     assert_eq!(found["data"]["work_order"], "WO-123");
     let reference = &found["data"]["reference"];
     let delayed = query(&runtime, delay, json!({"reference":reference})).await;
     assert_eq!(delayed["ok"], true, "{delayed}");
-    assert_eq!(delayed["time_base"], "run_virtual_minute");
-    assert_eq!(delayed["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(delayed["time_base"], "rfc3339");
+    assert_eq!(delayed["time_base"], "rfc3339");
     assert_eq!(delayed["data"]["reference"], *reference);
     let due = &delayed["data"]["evidence"]["due"]["production"];
     assert_eq!(due["deadline_minute"], 20);
-    assert!(due["deadline"].is_null());
     assert_eq!(
         query(&runtime, find, json!({"order_number":"WO-124"})).await["code"],
         "NOT_VISIBLE"
@@ -23439,7 +23453,7 @@ async fn p25_55_mes_world_requires_a_run_and_scopes_references() {
         json!({"cursor":observation["cursor"]}),
     )
     .await;
-    assert_eq!(events["time_base"], "run_virtual_minute");
+    assert_eq!(events["time_base"], "rfc3339");
 
     let second_run = open(&host, "wa-unified-world").await;
     let second = connect_mes_world(&db, &second_run, &site).await;
@@ -23497,9 +23511,10 @@ fn assert_world_query_fields(card: &Value, response: &Value) {
         .unwrap_or_else(|| panic!("{operation} is absent from discovery"));
     let fields = entry["fields"].as_array().unwrap();
     assert!(fields.len() <= 100, "{operation}: {} fields", fields.len());
-    assert_eq!(fields[0]["name"], "time_base", "{operation}");
-    if response["data"].get("committed_minute").is_some() {
-        assert_eq!(fields[1]["name"], "committed_minute", "{operation}");
+    // The card describes what is published, not the minute view of the checks.
+    let data = response.get("published").unwrap_or(&response["data"]);
+    if data.get("snapshot_time").is_some() {
+        assert_eq!(fields[0]["name"], "snapshot_time", "{operation}");
     }
     let paths: std::collections::BTreeMap<_, _> = fields
         .iter()
@@ -23530,7 +23545,7 @@ fn assert_world_query_fields(card: &Value, response: &Value) {
         paths: &std::collections::BTreeMap<&str, &Value>,
     ) {
         for (key, value) in object {
-            if prefix.is_empty() && matches!(key.as_str(), "ok" | "run_id") {
+            if prefix.is_empty() && matches!(key.as_str(), "ok") {
                 continue;
             }
             let path = format!("{prefix}{key}");
@@ -23555,7 +23570,7 @@ fn assert_world_query_fields(card: &Value, response: &Value) {
                 for tuple in value.as_array().unwrap() {
                     let point = tuple.as_array().unwrap();
                     assert_eq!(point.len(), 2, "{operation}.{path}: {point:?}");
-                    assert!(point[0].is_u64());
+                    assert!(point[0].is_string());
                     assert!(point[1].is_u64() || point[1].is_null());
                 }
             }
@@ -23587,7 +23602,7 @@ fn assert_world_query_fields(card: &Value, response: &Value) {
         }
     }
 
-    visit(operation, "", response["data"].as_object().unwrap(), &paths);
+    visit(operation, "", data.as_object().unwrap(), &paths);
 }
 
 fn without_capture(mut response: Value) -> Value {
@@ -23628,11 +23643,11 @@ where
         ("warehouse", json!({})),
         ("lean", json!({})),
     ] {
+        let operation = format!("mes.{domain}.read_overview");
         let response = call_world(
             "world.query",
-            json!({
-                "operation":format!("mes.{domain}.read_overview"),"arguments":args,
-            }),
+            json!({"arguments":minute_view::published(&operation, args, &first),
+                "operation":operation}),
         )
         .await;
         assert_eq!(response["ok"], true, "{domain}: {response}");
@@ -23655,7 +23670,7 @@ where
             "warehouse" => {
                 assert_eq!(response["data"]["to_minute"], 20, "{domain}: {response}");
                 assert_eq!(
-                    coverage["endpoint_policy"], "inclusive_end",
+                    coverage["endpoint_policy"], "half_open_exclusive_end",
                     "{domain}: {coverage}"
                 );
             }
@@ -23664,9 +23679,12 @@ where
     }
     let historical = call_world(
         "world.query",
-        json!({
-            "operation":"mes.lean.read_overview","arguments":{"from_minute":1,"to_minute":6},
-        }),
+        json!({"operation":"mes.lean.read_overview",
+        "arguments":minute_view::published(
+            "mes.lean.read_overview",
+            json!({"from_minute":1,"to_minute":6}),
+            &first,
+        )}),
     )
     .await;
     let coverage = &historical["time_context"]["coverage"];
@@ -23848,7 +23866,12 @@ async fn assert_mes_world_http(
             !body.contains(&token),
             "HTTP response exposed the integration token"
         );
-        serde_json::from_str::<Value>(&body).unwrap()["result"]["structuredContent"].clone()
+        let mut result =
+            serde_json::from_str::<Value>(&body).unwrap()["result"]["structuredContent"].clone();
+        if tool == "world.query" {
+            minute_view::reply(&mut result);
+        }
+        result
     };
     assert_eq!(
         call_http(&client, "world.describe", json!({})).await,
@@ -23872,7 +23895,7 @@ async fn assert_mes_world_http(
     )
     .await;
     assert_eq!(lean["ok"], true, "{lean}");
-    assert_eq!(lean["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(lean["time_base"], "rfc3339");
     for stage in ["processing", "waiting_quality"] {
         assert!(
             lean["data"]["waiting"]["by_activity_minutes"][stage]
@@ -23900,7 +23923,7 @@ async fn assert_mes_world_http(
     )
     .await;
     assert_eq!(flow["ok"], true, "{flow}");
-    assert_eq!(flow["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(flow["time_base"], "rfc3339");
     let segments = flow["data"]["flow"]["segments"].as_array().unwrap();
     assert!(
         segments.iter().any(|segment| {
@@ -23918,7 +23941,7 @@ async fn assert_mes_world_http(
     );
     let calendar = call_http(&client, "world.query", json!({"operation":"mes.equipment.read_calendar",
         "arguments":{"equipment_id":"VMC-01","local_date":"2026-03-08","report_empty_window":true}})).await;
-    assert_eq!(calendar["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(calendar["time_base"], "rfc3339");
     let found = call_http(
         &client,
         "world.query",
@@ -23935,7 +23958,7 @@ async fn assert_mes_world_http(
     )
     .await;
     assert_eq!(delay["ok"], true, "{delay}");
-    assert_eq!(delay["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(delay["time_base"], "rfc3339");
 
     let mut body = payload(
         "tools/call",
@@ -24119,7 +24142,7 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
     let selection = json!({"line":"LINE-A","shift":"SHIFT-0","local_date":"2026-03-08"});
     let snapshot = query(&full, capacity, selection.clone()).await;
     assert_eq!(snapshot["ok"], true, "{snapshot}");
-    assert_eq!(snapshot["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(snapshot["time_base"], "rfc3339");
     assert_eq!(snapshot["data"]["product"]["unit"], "each");
     assert_eq!(
         without_capture(query(&lean_only, capacity, selection.clone()).await),
@@ -24272,7 +24295,7 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
                 .as_str()
                 .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
         );
-        assert_eq!(response["data"]["time_base"], "run_virtual_minute");
+        assert_eq!(response["time_base"], "rfc3339");
         assert_eq!(response["data"]["committed_minute"], 20);
         assert!(response["data"].get(field).is_some(), "{op}: {response}");
     }
@@ -24363,7 +24386,8 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         query(
             &full,
             "mes.production.read_trend",
-            json!({"after_minute":0})
+            // A closed run answers nothing, so its start cannot be read for the minute view.
+            json!({"after":"2026-03-08T08:00:00Z"})
         )
         .await["code"],
         "NOT_VISIBLE"
@@ -24926,7 +24950,7 @@ async fn p25_60_five_domain_template_covers_desktop_reads() {
         )
         .await;
         assert_eq!(response["ok"], true, "{operation}: {response}");
-        assert_eq!(response["data"]["time_base"], "run_virtual_minute");
+        assert_eq!(response["time_base"], "rfc3339");
     }
     let quality = call(
         &full,
@@ -25687,20 +25711,20 @@ async fn p25_62_analysis_read_contract_keeps_legacy_card_fields() {
     assert_eq!(checked, 19);
     // Clients match these contracts, not our operation ids. Renaming one is a breaking change.
     for (id, contract) in [
-        ("mes.equipment.list", "equipment_list@1"),
-        ("mes.equipment.read_overview", "equipment_overview@1"),
+        ("mes.equipment.list", "equipment_list@2"),
+        ("mes.equipment.read_overview", "equipment_overview@2"),
         (
             "mes.equipment.read_state_intervals",
-            "equipment_state_intervals@1",
+            "equipment_state_intervals@2",
         ),
-        ("mes.lean.read_overview", "lean_overview@1"),
-        ("mes.planning.read_orders", "planning_orders@1"),
-        ("mes.planning.read_overview", "planning_overview@1"),
+        ("mes.lean.read_overview", "lean_overview@2"),
+        ("mes.planning.read_orders", "planning_orders@2"),
+        ("mes.planning.read_overview", "planning_overview@2"),
         (
             "mes.warehouse.read_inventory_cycle_count",
-            "inventory_cycle_count@1",
+            "inventory_cycle_count@2",
         ),
-        ("mes.warehouse.read_inventory_window", "inventory_window@1"),
+        ("mes.warehouse.read_inventory_window", "inventory_window@2"),
     ] {
         let row = operations.iter().find(|row| row["id"] == id).unwrap();
         assert_eq!(row["produces"], contract, "{id}");
@@ -26560,7 +26584,7 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.lean.read_value_stream")
         .unwrap();
     assert_eq!(stream["status"], "enabled", "{stream}");
-    assert_eq!(stream["produces"], "lean_value_stream@1");
+    assert_eq!(stream["produces"], "lean_value_stream@2");
     assert_eq!(stream["analysis"]["contract"], "analysis_read@1");
     assert_eq!(stream["analysis"]["complete_analysis"], false);
 
@@ -26588,7 +26612,7 @@ async fn p25_69_lean_value_stream_keeps_default_card_and_read_only_scope() {
     assert_eq!(first["data"]["changeovers"][0]["external_minutes"], 1);
     assert_eq!(first["data"]["little_law"]["status"], "not_used");
     assert_eq!(first["data"]["committed_minute"], 8);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     assert!(
         first["data"]["gaps"]
             .as_array()
@@ -26912,7 +26936,7 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.equipment.read_losses")
         .unwrap();
     assert_eq!(losses["status"], "enabled", "{losses}");
-    assert_eq!(losses["produces"], "equipment_losses@1");
+    assert_eq!(losses["produces"], "equipment_losses@2");
     assert_eq!(losses["analysis"]["contract"], "analysis_read@1");
 
     let boundary = query(
@@ -26955,7 +26979,7 @@ async fn p25_70_equipment_losses_keep_default_card_and_read_only_scope() {
     .await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 7);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     assert_eq!(first["data"]["weighting"], "standard_time");
     assert_eq!(
         first["data"]["predictive_maintenance"]["status"],
@@ -27325,7 +27349,7 @@ async fn p25_71_quality_yield_keeps_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.quality.read_yield")
         .unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "quality_yield@1");
+    assert_eq!(declared["produces"], "quality_yield@2");
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
 
     let empty = query(&enabled, json!({"from_minute":0,"to_minute":1})).await;
@@ -27337,7 +27361,7 @@ async fn p25_71_quality_yield_keeps_default_card_and_read_only_scope() {
     let first = query(&enabled, json!({"from_minute":0,"to_minute":41})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 40);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     assert!(first["data"]["sigma_level"].is_null());
     let inspected = first["data"]["inspected_quantity"].as_u64().unwrap();
     assert!(inspected > 0, "{first}");
@@ -27529,7 +27553,7 @@ async fn p25_72_quality_measurements_keep_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.quality.read_measurements")
         .unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "quality_measurements@1");
+    assert_eq!(declared["produces"], "quality_measurements@2");
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
     assert_eq!(declared["analysis"]["pagination"], "next_offset");
 
@@ -27545,7 +27569,7 @@ async fn p25_72_quality_measurements_keep_default_card_and_read_only_scope() {
     .await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 40);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     let specs = first["data"]["specs"].as_array().unwrap();
     assert!(
         specs
@@ -27690,7 +27714,7 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.warehouse.read_inventory_operations")
         .unwrap();
     assert_eq!(inventory["status"], "enabled", "{inventory}");
-    assert_eq!(inventory["produces"], "inventory_operations@1");
+    assert_eq!(inventory["produces"], "inventory_operations@2");
     assert_eq!(inventory["analysis"]["contract"], "analysis_read@1");
 
     for key in ["item_id", "location"] {
@@ -27705,11 +27729,11 @@ async fn p25_73_inventory_operations_keep_default_card_and_read_only_scope() {
     let first = query(&enabled, json!({"from_minute":0,"to_minute":8})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 8);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
-    assert_eq!(first["data"]["endpoint_policy"], "inclusive_end");
+    assert_eq!(first["time_base"], "rfc3339");
+    assert_eq!(first["data"]["endpoint_policy"], "half_open_exclusive_end");
     assert_eq!(
         first["time_context"]["coverage"]["endpoint_policy"],
-        "inclusive_end"
+        "half_open_exclusive_end"
     );
     assert!(first["data"]["amount_abc"].is_null());
     assert!(
@@ -28592,7 +28616,7 @@ async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.quality.read_spc")
         .unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "quality_spc@1");
+    assert_eq!(declared["produces"], "quality_spc@2");
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
 
     let empty = query(&enabled, json!({"from_minute":0,"to_minute":1})).await;
@@ -28602,7 +28626,7 @@ async fn p25_75_quality_spc_keep_default_card_and_read_only_scope() {
     let first = query(&enabled, json!({"characteristic":"diameter"})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 40);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     assert_eq!(first["data"]["capability"]["certified"], false);
     assert_eq!(
         first["data"]["capability"]["specification_limits_are_not_control_limits"],
@@ -28784,7 +28808,7 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.quality.read_lot_genealogy")
         .unwrap();
     assert_eq!(genealogy["status"], "enabled", "{genealogy}");
-    assert_eq!(genealogy["produces"], "lot_genealogy@1");
+    assert_eq!(genealogy["produces"], "lot_genealogy@2");
     assert_eq!(genealogy["analysis"]["contract"], "analysis_read@1");
 
     assert_eq!(
@@ -28794,7 +28818,7 @@ async fn p25_74_lot_genealogy_keeps_default_card_and_read_only_scope() {
     let mut first = query(&enabled, json!({})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["data"]["committed_minute"], 8);
-    assert_eq!(first["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(first["time_base"], "rfc3339");
     assert!(
         first["data"]["lots"]
             .as_array()
@@ -30741,7 +30765,7 @@ async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.equipment.read_process_series")
         .unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "process_series@1");
+    assert_eq!(declared["produces"], "process_series@2");
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
     assert_eq!(declared["analysis"]["pagination"], "next_offset");
 
@@ -30793,6 +30817,99 @@ async fn p25_77_process_series_keeps_default_card_and_read_only_scope() {
         query(&missing_source, json!({})).await["code"],
         "UNSUPPORTED_CAPABILITY"
     );
+}
+
+#[tokio::test]
+async fn p25_93_bound_world_publishes_instants_instead_of_run_minutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("instants.sqlite");
+    let settings_path = directory.path().join("settings.sqlite");
+    let settings = settings_path.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../fixtures/wa-cnc.json")).unwrap();
+    definition["scenario_id"] = json!("wa-instants");
+    definition["manufacturing"]["equipment_events"] = json!(true);
+    definition["equipment_facts"] = json!({"devices":{"VMC-01":{},"VMC-02":{}}});
+    let registered = register_definition(&db, definition);
+    assert!(registered.status.success(), "{registered:?}");
+    let (host, _host) =
+        connect_with_flags(&db, "0", &[&["--world-execute"][..], &site].concat()).await;
+    let run = open(&host, "wa-instants").await;
+    for minute in 1..=20 {
+        let step = json!({"run_id":run,"target_minute":minute});
+        assert_eq!(call(&host, "advance_to", step).await["ok"], true);
+    }
+    let world = connect_mes_world(
+        &db,
+        &run,
+        &[site.as_slice(), &["--world-equipment-analysis"]].concat(),
+    )
+    .await;
+    let query = async |arguments: Value| {
+        call(
+            &world,
+            "world.query",
+            json!({"operation":"mes.equipment.read_overview","arguments":arguments}),
+        )
+        .await
+    };
+
+    // The default window ends one minute after the last commit and carries the site offset.
+    let reply = query(json!({})).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["time_base"], "rfc3339");
+    let start = reply["time_context"]["anchor"]["start_utc"].as_str();
+    let start = chrono::DateTime::parse_from_rfc3339(start.unwrap()).unwrap();
+    let at = |minute: i64| (start + chrono::Duration::minutes(minute)).to_rfc3339();
+    let data = &reply["published"];
+    for (name, minute) in [("from", 0), ("to", 21), ("snapshot_time", 20)] {
+        let text = data[name].as_str().unwrap();
+        let moment = chrono::DateTime::parse_from_rfc3339(text).unwrap();
+        assert_eq!(moment, start + chrono::Duration::minutes(minute), "{name}");
+    }
+    assert!(!data.to_string().contains("_minute\""), "{data}");
+    assert!(data.get("run_id").is_none());
+    for item in data["items"].as_array().unwrap() {
+        // Only the registered devices have state evidence. The others are unknown, not idle.
+        let known = ["VMC-01", "VMC-02"].contains(&item["equipment_id"].as_str().unwrap());
+        assert_eq!(item["current_state"].is_string(), known, "{item}");
+    }
+    // A client can still tell a simulation from a live source, and check one snapshot.
+    let context = &reply["time_context"];
+    assert_eq!(context["committed_minute"], 20);
+    assert!(context["coverage"]["consistency_token"].is_string());
+
+    // Any offset names the same moment. Internal names and unzoned text are refused.
+    let window = query(json!({"from":at(5),"to":at(10)})).await;
+    assert_eq!(window["data"]["from_minute"], 5, "{window}");
+    assert_eq!(window["data"]["to_minute"], 10);
+    for invalid in [
+        json!({"from":5}),
+        json!({"from":"2026-03-08T00:00:00"}),
+        json!({"to":at(500)}),
+    ] {
+        assert_eq!(query(invalid).await["code"], "INVALID_ARGUMENT");
+    }
+    let mut old_name = CallToolRequestParams::new("world.query");
+    old_name.arguments = json!({"operation":"mes.equipment.read_overview",
+        "arguments":{"from_minute":5}})
+    .as_object()
+    .cloned();
+    let refused = world.peer().call_tool(old_name).await.unwrap();
+    assert_eq!(
+        refused.structured_content.unwrap()["code"],
+        "INVALID_ARGUMENT"
+    );
+    // Reading moved nothing.
+    let again = query(json!({})).await;
+    assert_eq!(again["data"], reply["data"]);
 }
 
 #[tokio::test]
@@ -31138,7 +31255,7 @@ async fn p25_78_energy_efficiency_keeps_default_card_and_read_only_scope() {
         .find(|operation| operation["id"] == "mes.equipment.read_energy_efficiency")
         .unwrap();
     assert_eq!(declared["status"], "enabled", "{declared}");
-    assert_eq!(declared["produces"], "energy_efficiency@1");
+    assert_eq!(declared["produces"], "energy_efficiency@2");
     assert_eq!(declared["analysis"]["contract"], "analysis_read@1");
 
     let before = call(&host, "get_run", json!({"run_id": sampled_run})).await;

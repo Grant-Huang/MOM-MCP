@@ -1,6 +1,6 @@
 # 世界协议服务
 
-工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。采样发生在该分钟的设备活动记录之后：运行功率取 `running_kw`，待机、等料、阻塞和换型取 `idle_kw`，故障、维修和计划停机取 `fault_kw`。未冻结设备事实时保持运行功率。默认公开卡片不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。部署方另开 `--world-process-series` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_process_series`，契约为 `process_series@1`。该读取只返回已提交分钟的采样、缺采区间、窗口峰值、报警区间和检验关联。终检记在其他设备时，按该工单已提交的加工设备关联到采样点。换型事实给出产品分段，抽样测量给出规格分段。下钻同时给出检验时间、加工时点原值和当时告警。缺采不插值。工单重叠时不强行归属。缺换型或规格事实时对应分段为空并记入缺口。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。部署方另开 `--world-energy-efficiency` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_energy_efficiency`，契约为 `energy_efficiency@1`。该读取按已提交表计累计计算窗口电量，峰值取有效样本。样本带有活动记录时，回包分列 `running_kwh`、`idle_kwh`、`stopped_kwh` 和 `unallocated_activity_kwh`，四项合计等于窗口电量；缺少活动记录时这些字段为 null，并保留 `activity_split_unavailable`。站点合计只计父表，子表列入未分摊。复位后窗口电量不为负；累计回退时电量为 null。无合格产出，或产出窗口与能耗窗口不一致时，单位消耗为 null。缺价表时成本为 null。缺表计时估算电量单列，不与实测合计。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。
+工艺采样由场景冻结的 `process_sampling` 在提交分钟写入受信库。采样发生在该分钟的设备活动记录之后：运行功率取 `running_kw`，待机、等料、阻塞和换型取 `idle_kw`，故障、维修和计划停机取 `fault_kw`。未冻结设备事实时保持运行功率。默认公开卡片不增加采样操作，也不返回内部干预。受信 `inspect_run` 可核对电量、采样桶和报警开闭次数。采样不推进额外时钟，也不改写工单或故障轨迹。部署方另开 `--world-process-series` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_process_series`，契约为 `process_series@2`。该读取只返回已提交分钟的采样、缺采区间、窗口峰值、报警区间和检验关联。终检记在其他设备时，按该工单已提交的加工设备关联到采样点。换型事实给出产品分段，抽样测量给出规格分段。下钻同时给出检验时间、加工时点原值和当时告警。缺采不插值。工单重叠时不强行归属。缺换型或规格事实时对应分段为空并记入缺口。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。部署方另开 `--world-energy-efficiency` 且运行已冻结采样配置时，卡片增加 `mes.equipment.read_energy_efficiency`，契约为 `energy_efficiency@2`。该读取按已提交表计累计计算窗口电量，峰值取有效样本。样本带有活动记录时，回包分列 `running_kwh`、`idle_kwh`、`stopped_kwh` 和 `unallocated_activity_kwh`，四项合计等于窗口电量；缺少活动记录时这些字段为 null，并保留 `activity_split_unavailable`。站点合计只计父表，子表列入未分摊。复位后窗口电量不为负；累计回退时电量为 null。无合格产出，或产出窗口与能耗窗口不一致时，单位消耗为 null。缺价表时成本为 null。缺表计时估算电量单列，不与实测合计。缺少采样配置时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。查询不推进运行。
 
 ## 接入模式
 
@@ -14,7 +14,7 @@
 
 构建后执行 `python3 -B scripts/check_world_adapter.py`，脚本创建实际运行和临时 Odoo 替身并依次启动三份配置。外部读取无需 DES。运行的 desktops 可选 equipment、quality、warehouse、planning、lean，默认关闭。
 
-AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。运行使用 run_virtual_minute，提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 使用独立绑定与令牌。
+AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。仿真运行的 binding.time_basis.mode 为 run_virtual_minute，用来标明数据来自仿真；查询中的时刻仍是 RFC 3339 文本。运行提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 使用独立绑定与令牌。
 
 ### 世界接入工作空间
 
@@ -144,13 +144,13 @@ AgentPod 的 `.agentpod_worlds.json` 配置示例（MES 与 ERP 双身份）：
 
 能力卡片列出 28 项操作。场景缺少前置登记或桌面开关未开启时，该操作标为 `not_connected`，原因是 `source_lacks_capability`。直接调用返回 `UNSUPPORTED_CAPABILITY`。公开发现不区分缺配置、未授权或尚未生成事实。本机世界接入诊断页读取受信接口 `GET /api/worlds/diagnosis`，按操作给出原因、核验时间、责任方和建议动作。质量卡片可用而返工证据缺失时，诊断定位到返工件数、次数和占用分钟。该接口不授权、不发布、不推进运行，也不切换来源。普通客户端看不到库路径、运行号、模型参数或凭据。
 
-成功响应的 `time_base` 为 `run_virtual_minute`。命名查询也在 `data.time_base` 声明时间基，站点日历和班次快照可附带按冻结时区投影的日期和时刻。工单查找给出的 `reference` 只适用于该运行库中的绑定运行。跨运行引用返回 `INVALID_ARGUMENT`。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
+成功响应的 `time_base` 为 `rfc3339`，规则见[查询中的时刻](#查询中的时刻)。工单查找给出的 `reference` 只适用于该运行库中的绑定运行。跨运行引用返回 `INVALID_ARGUMENT`。 [启动示例](https://github.com/Grant-Huang/MOM-MCP/blob/master/README.md#agentpod-接入方式) · [P25-55 验收](acceptance/P25.md#单一制造执行世界)
 
 #### 绑定运行的 Streamable HTTP
 
 `mes-world` 加 `--http-listen 127.0.0.1:<端口> --http-token-file <文件>` 启动 HTTP，`--http-host <公网域名>` 可额外允许代理转发的 Host。端点只监听回环，只提供 `/mcp` 和 `/MCP`。服务逐请求校验专用 Bearer 令牌，文件须为私有权限并包含 64 个十六进制字符。缺失与错误令牌返回相同的 401。带 `Origin` 的请求返回 403，响应使用 `Cache-Control: no-store`。
 
-HTTP 和 stdio 使用相同的运行绑定、v1.2 卡片、命名查询与 `run_virtual_minute` 时间基。HTTP 是无状态传输，无 `Mcp-Session-Id`。同一绑定进程的不同已认证客户端可使用同一个查找引用。引用按数据库规范路径和运行编号确定，重启后只要仍绑定同一数据库路径及运行即可使用。引用格式无效或来自另一绑定时返回 `INVALID_ARGUMENT`。通过引用选中的记录不可见或运行已关闭时返回 `NOT_VISIBLE`。客户端可在当前连接重新查找再读取。
+HTTP 和 stdio 使用相同的运行绑定、v1.2 卡片、命名查询与 `rfc3339` 时间基。HTTP 是无状态传输，无 `Mcp-Session-Id`。同一绑定进程的不同已认证客户端可使用同一个查找引用。引用按数据库规范路径和运行编号确定，重启后只要仍绑定同一数据库路径及运行即可使用。引用格式无效或来自另一绑定时返回 `INVALID_ARGUMENT`。通过引用选中的记录不可见或运行已关闭时返回 `NOT_VISIBLE`。客户端可在当前连接重新查找再读取。
 
 HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线、班次、当地日期、空窗选项和设备日历的设备、日期、空窗选项均可按卡片参数在限额内传入。限额针对整个 JSON-RPC 请求体。 [公网部署](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#运行入口的-http-发布)
 
@@ -167,13 +167,13 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
-部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@1`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
+部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@2`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
 
 `measured` 汇总证据完整的设备：有计划日历、状态记录和标准工时，在监控但没有产出的设备按零产出计入。它给出合并后的三因子和 `oee`，并带 `equipment_count`、`total_equipment_count`、`planned_minutes_share`（计入设备占全部计划生产时间的比例）和 `excluded`（按 `no_state_history`、`no_standard_time`、`no_planned_calendar` 列出未计入台数）。三因子先分别合计分子和分母再相除，不对单台 OEE 取平均。展示时须同时写出覆盖台数，不得标为全站 OEE；设备总览的全站 `efficiency` 仍在任一设备缺依据时为 null。设备超过 100 台时 `measured` 为 null。
 
-部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@1`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品取检验记录中的物料，或冻结的自动终检成品物料；班次按检验工位和冻结班历解释。缺对应事实时写入 `gaps`，分层不估算。未结处置账龄按已提交分钟减去首次不合格时点计算，已完成返工的检验不计入。查询不推进运行。
+部署方另开 `--world-quality-yield` 时，卡片增加 `mes.quality.read_yield`，契约为 `quality_yield@2`。默认 28 项卡片和质量桌面五项读取保持不变。窗口参数为半开区间。DPU 为首次检验缺陷数除以受检件。DPMO 为百万乘缺陷数除以记录的适用机会总数。复检不增加首次分母。缺机会数时 DPMO 与西格玛等级为 null。RTY 只对同路线且各工单工序集合一致的首次通过率连乘；分流、跳步或工序集合不一致时保持 null。Pareto 按缺陷代码汇总，合计等于缺陷实例数。产品取检验记录中的物料，或冻结的自动终检成品物料；班次按检验工位和冻结班历解释。缺对应事实时写入 `gaps`，分层不估算。未结处置账龄按已提交分钟减去首次不合格时点计算，已完成返工的检验不计入。查询不推进运行。
 
-部署方另开 `--world-inventory-operations` 时，卡片增加 `mes.warehouse.read_inventory_operations`，契约为 `inventory_operations@1`。该读取需要冻结的 `warehouse_plan`，窗口与仓库收发存相同，终点分钟计入。数量 ABC 按冻结计划中的类别、单位和窗口，对净消耗量降序累计；版本为 `quantity_abc@2`。定档使用计入本项前的累计占比：低于第一阈值为 A，达到第一阈值且低于第二阈值为 B，达到第二阈值为 C。回包展示计入本项后的累计占比。用未舍入值判断。累计恰达到阈值时，使累计达到该阈值的物料仍留在前一档，下一项进入下一档。同值按物料编号排序。缺类别、消耗未知或组内总量为零时不分级，也不把缺数当作零。未配置类别且消耗完整时，按单位返回 `category_unmapped`，并在 `gaps` 写入 `quantity_abc_category_unmapped`。净消耗为负的物料不计入分组，返回 `negative_net_consumption`。金额 ABC 与数量 ABC 分开返回。实物周转使用同单位消耗和时间内加权平均库存。未登记同币种单价时金额周转与金额 ABC 为 null。预留和质检占用只在可发量中扣除一次。零均值、间歇需求、缺日或历史不足时 XYZ 不分类。已提交的采购承诺和延迟到货计入确认在途，并与可发量和未覆盖需求按交期逐桶净算。确认在途只扣除已过账且未冲销的入库；日历到货事件若未写入库存台账，数量仍留在途。过账批号与采购承诺批号完全相同，或为该承诺批号加上 `-B`、`-H` 分批后缀，并且物料和单位都相同时，才从该承诺或延迟到货扣除；其他前缀相同的批号，或同一批号上另一物料、另一单位的入库，都不扣减。同物料同单位的手工补收仍扣减。确认在途按当前已知的已过账未冲销事实重算。收货冲销后，当前在途恢复为尚未入库的承诺数量。共享 SMT 物料注册时禁止 `receipt_reversals`；冲销样本使用非 SMT 的 CNC 夹具。该夹具激活批次后，原料池与批次台账描述同一库位，库存运营行的收货量保持未知，净收货以库存余额和入库凭证核对。台账完整的行另给 `receipt_reversals` 和 `net_received`：前者为窗口内入库冲销量，后者为窗口毛收货减该冲销量。台账不完整时两者与收货量一样为 null，不估算。跨窗口冲销可使 `net_received` 为负并写明含义；毛收货不为负。窗口只含冲销时 `received` 为 0，冲销计入 `adjustments`。`from_minute` 与 `to_minute` 是查询窗口，`committed_minute` 是当前事实版本；把窗口终点设在较早分钟，不会返回该分钟当时冻结的在途快照。预留不二次扣减。确认在途和未来需求桶缺少证据时预计可用量为 null。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和仓库五项读取保持不变。查询不推进运行。
+部署方另开 `--world-inventory-operations` 时，卡片增加 `mes.warehouse.read_inventory_operations`，契约为 `inventory_operations@2`。该读取需要冻结的 `warehouse_plan`，窗口与仓库收发存相同，对外为左闭右开 `[from, to)`。数量 ABC 按冻结计划中的类别、单位和窗口，对净消耗量降序累计；版本为 `quantity_abc@2`。定档使用计入本项前的累计占比：低于第一阈值为 A，达到第一阈值且低于第二阈值为 B，达到第二阈值为 C。回包展示计入本项后的累计占比。用未舍入值判断。累计恰达到阈值时，使累计达到该阈值的物料仍留在前一档，下一项进入下一档。同值按物料编号排序。缺类别、消耗未知或组内总量为零时不分级，也不把缺数当作零。未配置类别且消耗完整时，按单位返回 `category_unmapped`，并在 `gaps` 写入 `quantity_abc_category_unmapped`。净消耗为负的物料不计入分组，返回 `negative_net_consumption`。金额 ABC 与数量 ABC 分开返回。实物周转使用同单位消耗和时间内加权平均库存。未登记同币种单价时金额周转与金额 ABC 为 null。预留和质检占用只在可发量中扣除一次。零均值、间歇需求、缺日或历史不足时 XYZ 不分类。已提交的采购承诺和延迟到货计入确认在途，并与可发量和未覆盖需求按交期逐桶净算。确认在途只扣除已过账且未冲销的入库；日历到货事件若未写入库存台账，数量仍留在途。过账批号与采购承诺批号完全相同，或为该承诺批号加上 `-B`、`-H` 分批后缀，并且物料和单位都相同时，才从该承诺或延迟到货扣除；其他前缀相同的批号，或同一批号上另一物料、另一单位的入库，都不扣减。同物料同单位的手工补收仍扣减。确认在途按当前已知的已过账未冲销事实重算。收货冲销后，当前在途恢复为尚未入库的承诺数量。共享 SMT 物料注册时禁止 `receipt_reversals`；冲销样本使用非 SMT 的 CNC 夹具。该夹具激活批次后，原料池与批次台账描述同一库位，库存运营行的收货量保持未知，净收货以库存余额和入库凭证核对。台账完整的行另给 `receipt_reversals` 和 `net_received`：前者为窗口内入库冲销量，后者为窗口毛收货减该冲销量。台账不完整时两者与收货量一样为 null，不估算。跨窗口冲销可使 `net_received` 为负并写明含义；毛收货不为负。窗口只含冲销时 `received` 为 0，冲销计入 `adjustments`。`from` 与 `to` 是查询窗口，`snapshot_time` 是当前事实版本；把窗口终点设在较早分钟，不会返回该分钟当时冻结的在途快照。预留不二次扣减。确认在途和未来需求桶缺少证据时预计可用量为 null。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和仓库五项读取保持不变。查询不推进运行。
 
 `warehouse_plan.stock_policy` 登记币种和逐物料的补货条件与单价，缺省时回包的 `stock_policy` 和 `amount_abc` 为 null。`replenishment` 含 `lead_minutes`、可选的 `lead_deviation_minutes` 和 `service_level_bp`（万分比，仅 9000、9500、9750、9800、9900、9990）。`unit_cost_minor` 为币种最小单位的单价，币种限两位小数的 CAD、CNY、EUR、GBP、USD。
 
@@ -181,18 +181,18 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 - **算不出时为 null 并给出原因**：不足 5 个整日为 `insufficient_history`，半数以上日期无需求为 `intermittent`，无需求为 `no_demand`，台账不完整为 `incomplete_ledger`，没有库存记录为 `no_stock_record`，按库位筛选时为 `not_scoped_to_location`。
 - **策略按物料计算**。物料只有一行库位记录时，该行的 `safety_stock` 和 `reorder_point` 同步给值，否则为 `multiple_locations`。`below_reorder_point` 比较可发量加已记录的确认在途；没有在途记录时只比较可发量，`confirmed_in_transit` 保持 null。
 - **金额 ABC** 按登记单价折算净消耗，同币种内跨类别、跨单位排序，边界规则与数量 ABC 相同。任一物料缺单价、消耗未知或净消耗为负时全部不分级。
-部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@1`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
+部署方另开 `--world-quality-measurements` 时，卡片增加 `mes.quality.read_measurements`，契约为 `quality_measurements@2`。默认 28 项卡片和质量桌面五项读取保持不变。序列只使用已记录的连续读数，不从合格标志反推。规格按测量时点的版本分段。`um`、`mm` 和 `cm` 可按固定倍数转换；缺单位或单位不能转换时合并结果为 null。量具研究使用平衡交叉方差分析，方法名为 `anova_crossed`。缺试次、评价人或校准，或研究不平衡时，方差分量为 null，原始记录仍返回。量具重复试次不进入生产测量序列。查询不推进运行。
 
-部署方另开 `--world-lot-genealogy` 时，卡片增加 `mes.quality.read_lot_genealogy`，契约为 `lot_genealogy@1`。该读取需要冻结的 `warehouse_plan`。它复用批次影响、物料拆分和工序谱系边，先按目标批次和深度收齐可见关系，再按节点上限分页；`after_edge_id` 取上一页的 `next_after_edge_id`。回包给出 `edge_count`，末页 `next_after_edge_id` 为 null，跨页不重复同一条边。截断页不把目标批次报成不可见。重复谱系边只计一次，并返回可见批次、供应商批、受影响工单、去重数量和来料检验口径。在制拆分、合回、已提交的返工进入和返回，以及未冲销的工序退料分别成边。退料边编号为 `return-` 加上退料移动编号，`movement_id` 仍是退料凭证。数量和单位来自退料台账。退料库位取退料入账时的领用库位：领用前最后一次整批调拨的目标库位，否则取批次入库库位。退料后再移库只改变当前库位，不改写这条退料边。发生分钟取覆盖退料提交游标的仓库提交分钟，游标本身不作为时间。库位或发生分钟缺少依据时保持 null，并写入对应缺口，不用采集时间、当前库位或默认库位替代。已冲销的退料不再出现。旧库缺少退料台账时写入 `material_return_records_unavailable`。启动时补建的空退料表不能证明历史零退料；该运行若没有退料记账标记，写入 `material_return_history_unverified`。预热快照保存该标记；恢复没有该标记的旧快照时，新运行按已记录退料处理。全检且处置完成后，来料 1000 件中 2 件不合格为 2000 PPM。检验未完成、非全检或单位不一致时 PPM 为 null。抽样或未检批次同时给出收货批量和未知的 `sample_denominator`，不把批量当作样本分母。缺发运记录时发运状态为 `unknown`，不标已交付或未受影响。跨站点绑定失败时不返回对端批次或供应商标识。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和质量五项读取保持不变。查询不推进运行。 每页节点预算 limit 为 2 到 100，最小预算须能容纳一条边的两个端点。
-部署方另开 `--world-quality-spc` 时，卡片增加 `mes.quality.read_spc`，契约为 `quality_spc@1`。默认 28 项卡片保持不变。该读取复用连续测量和缺陷口径。子组大小为 1 或未登记子组时使用 I-MR；等大小子组 2 至 8 使用 X̄-R，9 至 10 使用 X̄-S。属性图按首次检验批次给出 p、np、c 和 u 的逐点值。样本量变化时，p 和 u 的控制限按该点样本量计算；np 和 c 要求样本量一致，否则控制限为 null 并记录 `variable_sample_size`。异常点按该点控制限判定。规格限与控制限分列。提供 `baseline_from_minute` 与 `baseline_to_minute` 后，监控窗口变化不重估基线。Cp 与 Cpk 使用组内标准差，Pp 与 Ppk 使用总体标准差。单侧规格只返回适用指数。样本不足、零方差、监控或基线混合规格、跨窗规格变更、失稳、子组不足或测量系统不可信时能力指数为 null 或状态为 limited，且 `certified` 为 false。跨窗规格变更不重估已冻结的控制限。改善前后窗口若规格、单位或特性不一致，对比标记口径变更，不宣称改善。查询不推进运行。 测量系统取窗口结束前最近一次合格的量具研究，不要求落在窗口内；`capability.measurement_study` 返回研究分钟、研究特性、是否在窗口内，以及其后不合格研究的分钟。没有合格研究时该值为 null，并报 `measurement_system_untrusted`。窗口末尾未满的子组不参与组内波动和控制图，`chart.excluded_tail_samples` 与 `baseline_excluded_tail_samples` 给出监控窗口和基准窗口剔除的件数；均值和总体波动仍使用全部样本。至少要有两个等大的完整子组才能判定末组未满，其他位置的不等组仍报 `variable_subgroup` 并拒算。`mes.quality.read_measurements` 的 `msa` 仍只列窗口内的研究。
+部署方另开 `--world-lot-genealogy` 时，卡片增加 `mes.quality.read_lot_genealogy`，契约为 `lot_genealogy@2`。该读取需要冻结的 `warehouse_plan`。它复用批次影响、物料拆分和工序谱系边，先按目标批次和深度收齐可见关系，再按节点上限分页；`after_edge_id` 取上一页的 `next_after_edge_id`。回包给出 `edge_count`，末页 `next_after_edge_id` 为 null，跨页不重复同一条边。截断页不把目标批次报成不可见。重复谱系边只计一次，并返回可见批次、供应商批、受影响工单、去重数量和来料检验口径。在制拆分、合回、已提交的返工进入和返回，以及未冲销的工序退料分别成边。退料边编号为 `return-` 加上退料移动编号，`movement_id` 仍是退料凭证。数量和单位来自退料台账。退料库位取退料入账时的领用库位：领用前最后一次整批调拨的目标库位，否则取批次入库库位。退料后再移库只改变当前库位，不改写这条退料边。发生分钟取覆盖退料提交游标的仓库提交分钟，游标本身不作为时间。库位或发生分钟缺少依据时保持 null，并写入对应缺口，不用采集时间、当前库位或默认库位替代。已冲销的退料不再出现。旧库缺少退料台账时写入 `material_return_records_unavailable`。启动时补建的空退料表不能证明历史零退料；该运行若没有退料记账标记，写入 `material_return_history_unverified`。预热快照保存该标记；恢复没有该标记的旧快照时，新运行按已记录退料处理。全检且处置完成后，来料 1000 件中 2 件不合格为 2000 PPM。检验未完成、非全检或单位不一致时 PPM 为 null。抽样或未检批次同时给出收货批量和未知的 `sample_denominator`，不把批量当作样本分母。缺发运记录时发运状态为 `unknown`，不标已交付或未受影响。跨站点绑定失败时不返回对端批次或供应商标识。缺少仓库计划时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。默认 28 项卡片和质量五项读取保持不变。查询不推进运行。 每页节点预算 limit 为 2 到 100，最小预算须能容纳一条边的两个端点。
+部署方另开 `--world-quality-spc` 时，卡片增加 `mes.quality.read_spc`，契约为 `quality_spc@2`。默认 28 项卡片保持不变。该读取复用连续测量和缺陷口径。子组大小为 1 或未登记子组时使用 I-MR；等大小子组 2 至 8 使用 X̄-R，9 至 10 使用 X̄-S。属性图按首次检验批次给出 p、np、c 和 u 的逐点值。样本量变化时，p 和 u 的控制限按该点样本量计算；np 和 c 要求样本量一致，否则控制限为 null 并记录 `variable_sample_size`。异常点按该点控制限判定。规格限与控制限分列。提供 `baseline_from` 与 `baseline_to` 后，监控窗口变化不重估基线。Cp 与 Cpk 使用组内标准差，Pp 与 Ppk 使用总体标准差。单侧规格只返回适用指数。样本不足、零方差、监控或基线混合规格、跨窗规格变更、失稳、子组不足或测量系统不可信时能力指数为 null 或状态为 limited，且 `certified` 为 false。跨窗规格变更不重估已冻结的控制限。改善前后窗口若规格、单位或特性不一致，对比标记口径变更，不宣称改善。查询不推进运行。 测量系统取窗口结束前最近一次合格的量具研究，不要求落在窗口内；`capability.measurement_study` 返回研究时刻、研究特性、是否在窗口内，以及其后不合格研究的时刻。没有合格研究时该值为 null，并报 `measurement_system_untrusted`。窗口末尾未满的子组不参与组内波动和控制图，`chart.excluded_tail_samples` 与 `baseline_excluded_tail_samples` 给出监控窗口和基准窗口剔除的件数；均值和总体波动仍使用全部样本。至少要有两个等大的完整子组才能判定末组未满，其他位置的不等组仍报 `variable_subgroup` 并拒算。`mes.quality.read_measurements` 的 `msa` 仍只列窗口内的研究。
 
 精益工单流与等待汇总按已流逝时间计量。默认事件上界为提交分钟加一，以包含当分钟事件。开放阶段只累计至提交分钟，已结束工单的历时止于结束事件。例如第 2 分钟开始等料、第 25 分钟仍未结束时累计 23 分钟。
 
-部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@1`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。`steps` 按工单实际流经的先后列出各工作中心的加工、等待、返工分钟、单均分钟和窗口末在制工单数，只归集带工作中心的阶段事实；检验占用计入 `waiting_quality`，不另拆。已开工的工序在其工作中心停班时计为等待，不计加工或返工。场景登记 `manufacturing.handling` 后，工单完工到抵达下一工序之间单独记为 `handling` 阶段，不计加工也不计等待；`handling_minutes` 为窗口合计，`steps` 中的搬运归入接收工序，途中工单计入接收工序的在制。未登记时搬运各项均为 null，并写入 `handling_minutes` 缺口。场景登记 `manufacturing.product_mix` 后，`product_families` 按产品族对比同一窗口的工单数、加工、等待、返工和完工周期；`product_family` 参数只看一个产品族，未登记的值返回参数无效，换型按设备计，不随产品族筛选。窗口内有工单没有登记产品，或场景未登记产品时，保留 `product_family` 缺口。换型内外部来自场景在每次计划换型上登记的 `external_minutes`，即停机期间做、但不需要停机的准备分钟；其余为内部换型。只有实际起止与登记一致且整段落在窗口内的换型才拆分，窗口内有一次换型未登记、被故障打断或被窗口截断，两项都为 null 并写入 `changeover_internal_external`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
+部署方另开 `--world-lean-value-stream` 时，卡片增加 `mes.lean.read_value_stream`，契约为 `lean_value_stream@2`。默认 28 项卡片和精益桌面两项读取保持不变。该读取需要冻结的 `work_order_stages`；缺少阶段事实时发现为 `not_connected`，直调为 `UNSUPPORTED_CAPABILITY`。窗口参数为半开区间。净可用分钟与需求都给出且需求大于 0 时，节拍为二者之比；零需求不计算。`steps` 按工单实际流经的先后列出各工作中心的加工、等待、返工分钟、单均分钟和窗口末在制工单数，只归集带工作中心的阶段事实；检验占用计入 `waiting_quality`，不另拆。已开工的工序在其工作中心停班时计为等待，不计加工或返工。场景登记 `manufacturing.handling` 后，工单完工到抵达下一工序之间单独记为 `handling` 阶段，不计加工也不计等待；`handling_minutes` 为窗口合计，`steps` 中的搬运归入接收工序，途中工单计入接收工序的在制。未登记时搬运各项均为 null，并写入 `handling_minutes` 缺口。场景登记 `manufacturing.product_mix` 后，`product_families` 按产品族对比同一窗口的工单数、加工、等待、返工和完工周期；`product_family` 参数只看一个产品族，未登记的值返回参数无效，换型按设备计，不随产品族筛选。窗口内有工单没有登记产品，或场景未登记产品时，保留 `product_family` 缺口。换型内外部来自场景在每次计划换型上登记的 `external_minutes`，即停机期间做、但不需要停机的准备分钟；其余为内部换型。只有实际起止与登记一致且整段落在窗口内的换型才拆分，窗口内有一次换型未登记、被故障打断或被窗口截断，两项都为 null 并写入 `changeover_internal_external`。换型事件只有零件对时，前后工单在能从同一工位加工事实对上时填入，否则保留缺口。流量不稳定时不把 Little 定律当预测。查询不推进运行。
 
 新登记的 CNC 制造场景若含至少一份 `analysis_plan.shift_capacity`，默认冻结 `work_order_stages: true`，可显式设为 `false`。其他场景沿用显式配置。已登记的版本和已开的运行使用其原有冻结值。
 
-查询沿用已授权的冻结站点和唯一运行，参数只接受卡片公布的业务字段。附带 `run_id` 或站点参数会被拒绝。成功回包在 `data` 中返回原业务数据和 `time_base: "run_virtual_minute"`，分页沿用回包中的游标和水位。精益总览的设备、质量、库存、交期与在制汇总仅使用同一连接已授权的域，未获得的证据在 `gaps` 中标明。阶段下钻使用计划 `work_in_process` 或 `backlog` 返回的实例工单号。
+查询沿用已授权的冻结站点和唯一运行，参数只接受卡片公布的业务字段。附带 `run_id` 或站点参数会被拒绝。成功回包在 `data` 中返回业务数据，信封的 `time_base` 为 `rfc3339`，分页沿用回包中的游标和水位。精益总览的设备、质量、库存、交期与在制汇总仅使用同一连接已授权的域，未获得的证据在 `gaps` 中标明。阶段下钻使用计划 `work_in_process` 或 `backlog` 返回的实例工单号。
 
 受信推进、写入和快照操作使用部署方私有执行入口。 [部署指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DEPLOYMENT_GUIDE.md#3-agentpod-接入统一-mes-世界入口) · [P25-56 验收](acceptance/P25.md#制造运营桌面的统一读取)
 
@@ -200,7 +200,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 绑定运行的 `query` 操作在 v1.2 `fields[]` 中声明成功回包 `data` 内的业务字段。对象容器保留 `object` 类型，数组保留 `array` 类型。点号路径穿过数组时适用于元素，例如 `groups.efficiency` 是设备分组的效率对象，`groups.efficiency.oee` 是其中的比率。无需指定数组下标。以业务标识动态索引的对象会在含义中说明键和内容，例如质量的 `by_stage` 与班次产能的 `currentAllocation.processes`。
 
-`time_base` 和适用时的 `committed_minute` 位于字段清单开头。运行时点以 `run_virtual_minute` 标注，时长按自身单位标注，墙钟时点标为 `RFC3339`。`nullable` 与 `null_means` 说明缺证据、未适用或没有续页时的表现。部分变体和可选配置会省略键。趋势的 `trend.series.points` 由 `[运行虚拟分钟, 整数值或 null]` 二元组组成。库存数量保留十进制字符串。
+适用时，`snapshot_time` 位于字段清单开头，表示回包所依据的已提交时刻。时刻的单位标为 `RFC3339`，时长按自身单位标注。`nullable` 与 `null_means` 说明缺证据、未适用或没有续页时的表现。部分变体和可选配置会省略键。趋势的 `trend.series.points` 由 `[时刻, 整数值或 null]` 二元组组成。库存数量保留十进制字符串。
 
 ### 绑定运行的分析查询
 
@@ -211,14 +211,14 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 操作 | 参数 |
 | --- | --- |
 | `mes.work_order.find` | `order_number`，完整工单号，ASCII 大小写不敏感。返回本绑定运行内的 `reference`。 |
-| `mes.work_order.read_delay` | 上一步返回的 `reference`。读取交期分钟、合格完工分钟、超期秒数；缺证据时在 `evidence.missing` 列出缺项，不估算。`data.time_base` 固定为 `run_virtual_minute`。 |
-| `mes.work_order.read_plan` | `work_order`，可选 `at_minute` 用于读取当时有效的交期。优先级是当前已提交值。`data.time_base` 固定为 `run_virtual_minute`。 |
+| `mes.work_order.read_delay` | 上一步返回的 `reference`。读取交期、合格完工时刻、超期秒数；缺证据时在 `evidence.missing` 列出缺项，不估算。 |
+| `mes.work_order.read_plan` | `work_order`，可选 `at` 用于读取当时有效的交期。优先级是当前已提交值。 |
 | `mes.production.read_cycle_standard` | `equipment_class`、`operation`、`route_version`。 |
 | `mes.equipment.read_calendar` | `equipment_id`、`local_date`（站点当地日期，YYYY-MM-DD）。 |
 
-迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。绑定运行以虚拟分钟为时间基；`read_delay` / `read_plan` 回包顶层带机器可读的 `time_base: "run_virtual_minute"`，供消费侧透传，避免把虚拟分钟误读为墙钟。墙钟 `deadline` / `completed_at` 为 `null`，改看 `deadline_minute` / `completed_minute`。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。快照入口（`analysis_snapshot`）仍按墙钟证据计时，不加该取值。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
+迟交证据来自同一绑定运行库：交期取 `analysis_plan.due` 或已提交的交期变更，完工取合格入库 / 终检通过分钟，超期由二者与提交水位计算后换算为秒。操作标识与参数名与快照入口一致，便于 AgentPod 在同一 `mes` 世界上同时使用班次产能与迟交读取，无需双源挂载。交期与合格完工在 `deadline`、`completed_at` 中给出带偏移的时刻。产线别名与工单停工史在运行库中无对等证据时，`line` 与 `stops` 为 `null`，`stop_evidence_status` 为 `unavailable`，并写入 `missing`。快照入口（`analysis_snapshot`）仍按墙钟证据计时，不加该取值。 [快照入口口径](acceptance/WORK_ORDER_DELAY.md) · [#382](https://github.com/Grant-Huang/MOM-MCP/issues/382) · [#386](https://github.com/Grant-Huang/MOM-MCP/issues/386)
 
-省略 `from_minute` 时，设备总览与设备状态区间取终点之前一天，能耗与工艺曲线取一天，设备损失与库存经营取七天；运行较短时从第 0 分钟起。工作桌面不传窗口即可随业务水位滚动。
+省略 `from` 时，设备总览与设备状态区间取终点之前一天，能耗与工艺曲线取一天，设备损失与库存经营取七天；运行较短时从运行起点起。工作桌面不传窗口即可随业务水位滚动。
 
 受信方可在不可变场景定义中配置 `analysis_plan`。其中 `due` 按工单号登记 `effective_minute` 与 `due_minute`，`arrival_due_lead_minutes` 按到达工单自身序号轮流取用，得到“到达分钟 + 提前期”的交期（已登记的 `due` 优先，交期每次由已提交的到达事件推出，不另存），只读取截至提交水位已生效的版本；`standards` 明确登记经批准的节拍及单位与来源；`planned_stops` 按设备登记 `from_minute` 与 `to_minute`，读取时返回日期窗口内的起止分钟。缺证据保留空值。 [字段和验收口径](ANALYSIS_WORKBENCH_DESIGN.md#w-a-分析字段263)
 
@@ -246,7 +246,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 操作 | 旧 `as_of` | 新回包时间 |
 | --- | --- | --- |
 | 运行观察 | 观察请求的墙钟时间 | `business_as_of` 为已提交虚拟分钟对应的带偏移站点时间，`captured_at` 为真实采集时间 |
-| 事件订阅 | 无 | 同页报告读取时的已提交水位及 `coverage.after_position`、`through_position`，空页也可核对；只有虚拟分钟的事件仅含 `clock` |
+| 事件订阅 | 无 | 同页报告读取时的已提交水位及 `coverage.after_position`、`through_position`，空页也可核对；运行事件以 `occurred_at` 给出提交时刻 |
 | 班次产能 | 已提交站点时间（保留偏移） | 站点业务截止、采集时间和开班范围分别可核对 |
 | 桌面命名查询及受信读取 | 业务体自带时间、冻结起点换算，或原回退时刻 | 运行水位来自读取事务，历史查询的请求截止与实际覆盖截止分别给出 |
 | 其他运行查询 | 旧请求观测时间 | 同一读取事务的业务截止与真实采集时间 |
@@ -254,13 +254,29 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 已发布历史快照 | 产物中原始观测时间 | `kind: historical_snapshot`，`source_observed_at` 保留产物原观测时间，与本次读取时间分开 |
 | 离线生产归档 | 固定归档页的业务截止 | `kind: run_archive`，保留归档提交分钟和本次窗口覆盖边界 |
 
-运行的 `timeline_version` 是连接内不透明的时间线标识，用它与 `watermark` 一同判断是否为同一截面。`run_commit` 保留事件位置和业务位置；观察有并发提交时，`run_lower_bound` 只承诺采集前的下界。设备旧页使用 `event_checkpoint`，原页保留其事件位置，`latest_commit` 另列当前水位。订阅游标只标识交付进度。 `coverage.requested_to_minute` 和 `covered_to_minute` 保留操作自己的边界语义，空值表示没有这种分钟边界。`coverage.endpoint_policy` 标明该操作窗口是半开 `[from, to)`（`half_open_exclusive_end`）还是闭区间终点（`inclusive_end`），无起止窗口时为空。`coverage.consistency_token` 由时间线标识与同一读取事务的事件位置、业务位置和已提交分钟派生，是不透明字符串；事件游标、业务偏移与分钟窗口等不同类型游标，在缺少同一 token 时不得直接比较或拼成伪精确汇总。业务时间锚缺失时 `business_as_of` 为 `null`，读取仍报告虚拟分钟。实时来源和已发布快照没有本地运行分钟或完整运行水位。
+运行的 `timeline_version` 是连接内不透明的时间线标识，用它与 `watermark` 一同判断是否为同一截面。`run_commit` 保留事件位置和业务位置；观察有并发提交时，`run_lower_bound` 只承诺采集前的下界。设备旧页使用 `event_checkpoint`，原页保留其事件位置，`latest_commit` 另列当前水位。订阅游标只标识交付进度。 `coverage.from`、`requested_to` 和 `covered_to` 为带偏移的时刻，空值表示没有这种边界。`coverage.endpoint_policy` 对有起止窗口的绑定运行查询一律为 `half_open_exclusive_end`，无起止窗口时为空。`coverage.consistency_token` 由时间线标识与同一读取事务的事件位置、业务位置和已提交分钟派生，是不透明字符串；事件游标、业务偏移与分钟窗口等不同类型游标，在缺少同一 token 时不得直接比较或拼成伪精确汇总。业务时间锚缺失时 `business_as_of` 为 `null`，命名查询不发布，见[查询中的时刻](#查询中的时刻)。实时来源和已发布快照没有本地运行分钟或完整运行水位。
 
 #### 班次区间展开与排班分钟
 
 班次产能把冻结班历按开班日展开为 UTC 区间集合，而不是只用“最早开始 / 最晚结束”的单一外沿。展开规则与在岗匹配一致：逐个已提交 UTC 分钟投影到站点民用时间。夏令时**重复小时**（秋回拨）若两段民用时刻都落在班次内，则两段都计入；例如纽约 `2026-11-01` 的 `01:15–01:45` 展开为两个 30 分钟 UTC 区间，`scheduledMinutes` 为 **60**，同时 `shift.start` / `shift.end` 仍报告外沿（该例跨度 90 分钟）以兼容旧客户端。`shift.intervals` 列出各 `{start,end}` RFC3339 区间。夏令时**缺失小时**（春拨快）跳过不存在的民用分钟，不虚构偏移；整段都落在缺口内时不生成区间。跨午夜夜班归属**开班日**（开始日期），自然日零点之后仍计开班日，不按日历日切开。
 
-设备、质量、精益总览的默认 `to_minute` 为已提交分钟 `clock + 1`（半开窗口，允许 `to <= clock + 1`），与时长/事件的 `[from, to)` 计数一致。仓库总览仍使用闭区间终点且默认 `to_minute = clock`，通过 `endpoint_policy: inclusive_end` 显式区分，避免与半开域直接加减对比。
+设备、质量、精益和仓库查询的默认 `to` 都是最后提交分钟的下一分钟，与 `[from, to)` 计数一致，可以直接加减对比。仓库账在内部按 `(from, to]` 记录，发布时换成同样的左闭右开窗口，包含的事实不变。
+
+#### 查询中的时刻
+
+`mes-world` 和 `world-adapter` 绑定的运行，在 `world.query` 的参数和 `data`、`time_context.coverage`、事件与能力卡片中，时刻一律写成带站点偏移的 RFC 3339 文本，例如 `2026-12-24T15:00:00-08:00`。仿真运行和实时来源由此使用相同的读取方式。仿真内部仍按虚拟分钟提交，换算依据运行冻结的起点和时区规则，读取不推进运行。
+
+| 内容 | 规则 |
+| --- | --- |
+| 名称 | 窗口为 `from`、`to`；单个时点为 `at` 或以 `_at` 结尾；回包依据的提交时刻为 `snapshot_time`，续页用 `at_snapshot_time` 传回 |
+| 参数 | 必须带时区偏移，任何偏移都可以。旧的分钟参数返回 `INVALID_ARGUMENT` |
+| 不落在整分的参数 | 窗口界限向后取整，单个时点向前取整。`at_snapshot_time` 须原样传回 |
+| 运行范围 | `from` 早于运行起点时从起点算起，回包的 `from` 写明实际起点。其他早于起点或晚于已提交范围的时刻被拒绝 |
+| 时长 | 仍为数值，字段以 `_minutes` 结尾 |
+| 仿真标识 | `binding.time_basis.mode` 为 `run_virtual_minute`，`time_context` 保留 `committed_minute` 等水位，供核对和重放。面向用户的界面须标明数据来自仿真 |
+| 没有可用起点的运行 | 拒绝绑定，须重新生成。不补造日期 |
+
+回包不含 `run_id`。含时刻的契约均为第 2 版，第 1 版已删除。 `stdio --world-protocol` 开发入口和受信执行工具不经过这层换算，仍使用虚拟分钟。[P25-93 验收](acceptance/P25.md#真实时刻)
 
 站点绑定运行的 `anchor` 包含 UTC 起点、起点来源（显式配置、示例默认或旧运行未记录）、IANA 区域、规则版本、班历版本和带偏移起始投影。AgentPod 应使用来源返回的带偏移时刻解释业务日及班次。重新解析为宿主机本地时区只适用于面向阅读者的显示转换。
 
@@ -306,9 +322,9 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 | 事件 | `payload` |
 | --- | --- |
-| `urgent_work_order_inserted` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
-| `work_order_due_changed` | `work_order`、`priority`、`due_minute`、`previous_due_minute`、`effective_minute` |
-| `work_order_priority_changed` | `work_order`、`priority`、`due_minute`、`affected_work_orders` |
+| `urgent_work_order_inserted` | `work_order`、`priority`、`due_at`、`affected_work_orders` |
+| `work_order_due_changed` | `work_order`、`priority`、`due_at`、`previous_due_at`、`effective_at` |
+| `work_order_priority_changed` | `work_order`、`priority`、`due_at`、`affected_work_orders` |
 
 受影响项含 `work_order`、`previous_rank`、`new_rank`，顺位从 1 起算。未知交期返回 `null`。历史 `mes.work_order.read_plan` 选择请求分钟之前或当分钟最新生效的交期，未到达的急单在更早时刻不可见。基础订阅和常规生产网关保持原来的事件范围。 [验收](acceptance/P25.md#急单与交期变更)
 
@@ -410,14 +426,14 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 | 操作 | `produces` |
 | --- | --- |
-| `mes.equipment.list` | `equipment_list@1` |
-| `mes.equipment.read_overview` | `equipment_overview@1` |
-| `mes.equipment.read_state_intervals` | `equipment_state_intervals@1` |
-| `mes.lean.read_overview` | `lean_overview@1` |
-| `mes.planning.read_orders` | `planning_orders@1` |
-| `mes.planning.read_overview` | `planning_overview@1` |
-| `mes.warehouse.read_inventory_cycle_count` | `inventory_cycle_count@1` |
-| `mes.warehouse.read_inventory_window` | `inventory_window@1` |
+| `mes.equipment.list` | `equipment_list@2` |
+| `mes.equipment.read_overview` | `equipment_overview@2` |
+| `mes.equipment.read_state_intervals` | `equipment_state_intervals@2` |
+| `mes.lean.read_overview` | `lean_overview@2` |
+| `mes.planning.read_orders` | `planning_orders@2` |
+| `mes.planning.read_overview` | `planning_overview@2` |
+| `mes.warehouse.read_inventory_cycle_count` | `inventory_cycle_count@2` |
+| `mes.warehouse.read_inventory_window` | `inventory_window@2` |
 
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-lot-genealogy` 后，同一说明也附在 `mes.quality.read_lot_genealogy` 上，分页字段为 `next_after_edge_id`。
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-quality-spc` 后，同一说明也附在 `mes.quality.read_spc` 上。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。开启 `--world-energy-efficiency` 后，同一说明也附在 `mes.equipment.read_energy_efficiency` 上。场景登记了多个工艺采样点时，`mes.equipment.read_process_series` 的 `point_id` 在卡片上为必填，并以 `enum` 列出可选点位；只有一个采样点时可省略。
@@ -529,15 +545,15 @@ python3 -B scripts/customer_files.py --binding mes.json remove --id stops
 
 ## 班次达成与交付偏差
 
-`mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。同时启用 `mes.production.list_shift_plans`（契约 `shift_plans@1`），列出能被上一项读取的产线、班次和开始日期：最近开始的在前，未开始的在后，`limit` 为 1–100（默认 50），用 `next_offset` 续页。调用方据此给用户候选值，不必让用户记编号。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
+`mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@2`。同时启用 `mes.production.list_shift_plans`（契约 `shift_plans@2`），列出能被上一项读取的产线、班次和开始日期：最近开始的在前，未开始的在后，`limit` 为 1–100（默认 50），用 `next_offset` 续页。调用方据此给用户候选值，不必让用户记编号。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
 
-逐单 `outcome` 是工单在 `committed_minute` 的状态，与计划读取用词一致：`on_time`、`completed_late`、`not_qualified`（已报废）、`cancelled`、`overdue_open`，以及已合格但未登记交期的 `missing_due` 和已完工但缺合格时间的 `completion_time_unknown`。未完工且未超期的为 `pending_inspection` 或 `open`。`delivery.overdue_open` 只数到该时点仍未完工的超期工单，`inserted_open_quantity` 只数仍未完工的插单。班次合格量、达成率、分时段产量和 `delivery.completed_late` 仍只数本班次窗口内合格的工单，因此逐单为 `completed_late` 的数量可能多于 `delivery.completed_late`。
+逐单 `outcome` 是工单在 `snapshot_time` 的状态，与计划读取用词一致：`on_time`、`completed_late`、`not_qualified`（已报废）、`cancelled`、`overdue_open`，以及已合格但未登记交期的 `missing_due` 和已完工但缺合格时间的 `completion_time_unknown`。未完工且未超期的为 `pending_inspection` 或 `open`。`delivery.overdue_open` 只数到该时点仍未完工的超期工单，`inserted_open_quantity` 只数仍未完工的插单。班次合格量、达成率、分时段产量和 `delivery.completed_late` 仍只数本班次窗口内合格的工单，因此逐单为 `completed_late` 的数量可能多于 `delivery.completed_late`。
 
-查询参数为 `line`、`shift`、`local_date`，可选 `plan_as_of_minute`、`limit`、`offset` 和 `hourly_plan_assumption`。计划量取冻结班次需求。合格量统计班次窗内已提交的合格完工。待检量为已完工且尚未通过或报废的数量，包含已进入终检、检验尚未给出通过或报废的工单。仍在加工或装配的数量不计入待检。达成率为合格量除以计划量；计划量为零时达成率为 null，合格量仍返回实测值。差额为计划量减合格量。
+查询参数为 `line`、`shift`、`local_date`，可选 `plan_as_of`、`limit`、`offset` 和 `hourly_plan_assumption`。计划量取冻结班次需求。合格量统计班次窗内已提交的合格完工。待检量为已完工且尚未通过或报废的数量，包含已进入终检、检验尚未给出通过或报废的工单。仍在加工或装配的数量不计入待检。达成率为合格量除以计划量；计划量为零时达成率为 null，合格量仍返回实测值。差额为计划量减合格量。
 
 现有登记只有整班计划。小时桶默认 `planned_quantity` 为 null，`hourly_plan_basis` 为 `shift_total_only`。调用方传入 `"hourly_plan_assumption":"linear"` 时，按已排分钟线性分摊，并标明 `linear_assumption`。可用分钟取该班次已排分钟；需求标准分钟在已登记节拍或人工工时时给出。
 
-`plan_as_of_minute` 选择该时点有效的交期快照。改期后仍可用较早时点复算原计划。未完成逾期与已完工迟交分开计数。工单按冻结路线从后向前取首个已登记产线的工位，优先实际指派工位。共享终检或装配工位未登记产线时继续向前查找。仅本线工单进入汇总和分页，指定工单时再取交集。待检按装配完工分钟进入班次窗，含起点、不含终点，且不得晚于提交分钟。范围依据见 `scope.order_line_basis` 与 `scope.pending_window_basis`。未下达且无路线的计划占位不参与统计。缺少已下达工单的产线依据或待检完工分钟时返回 `WORLD_UNAVAILABLE`。客户 OTIF 需要订单行、承诺日期、足量交付和签收依据；当前证据不足时 `otif` 为 null，`otif_status` 为 `unavailable`。
+`plan_as_of` 选择该时点有效的交期快照。改期后仍可用较早时点复算原计划。未完成逾期与已完工迟交分开计数。工单按冻结路线从后向前取首个已登记产线的工位，优先实际指派工位。共享终检或装配工位未登记产线时继续向前查找。仅本线工单进入汇总和分页，指定工单时再取交集。待检按装配完工分钟进入班次窗，含起点、不含终点，且不得晚于提交分钟。范围依据见 `scope.order_line_basis` 与 `scope.pending_window_basis`。未下达且无路线的计划占位不参与统计。缺少已下达工单的产线依据或待检完工分钟时返回 `WORLD_UNAVAILABLE`。客户 OTIF 需要订单行、承诺日期、足量交付和签收依据；当前证据不足时 `otif` 为 null，`otif_status` 为 `unavailable`。
 
 未开启开关时，直接调用返回 `UNSUPPORTED_CAPABILITY`。开启后缺少班次计划或产品登记时，发现为 `not_connected` / `source_lacks_capability`，直调同样拒绝。找不到产线、班次和日期组合时返回 `NOT_VISIBLE`。查询不推进运行时钟或事件游标。桌面可用 `buckets` 画计划实绩曲线，用 `capacity.load_rate` 表示负荷，用 `orders` 下钻到工单；`clues` 只列出关联记录类型，不把线索写成根因。
 
@@ -545,7 +561,7 @@ python3 -B scripts/customer_files.py --binding mes.json remove --id stops
 
 ## 班次产能快照
 
-在按站点和唯一运行绑定的 `mes-world` 连接上，有已登记班次产能计划时，`world.describe` 会启用 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@1"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 包含快照和 `time_base: "run_virtual_minute"`，`as_of` 为运行的最新已提交时刻。绑定运行有产能计划但找不到请求的产线、班次和日期组合时，返回 `NOT_VISIBLE`。运行未登记任何班次计划时，卡片显示 `not_connected`。
+在按站点和唯一运行绑定的 `mes-world` 连接上，有已登记班次产能计划时，`world.describe` 会启用 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@2"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 包含快照，`as_of` 为运行的最新已提交时刻。绑定运行有产能计划但找不到请求的产线、班次和日期组合时，返回 `NOT_VISIBLE`。运行未登记任何班次计划时，卡片显示 `not_connected`。
 
 部署方通过已有 `register-scenario` 入口登记或发布新的场景版本，在 `analysis_plan.shift_capacity` 写入每条产线和日期的班次计划。场景拓扑须把工位归入产线。用受信生产连接通过已有 `create_item` 登记计划引用的产品及 `base_unit`，如 `each`。设备节拍记录使用同一单位。旧运行继续使用各自的冻结设置与场景版本。
 
@@ -633,7 +649,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 
 ### 桌面分页与换源
 
-mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻结窗口内有效。续页回传首读 data.business_cursor 为 at_business_cursor、data.committed_minute 为 at_committed_minute。INVALID_CURSOR 时丢弃已拼接页面并重新发现。比较 time_context.timeline_version、coverage.consistency_token、business_as_of 和水位类型，任一缺失或不符均停止拼接。offset 本身不标识来源，换源必须清空分页缓存。订阅 cursor 绑定运行，不可当业务游标使用。历史证据仍属于原绑定。captured_at 记录每次采集，不能替代业务截止。live 表示可重读，run_virtual_minute 仍按模拟时间推进。
+mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻结窗口内有效。续页回传首读 data.business_cursor 为 at_business_cursor、data.snapshot_time 为 at_snapshot_time。INVALID_CURSOR 时丢弃已拼接页面并重新发现。比较 time_context.timeline_version、coverage.consistency_token、business_as_of 和水位类型，任一缺失或不符均停止拼接。offset 本身不标识来源，换源必须清空分页缓存。订阅 cursor 绑定运行，不可当业务游标使用。历史证据仍属于原绑定。captured_at 记录每次采集，不能替代业务截止。live 表示可重读，run_virtual_minute 仍按模拟时间推进。
 
 SPC 属性图分页（#477、#516）
 

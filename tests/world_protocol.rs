@@ -700,12 +700,12 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     )
     .await;
     assert_eq!(delay["ok"], true, "{delay}");
-    assert_eq!(delay["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(delay["time_base"], "rfc3339");
+    assert!(delay["data"].get("time_base").is_none());
     assert_eq!(
-        delay["data"]["evidence"]["due"]["production"]["deadline_minute"],
-        0
+        delay["data"]["evidence"]["due"]["production"]["deadline"],
+        "2026-03-08T00:00:00-08:00"
     );
-    assert!(delay["data"]["evidence"]["due"]["production"]["deadline"].is_null());
     assert_eq!(
         delay["data"]["evidence"]["stop_evidence_status"],
         "unavailable"
@@ -743,8 +743,8 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
 
     let order = "mes.work_order.read_plan";
     assert_eq!(
-        named_query(&world, order, json!({"work_order":"WO-1"})).await["data"]["due_minute"],
-        0
+        named_query(&world, order, json!({"work_order":"WO-1"})).await["data"]["due_at"],
+        "2026-03-08T00:00:00-08:00"
     );
     let advanced = call(
         &operator,
@@ -758,7 +758,7 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     assert_eq!(
         plan["data"],
         json!({"work_order":"WO-1","planned_quantity":10,"priority":0,
-        "quantity_unit":"件","due_minute":60,"time_base":"run_virtual_minute"})
+        "quantity_unit":"件","due_at":"2026-03-08T01:00:00-08:00"})
     );
     let delay_after = named_query(
         &world,
@@ -766,20 +766,29 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
         json!({"reference":found["data"]["reference"]}),
     )
     .await;
-    assert_eq!(delay_after["data"]["time_base"], "run_virtual_minute");
+    assert_eq!(delay_after["time_context"]["committed_minute"], 1);
     assert_eq!(
-        delay_after["data"]["evidence"]["due"]["production"]["deadline_minute"],
-        60
+        delay_after["data"]["evidence"]["due"]["production"]["deadline"],
+        "2026-03-08T01:00:00-08:00"
     );
     assert_eq!(delay_after["data"]["evidence"]["due"]["outcome"], "open");
     assert_eq!(delay_after["data"]["evidence"]["late_seconds"], 0);
-    assert_eq!(delay_after["data"]["committed_minute"], 1);
     assert_eq!(
-        named_query(&world, order, json!({"work_order":"WO-1","at_minute":0})).await["data"]["due_minute"],
-        0
+        delay_after["data"]["snapshot_time"],
+        "2026-03-08T00:01:00-08:00"
+    );
+    assert_eq!(
+        named_query(
+            &world,
+            order,
+            json!({"work_order":"WO-1","at":"2026-03-08T08:00:00Z"})
+        )
+        .await["data"]["due_at"],
+        "2026-03-08T00:00:00-08:00"
     );
     for args in [
-        json!({"work_order":"WO-1","at_minute":2}),
+        json!({"work_order":"WO-1","at":"2026-03-08T08:02:00Z"}),
+        json!({"work_order":"WO-1","at_minute":0}),
         json!({"work_order":"WO-1","run_id":"another-run"}),
         json!({"work_order":"WO-1","site":"SITE-B"}),
     ] {
@@ -820,10 +829,13 @@ async fn world_analysis_card_keeps_queries_scoped_to_a_frozen_production_run() {
     .await;
     assert_eq!(calendar["data"]["timezone"], "America/Vancouver");
     // Spring-forward night: midnight to 06:00 local spans 300 elapsed minutes.
-    assert_eq!(calendar["data"]["shift_windows"][0]["end_minute"], 300);
+    assert_eq!(
+        calendar["data"]["shift_windows"][0]["end_at"],
+        "2026-03-08T06:00:00-07:00"
+    );
     assert_eq!(
         calendar["data"]["planned_stop_windows"],
-        json!([{"start_minute":10,"end_minute":25}])
+        json!([{"start_at":"2026-03-08T00:10:00-08:00","end_at":"2026-03-08T00:25:00-08:00"}])
     );
     let empty_stops = named_query(
         &world,

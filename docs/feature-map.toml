@@ -2592,3 +2592,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_78_energy_efficiency_keeps_default_card_and_read_only_scope" }
+
+[[case]]
+id = "P25-93"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_93_bound_world_publishes_instants_instead_of_run_minutes" }

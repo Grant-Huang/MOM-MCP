@@ -2,6 +2,7 @@
 
 mod analysis;
 mod fields;
+pub mod instants;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,6 +56,7 @@ pub const QUALITY_SPC_CONTRACT: &str = "quality_spc@1";
 pub const ENERGY_EFFICIENCY_LABEL: &str = "读取窗口能耗、峰值负荷和单位良品消耗";
 pub const ENERGY_EFFICIENCY: &str = "mes.equipment.read_energy_efficiency";
 pub const ENERGY_EFFICIENCY_CONTRACT: &str = "energy_efficiency@1";
+pub const INVENTORY_CYCLE_COUNT: &str = "mes.warehouse.read_inventory_cycle_count";
 pub const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
 pub const RUN_TIME_BASE: &str = "run_virtual_minute";
 
@@ -189,7 +191,7 @@ pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
             produces: None,
         },
         DesktopOperation {
-            id: "mes.warehouse.read_inventory_cycle_count",
+            id: INVENTORY_CYCLE_COUNT,
             tool: "read_inventory_cycle_count",
             label: "读取盘点差异",
             domain: Warehouse,
@@ -672,12 +674,7 @@ pub fn extend_run_card(
                 ),
                 field("items[].product", "string", "计划产品编号", false),
                 field("items[].plan_quantity", "number", "冻结班次计划量", false),
-                field(
-                    "items[].start_minute",
-                    "integer",
-                    "班次开始的运行分钟",
-                    false
-                ),
+                field("items[].start_minute", "integer", "班次开始时刻", false),
                 field("items[].end_minute", "integer", "班次结束的运行分钟", false),
                 field(
                     "items[].status",
@@ -910,12 +907,7 @@ pub fn extend_run_card(
                 {"name":"offset","type":"integer","required":false,"min_value":0}
             ]),
             json!([
-                field(
-                    "series",
-                    "array",
-                    "按提交分钟排列的工艺采样，缺采不插值",
-                    false
-                ),
+                field("series", "array", "按时间排列的工艺采样，缺采不插值", false),
                 field("peak", "number", "窗口内保留的短时峰值", true),
                 field(
                     "missing_intervals",
@@ -1134,7 +1126,7 @@ pub fn extend_run_card(
                 field(
                     "committed_minute",
                     "integer",
-                    "运行已提交水位，按虚拟分钟计",
+                    "本次读数所在截面的业务时刻",
                     false
                 )
             ]),
@@ -1168,13 +1160,13 @@ pub fn extend_run_card(
                 field(
                     "evidence",
                     "object",
-                    "迟交证据。时间以运行虚拟分钟计；stops 为 null 表示工单停工史不可用",
+                    "迟交证据。stops 为 null 表示工单停工史不可用",
                     false
                 ),
                 field(
                     "evidence.due.production.deadline_minute",
                     "integer",
-                    "有效交期，按运行虚拟分钟计",
+                    "有效交期",
                     true
                 ),
                 field(
@@ -1233,7 +1225,7 @@ pub fn extend_run_card(
                     field("planned_quantity", "integer", "计划生产数量", false),
                     field("quantity_unit", "string", "计划数量单位", false),
                     field("priority", "integer", "当前已提交优先级", false),
-                    field("due_minute", "integer", "有效交期，按运行虚拟分钟计", true),
+                    field("due_minute", "integer", "有效交期", true),
                     field(
                         "time_base",
                         "string",
@@ -1282,16 +1274,11 @@ pub fn extend_run_card(
                 json!([
                     field("equipment_id", "string", "设备编号", false),
                     field("timezone", "string", "冻结站点时区", false),
-                    field(
-                        "shift_windows",
-                        "array",
-                        "当地日期内的班次窗口，按运行分钟计",
-                        false
-                    ),
+                    field("shift_windows", "array", "当地日期内的班次窗口", false),
                     field(
                         "planned_stop_windows",
                         "array",
-                        "当地日期内的计划停机窗口，按运行分钟计",
+                        "当地日期内的计划停机窗口",
                         true
                     )
                 ]),

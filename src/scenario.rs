@@ -1695,7 +1695,7 @@ impl Scenarios {
     }
 
     // Startup diagnostics stay on the launcher side. Dispatch still masks site mismatches.
-    pub(crate) fn check_world_binding(&self, run: &str) -> anyhow::Result<Option<String>> {
+    pub(crate) fn check_world_binding(&self, run: &str) -> anyhow::Result<Option<RunSettings>> {
         let snapshot: Option<Option<String>> = self
             .connect()?
             .query_row(
@@ -1717,7 +1717,7 @@ impl Scenarios {
                 source.site.id() == settings.site(),
                 "Cannot bind the world to the requested run: --production-site does not match the frozen site"
             );
-            return Ok(Some(settings.site().to_owned()));
+            return Ok(Some(settings));
         }
         Ok(None)
     }
