@@ -30,6 +30,10 @@ SITE = "SITE-A"
 SITE_ZONE = ZoneInfo("America/Vancouver")
 SEED = 43
 DAY = 1440
+# Pieces each daily raw-material count finds against the book: mostly none or a few. Day six is
+# short by one order's batch of ten, as if one issue had not been posted, so there is a
+# difference worth tracing.
+COUNT_VARIANCES = ["0", "-1", "0", "2", "0", "-10", "0"]
 ITEMS = ["WA-RAW", "WA-PART", "WA-HOUSING", "WA-TOOL", "WA-BEARING", "WA-PACK"]
 # Supplier deliveries post only against an active item revision.
 PURCHASED = ["WA-TOOL", "WA-BEARING", "WA-PACK"]
@@ -171,8 +175,8 @@ def definition(start, days):
     d["warehouse_plan"] = {
         "legacy_raw": raw,
         "cycle_counts": [
-            {"count_id": f"RAW-COUNT-{k + 1}", "key": raw, "minute": (k + 1) * DAY - 60, "counted": "0"}
-            for k in range(days)
+            {"count_id": f"RAW-COUNT-{k + 1}", "key": raw, "minute": (k + 1) * DAY - 60, "variance": variance}
+            for k, variance in enumerate(COUNT_VARIANCES[:days])
         ],
         "item_categories": dict(zip(ITEMS, ["raw", "finished", "finished", "tooling", "component", "packaging"])),
         "quantity_abc": {"a_through": 0.7, "b_through": 0.9},
@@ -398,6 +402,7 @@ def verify(binary):
     d["warehouse_calendar"]["receipts"]["PACK"]["minute_of_day"] = 60
     d["warehouse_calendar"]["consumptions"]["PACK-DAILY"]["minute_of_day"] = 120
     d["warehouse_calendar"]["consumptions"]["TOOL-DAILY"]["minute_of_day"] = 120  # nothing has arrived yet
+    d["warehouse_plan"]["cycle_counts"][0].update(minute=200, variance="-3")
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
         run, repairs = build(binary, folder, d, start.strftime("%Y-%m-%dT%H:%M:%SZ"), 240, progress=False)
@@ -409,6 +414,10 @@ def verify(binary):
             stock = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-PACK"})
             tools = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-TOOL"})
             stream = query(call, "mes.lean.read_value_stream", {})["data"]
+            counts = query(call, "mes.warehouse.read_inventory_cycle_count", {})["data"]["items"]
+        require(len(counts) == 1 and counts[0]["order_status"] == "frozen", counts)
+        book, counted = int(counts[0]["book"]), int(counts[0]["counted"])
+        require(book > 3 and counted == book - 3 and counts[0]["physical_variance"] == "-3", counts)
         # Every order in the sample carries a product. Four hours may still pass without a housing.
         families = stream["product_families"]
         require(len(families) == 2 and "product_family" not in stream["gaps"], stream["gaps"])

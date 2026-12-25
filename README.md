@@ -83,7 +83,7 @@ python3 scripts/start_mom_mcp.py \
 绑定运行可另开 `--world-energy-efficiency`，只读查询窗口电量、峰值负荷、父子表合计、单位良品消耗和成本边界。采样已记录活动时，回包分列运行、待机、停机和未分摊电量，四项合计等于窗口电量。父子表不重复累计。无合格产出或窗口与产出范围不一致时单耗为 null。缺价表时成本为 null。默认 28 项卡片保持不变。 [能耗验收 P25-78](docs/acceptance/P25.md#能耗峰值负荷与单位良品消耗)
 
 绑定运行可另开 `--world-lot-genealogy`，只读查询批次上下游、受影响工单和来料不合格件。读取先定位目标批次，再按节点上限分页，并返回去重后的总边数；末页游标为 null。检验未完成或不是全检时，PPM 保持不可算。抽样或未检批次只报告收货批量，样本分母未知时不推全批。拆分再合批、返工回路和未冲销的工序退料按已提交事实成边。退料边编号使用 `return-` 前缀，并返回退料凭证、入账库位和发生分钟。退料后再移库不改写该库位。分页不重复，冲销后从有效谱系消失，跨站点绑定失败时不返回对端批次身份。缺少退料台账，或旧库只补建了空退料表时标明缺口，不报成零退料。预热快照保存并恢复退料记账标记。缺发运记录时不把批次标为已交付。默认 28 项卡片保持不变。 [批次谱系验收 P25-74](docs/acceptance/P25.md#批次谱系与来料绩效)
-绑定运行可另开 `--world-quality-spc`，只读查询控制图、过程能力和改善前后同口径对比。规格限与控制限分列；样本不足、零方差、混合规格、跨窗规格变更、失稳或测量系统不可信时不发布合格认证。跨窗规格变更不改冻结控制限。属性图按检验批次给出 p、np、c、u 的逐点值。样本量变化时 p、u 按该点样本量计算控制限，np、c 不发布固定控制限。默认 28 项卡片保持不变。 [过程能力验收 P25-75](docs/acceptance/P25.md#控制图过程能力与同口径对比)
+绑定运行可另开 `--world-quality-spc`，只读查询控制图、过程能力和改善前后同口径对比。规格限与控制限分列；样本不足、零方差、混合规格、跨窗规格变更、失稳或测量系统不可信时不发布合格认证。跨窗规格变更不改冻结控制限。窗口之前最近一次合格的量具研究仍可使用，末尾未满的子组不参与组内波动和控制图，两者都在回包中注明。属性图按检验批次给出 p、np、c、u 的逐点值。样本量变化时 p、u 按该点样本量计算控制限，np、c 不发布固定控制限。默认 28 项卡片保持不变。 [过程能力验收 P25-75](docs/acceptance/P25.md#控制图过程能力与同口径对比)
 
 外部 MCP client 搭五套分析桌面的连接方式、工具矩阵与 `gaps` 处理见 [外部分析桌面 MCP 对接指南](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md)。`--world-execute` 下管理者只读回包带与 `world.query` 同形的 World Protocol 信封（`as_of` 为 RFC3339 字符串，不用整数分钟）。AgentPod 从 `world-adapter` 的运行绑定读取。 [信封约定](docs/WORLD_PROTOCOL.md#受信执行通道的管理者读回包) · [P25-52](docs/acceptance/P25.md#受信执行管理者读信封)
 
@@ -243,11 +243,11 @@ python3 -B scripts/run_recent_week.py extend --output /srv/mom-mcp/recent-week -
 python3 -B scripts/run_recent_week.py verify
 ```
 
-`prepare` 在五域模板上增加故障与维修、换型、短停、检验缺陷、采购到货、盘点、班次计划和用电，并打开全部 39 项读取。引擎逐分钟提交，七天约需 20 到 50 分钟，视机器负载而定。设备故障后不会自行恢复，脚本以监督连接读取停机事件并派出维修。`extend` 可在来源和桌面保持运行时继续推进。`verify` 用固定起点短跑，核对故障、派工、维修和恢复生产。脚本不启动也不发布服务，数据均为模拟。
+`prepare` 在五域模板上增加故障与维修、换型、短停、检验缺陷、采购到货、盘点、班次计划和用电，并打开全部 39 项读取。引擎逐分钟提交，七天约需 20 到 50 分钟，视机器负载而定。设备故障后不会自行恢复，脚本以监督连接读取停机事件并派出维修。`extend` 可在来源和桌面保持运行时继续推进。原料盘点按与账面的差异登记，七次中四次相符、两次差一两件，第六天少一批 10 件供追查。`verify` 用固定起点短跑，核对故障、派工、维修、恢复生产和盘点差异。脚本不启动也不发布服务，数据均为模拟。
 
 `world.describe` 在这 18 项和班次产能上附带可选的 `analysis` 说明，契约为 `analysis_read@1`。说明包含业务问题、必需参数、输出路径、证据条件和分页终止，并标明单项读取不是完整分析。旧客户端可以忽略该字段。用 `python3 -B scripts/check_analysis_read_contract.py` 核对真实回包。脱敏样例见 [fixtures/analysis-read-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/analysis-read-samples.json)。
 
-部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差，并用 `mes.production.list_shift_plans` 列出可读的产线、班次和日期。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。待检量包含已完工并进入终检、尚未通过或报废的数量。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
+部署方在 `mes-world` 上增加 `--world-shift-attainment` 后，可读取已登记班次的计划达成、小时进度、产能负荷和交付偏差，并用 `mes.production.list_shift_plans` 列出可读的产线、班次和日期。默认卡片仍为 28 项。整班计划不会被写成小时计划；只有调用方声明 `hourly_plan_assumption: "linear"` 时才按线性假设分摊。待检量包含已完工并进入终检、尚未通过或报废的数量。超期未完只数到已提交分钟仍未完工的工单，班次外已完工和已报废的不计入。缺少订单行和签收依据时不计算客户 OTIF。读取不推进运行。验收见 [P25-68](docs/acceptance/P25.md#班次达成与交付偏差)。
 
 只读接入按发现、最小查询和既有错误码分类。服务端不自动重试。用 `python3 -B scripts/check_read_reliability.py` 复跑成功、空集、缺证据、拒绝、未授权、离线、超时和恢复。脱敏样例见 [fixtures/read-reliability-samples.json](https://github.com/Grant-Huang/MOM-MCP/blob/master/fixtures/read-reliability-samples.json)。
 

@@ -233,7 +233,52 @@ fn subgroups(points: &[Point]) -> BTreeMap<u64, Vec<f64>> {
     groups
 }
 
+/// Drop an unfinished subgroup at the end of a window and report how many samples it held.
+/// `size` is the expected subgroup size. Without it, at least two equal subgroups must
+/// establish the size; other unequal subgroups are left for the caller to refuse.
+fn without_incomplete_tail(points: &[Point], size: Option<usize>) -> (Vec<Point>, usize) {
+    let unchanged = || (points.to_vec(), 0);
+    if points.iter().any(|point| point.subgroup.is_none()) {
+        return unchanged();
+    }
+    let mut groups = subgroups(points);
+    let Some((tail, values)) = groups.pop_last() else {
+        return unchanged();
+    };
+    let size = size.or_else(|| {
+        let sizes: BTreeSet<_> = groups.values().map(Vec::len).collect();
+        (groups.len() >= 2 && sizes.len() == 1).then(|| sizes.into_iter().next().unwrap())
+    });
+    if size.is_none_or(|size| values.len() >= size) {
+        return unchanged();
+    }
+    let kept = points
+        .iter()
+        .filter(|point| point.subgroup != Some(tail))
+        .cloned()
+        .collect();
+    (kept, values.len())
+}
+
+/// Size shared by every registered subgroup, if there is one.
+fn uniform_size(points: &[Point]) -> Option<usize> {
+    if points.iter().any(|point| point.subgroup.is_none()) {
+        return None;
+    }
+    let sizes: BTreeSet<_> = subgroups(points).values().map(Vec::len).collect();
+    (sizes.len() == 1).then(|| sizes.into_iter().next().unwrap())
+}
+
 fn chart(points: &[Point], baseline: &[Point]) -> Value {
+    let (baseline, baseline_excluded) = without_incomplete_tail(baseline, None);
+    let (points, excluded) = without_incomplete_tail(points, uniform_size(&baseline));
+    let mut result = complete_chart(&points, &baseline);
+    result["excluded_tail_samples"] = json!(excluded);
+    result["baseline_excluded_tail_samples"] = json!(baseline_excluded);
+    result
+}
+
+fn complete_chart(points: &[Point], baseline: &[Point]) -> Value {
     let characteristics: BTreeSet<_> = baseline
         .iter()
         .chain(points)
@@ -752,7 +797,8 @@ fn spec_of(points: &[Point]) -> (Option<f64>, Option<f64>, bool) {
     (lower, upper, mixed)
 }
 
-fn capability_from(points: &[Point], baseline: &[Point], msa_trusted: bool) -> Value {
+fn capability_from(points: &[Point], baseline: &[Point], study: Option<&Value>) -> Value {
+    let msa_trusted = study.is_some();
     let mut limitations = Vec::new();
     if points.len() < 2 || baseline.len() < 2 {
         limitations.push("sample_insufficient");
@@ -780,13 +826,16 @@ fn capability_from(points: &[Point], baseline: &[Point], msa_trusted: bool) -> V
         limitations.push("measurement_system_untrusted");
     }
     let values: Vec<f64> = points.iter().map(|point| point.value).collect();
-    let baseline_values: Vec<f64> = baseline.iter().map(|point| point.value).collect();
+    // Only the within-subgroup spread needs complete subgroups; mean and overall sigma
+    // keep every sample.
+    let (complete, baseline_excluded) = without_incomplete_tail(baseline, None);
+    let baseline_values: Vec<f64> = complete.iter().map(|point| point.value).collect();
     let mean = mean(&values);
     let overall = sample_sigma(&values);
-    let groups = subgroups(baseline);
+    let groups = subgroups(&complete);
     let sizes: BTreeSet<_> = groups.values().map(Vec::len).collect();
     let within = if (sizes.len() == 1 && sizes.contains(&1))
-        || baseline.iter().all(|point| point.subgroup.is_none())
+        || complete.iter().all(|point| point.subgroup.is_none())
     {
         let ranges: Vec<f64> = baseline_values
             .windows(2)
@@ -854,6 +903,8 @@ fn capability_from(points: &[Point], baseline: &[Point], msa_trusted: bool) -> V
         }
     }
     result["limitations"] = json!(limitations);
+    result["measurement_study"] = json!(study);
+    result["baseline_excluded_tail_samples"] = json!(baseline_excluded);
     result["specification_limits_are_not_control_limits"] = json!(true);
     result
 }
@@ -991,9 +1042,9 @@ pub(crate) fn compose(
     }
     let (points, measurements) = load_points(events, from, to, selection);
     let (baseline_points, _) = load_points(events, baseline_from, baseline_to, selection);
-    let msa_trusted = measurements["msa"]["eligible"] == true;
+    let study = crate::quality_measurements::supporting_study(events, from, to);
     let chart = chart(&points, &baseline_points);
-    let capability = capability_from(&points, &baseline_points, msa_trusted);
+    let capability = capability_from(&points, &baseline_points, study.as_ref());
     let mut gaps = Vec::new();
     if measurements["measurement_count"].is_null() {
         gaps.push("continuous_measurement");
@@ -1132,6 +1183,114 @@ mod tests {
         assert_ne!(points[0].unit, points[2].unit);
     }
 
+    /// `count` samples in subgroups of five, starting at subgroup 1, one per minute.
+    fn grouped(count: u64) -> Vec<Point> {
+        (0..count)
+            .map(|i| point(i + 1, 10.0 + (i * 7 % 5) as f64, Some(i / 5 + 1)))
+            .collect()
+    }
+
+    #[test]
+    fn incomplete_last_subgroup_is_excluded_and_disclosed() {
+        let study = json!({"minute": 0});
+        let full = grouped(15);
+        let open = grouped(17);
+        let reference = capability_from(&full, &full, Some(&study));
+        let result = capability_from(&open, &open, Some(&study));
+        assert_eq!(result["status"], "computed", "{result}");
+        assert_eq!(result["within_sigma"], reference["within_sigma"]);
+        assert_eq!(result["baseline_excluded_tail_samples"], 2);
+        assert_eq!(reference["baseline_excluded_tail_samples"], 0);
+        // Overall spread still uses all 17 samples.
+        let values: Vec<f64> = open.iter().map(|point| point.value).collect();
+        assert_eq!(result["overall_sigma"], json!(sample_sigma(&values)));
+
+        let (reference, result) = (chart(&full, &full), chart(&open, &open));
+        assert_eq!(result["points"], reference["points"]);
+        assert_eq!(result["points"].as_array().unwrap().len(), 3);
+        assert_eq!(result["ucl"], reference["ucl"]);
+        assert_eq!(result["excluded_tail_samples"], 2);
+        assert_eq!(result["limitations"], json!([]));
+
+        // A monitored window is held to the frozen baseline's subgroup size.
+        let monitor = chart(&open[10..], &full);
+        assert_eq!(monitor["points"].as_array().unwrap().len(), 1);
+        assert_eq!(monitor["excluded_tail_samples"], 2);
+        assert_eq!(monitor["baseline_excluded_tail_samples"], 0);
+    }
+
+    #[test]
+    fn unequal_subgroups_before_the_end_stay_refused() {
+        let study = json!({"minute": 0});
+        let mut gap = grouped(20);
+        gap.remove(7);
+        let mut gap_and_tail = grouped(22);
+        gap_and_tail.remove(7);
+        // One complete subgroup does not establish the size.
+        for points in [gap, gap_and_tail, grouped(7)] {
+            assert_eq!(
+                chart(&points, &points)["limitations"][0],
+                "variable_subgroup"
+            );
+            let result = capability_from(&points, &points, Some(&study));
+            assert_eq!(result["status"], "within_sigma_unavailable", "{result}");
+            assert_eq!(result["baseline_excluded_tail_samples"], 0);
+        }
+    }
+
+    #[test]
+    fn earlier_gauge_study_supports_a_later_specification_window() {
+        let plan = |calibrated| crate::quality_facts::sampling::Plan {
+            seed: 42,
+            disturbed_start: false,
+            calibrated,
+            missing_trial: false,
+            recurring_causes: Vec::new(),
+        };
+        let good = plan(true);
+        // Samples 71 to 100, so revision 2 starts at minute 81 with a new subgroup.
+        let mut events: Vec<Event> = (71..=100)
+            .map(|n| {
+                let mut event = inspection(n, &format!("WO-{n}"), 1, "pass", 0);
+                event.payload["measurement"] = good.measure(n, None).evidence;
+                event
+            })
+            .collect();
+        let mut selection = spc_selection();
+        selection.baseline_from_minute = None;
+        selection.baseline_to_minute = None;
+        selection.characteristic = Some("height".into());
+        let read = |events: &[Event], from, to| compose(events, from, to, 100, &selection);
+
+        let without = read(&events, 81, 101)["capability"].clone();
+        assert_eq!(
+            without["limitations"],
+            json!(["measurement_system_untrusted"])
+        );
+        assert!(without["measurement_study"].is_null());
+
+        events[1].payload["gauge_study"] = good.study();
+        let current = read(&events, 81, 101)["capability"].clone();
+        assert_eq!(current["status"], "computed", "{current}");
+        assert_eq!(current["cpk"], without["cpk"]);
+        assert_eq!(
+            current["measurement_study"],
+            json!({"minute": 72, "characteristic": "diameter", "in_window": false,
+                "later_ineligible_minute": null})
+        );
+        // The window still may not mix revisions, and a later study cannot vouch backwards.
+        assert_eq!(
+            read(&events, 76, 101)["capability"]["status"],
+            "mixed_specifications"
+        );
+        assert!(read(&events, 71, 72)["capability"]["measurement_study"].is_null());
+
+        events[15].payload["gauge_study"] = plan(false).study();
+        let disclosed = read(&events, 81, 101)["capability"]["measurement_study"].clone();
+        assert_eq!(disclosed["minute"], 72);
+        assert_eq!(disclosed["later_ineligible_minute"], 86);
+    }
+
     #[test]
     fn monitor_window_mix_or_spec_change_refuses_capability() {
         let mut baseline = vec![point(1, 10.0, None), point(2, 12.0, None)];
@@ -1139,7 +1298,7 @@ mod tests {
         let mut mixed_monitor = vec![point(4, 11.0, None), point(5, 11.5, None)];
         mixed_monitor[1].spec_revision = Some(2);
         mixed_monitor[1].upper = Some(20.0);
-        let mixed = capability_from(&mixed_monitor, &baseline, true);
+        let mixed = capability_from(&mixed_monitor, &baseline, Some(&json!({})));
         assert!(mixed["cp"].is_null());
         assert_eq!(mixed["status"], "mixed_specifications");
         let mut changed = vec![point(6, 11.0, None), point(7, 12.0, None)];
@@ -1147,7 +1306,7 @@ mod tests {
             item.spec_revision = Some(2);
             item.upper = Some(20.0);
         }
-        let refused = capability_from(&changed, &baseline, true);
+        let refused = capability_from(&changed, &baseline, Some(&json!({})));
         assert!(refused["cpk"].is_null());
         assert_eq!(refused["status"], "specification_changed");
         let later = chart(&changed, &baseline);
@@ -1155,7 +1314,7 @@ mod tests {
         assert_eq!(frozen["ucl"], later["ucl"]);
         assert_eq!(frozen["lcl"], later["lcl"]);
         baseline[1].characteristic = "length".into();
-        let chars = capability_from(&changed, &baseline, true);
+        let chars = capability_from(&changed, &baseline, Some(&json!({})));
         assert_eq!(chars["status"], "mixed_characteristics");
     }
 
