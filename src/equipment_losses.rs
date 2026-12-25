@@ -87,10 +87,11 @@ pub(crate) fn compose_device(
         (Some(planned), Some(operating)) => Some(planned.saturating_sub(operating)),
         _ => None,
     };
-    let classified = [fault, repair, changeover, planned_stop]
-        .into_iter()
-        .flatten()
-        .sum::<u64>();
+    // Planned time already leaves out planned stops, so they are not part of the loss.
+    // Only faults, repairs and changeovers inside planned time explain it.
+    let classified = item["states"]["classified_in_plan_minutes"]
+        .as_u64()
+        .unwrap_or_else(|| [fault, repair, changeover].into_iter().flatten().sum());
     let residual = availability_loss.map(|loss| loss.saturating_sub(classified.min(loss)));
     let faults = item["reliability"]["faults"]
         .as_array()
@@ -429,6 +430,12 @@ mod tests {
         assert_eq!(below["oee"], 0.684);
         assert_eq!(below["planned_fault_overlap_minutes"], 2);
         assert_eq!(below["losses"]["micro_stop"]["minutes"], 2);
+        // Two fault minutes fall inside the planned stop; three explain the ten lost minutes.
+        let mut in_plan = item.clone();
+        in_plan["states"]["classified_in_plan_minutes"] = json!(3);
+        let split = compose_device(&in_plan, 0, 100, None, None);
+        assert_eq!(split["classified_stop_minutes"], 3);
+        assert_eq!(split["losses"]["unallocated_minutes"], 7);
         let above = compose_device(&item, 0, 100, Some(1), Some("v1"));
         assert!(above["losses"]["micro_stop"]["minutes"].is_null());
         assert_eq!(below["recovered"][0]["repair_labor_minutes"], Value::Null);

@@ -4,7 +4,6 @@ pub(crate) mod offline_preheat;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -3472,7 +3471,7 @@ impl Scenarios {
                     crate::run_control::project_target(&tx, run, &mut context)?;
                 }
                 data["time_context"] = context;
-                crate::equipment_analysis::hide_standard_time_parts(data);
+                crate::equipment_analysis::hide_loss_inputs(data);
             }
             Ok::<_, anyhow::Error>(result)
         };
@@ -6020,7 +6019,7 @@ mod lock_tests {
             let connection = Connection::open(db).unwrap();
             connection.execute_batch("BEGIN IMMEDIATE").unwrap();
             locked.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(3000));
+            std::thread::sleep(std::time::Duration::from_millis(3000));
             connection.execute_batch("COMMIT").unwrap();
         });
         ready.recv().unwrap();

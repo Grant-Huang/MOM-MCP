@@ -30,7 +30,8 @@ pub(crate) fn is_read(name: &str) -> bool {
     matches!(name, OVERVIEW | INTERVALS)
 }
 
-pub(crate) fn hide_standard_time_parts(data: &mut Value) {
+/// Removes the inputs that only the loss read uses, so the public overview is unchanged.
+pub(crate) fn hide_loss_inputs(data: &mut Value) {
     for key in ["items", "groups"] {
         let Some(rows) = data.get_mut(key).and_then(Value::as_array_mut) else {
             continue;
@@ -38,6 +39,9 @@ pub(crate) fn hide_standard_time_parts(data: &mut Value) {
         for row in rows {
             if let Some(efficiency) = row.get_mut("efficiency").and_then(Value::as_object_mut) {
                 efficiency.remove("standard_time_parts");
+            }
+            if let Some(states) = row.get_mut("states").and_then(Value::as_object_mut) {
+                states.remove("classified_in_plan_minutes");
             }
         }
     }
@@ -757,6 +761,7 @@ impl Run<'_> {
                 STATES.iter().map(|&state| (state, 0)).collect();
             let mut unknown = 0;
             let mut operating_in_plan = 0;
+            let mut classified_in_plan = 0;
             for segment in &segments {
                 let start = segment.start.max(from);
                 let end = segment.end.unwrap_or(clock).min(to);
@@ -766,13 +771,20 @@ impl Run<'_> {
                 let minutes = end - start;
                 if let Some(status) = segment.status {
                     *state_minutes.get_mut(status.state).expect("known state") += minutes;
-                    if status.state == "running"
-                        && let Some(grid) = &planned_grid
-                    {
-                        operating_in_plan += grid[(start - from) as usize..(end - from) as usize]
+                    let in_plan = |grid: &Vec<bool>| {
+                        grid[(start - from) as usize..(end - from) as usize]
                             .iter()
                             .filter(|&&yes| yes)
-                            .count() as u64;
+                            .count() as u64
+                    };
+                    if let Some(grid) = &planned_grid {
+                        match status.state {
+                            "running" => operating_in_plan += in_plan(grid),
+                            "fault" | "repair" | "changeover" => {
+                                classified_in_plan += in_plan(grid);
+                            }
+                            _ => {}
+                        }
                     }
                 } else {
                     unknown += minutes;
@@ -884,7 +896,8 @@ impl Run<'_> {
                     "fault_starts":starts,"recovered_count":recovered.len(),"unrecovered":open_faults,"faults":faults,
                     "mttr_minutes":divide(Some(recovered.iter().map(|&n| n as f64).sum()), Some(recovered.len() as f64)),
                     "mtbf_minutes":mtbf,"operating_minutes":operating,"planned_fault_overlap_minutes":planned_fault_minutes},
-                "states":{"minutes":state_minutes,"share_of_observed_minutes":state_share,"unobserved_minutes":unknown},
+                "states":{"minutes":state_minutes,"share_of_observed_minutes":state_share,"unobserved_minutes":unknown,
+                    "classified_in_plan_minutes":planned.map(|_| classified_in_plan)},
                 "maintenance":{"repair_starts_by_type":repair_types,"in_progress":in_progress,"preventive_backlog":backlog},
                 "output":{"completed_quantity":completed,"quantity_during_peer_fault":during_peer_fault}}));
             let pools = [(0, None, None), (2, line, Some(center))];
