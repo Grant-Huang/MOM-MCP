@@ -422,6 +422,18 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-lot-genealogy` 后，同一说明也附在 `mes.quality.read_lot_genealogy` 上，分页字段为 `next_after_edge_id`。
 开启 `--world-shift-attainment` 后，同一说明也附在 `mes.production.read_shift_attainment` 上。该项分页字段为 `next_offset`。开启 `--world-quality-yield` 后，同一说明也附在 `mes.quality.read_yield` 上。开启 `--world-quality-measurements` 后，同一说明也附在 `mes.quality.read_measurements` 上，分页字段为 `next_offset`。开启 `--world-quality-spc` 后，同一说明也附在 `mes.quality.read_spc` 上。开启 `--world-process-series` 后，同一说明也附在 `mes.equipment.read_process_series` 上，分页字段为 `next_offset`。开启 `--world-energy-efficiency` 后，同一说明也附在 `mes.equipment.read_energy_efficiency` 上。场景登记了多个工艺采样点时，`mes.equipment.read_process_series` 的 `point_id` 在卡片上为必填，并以 `enum` 列出可选点位；只有一个采样点时可省略。
 
+## 证据包（草案，未实现）
+
+把“一次取齐数据”和“写分析”分开的契约，名称为 `evidence_pack@1`。线上格式、检查短码、错误码和时限以 AgentPod 仓库的 [docs/EVIDENCE_PACK.md](https://github.com/Grant-Huang/AgentPod/blob/main/docs/EVIDENCE_PACK.md) 为准。本节只写 MOM-MCP 要负责的部分。当前卡片不声明 `evidence`，也没有 `world.prepare_evidence` 和 `world.read_evidence`。
+
+- **取数**：按清单逐项执行已开放的命名查询，参数校验、授权和错误与直接调用 `world.query` 一致。支持分页的读取沿同一筛选条件读到末页，各页的 `consistency_token` 不同时标 `SNAPSHOT_CHANGED`。
+- **清洗与对齐**：只由代码执行并逐条记录。未映射的状态沿用[工单本体](WORK_ORDER_ONTOLOGY.md)的 `unmapped` 规则，不猜测。
+- **空结果**：只有能证明覆盖完整时才标 `EMPTY_CONFIRMED`，否则标 `EMPTY_UNPROVEN`，不当成 0。
+- **保存**：只放内存，不写库、不写日志。到期、重启、换绑定或改授权后失效，失效与不存在不作区分。
+- **边界**：读取不推进运行、不改绑定、不发布。证据包不含运行编号、种子、库路径和凭据，也不接收附件、网页或会话内容。
+
+实现前的缺口：`mes-world` 的卡片还没有来源实例标识 `source.instance`，需要先补上，否则无法区分数据来自哪个绑定。
+
 ## 班次达成与交付偏差
 
 `mom-mcp mes-world --world-shift-attainment` 在已登记 `analysis_plan.shift_capacity` 且已登记计划产品时，启用 `mes.production.read_shift_attainment`，契约为 `shift_attainment@1`。同时启用 `mes.production.list_shift_plans`（契约 `shift_plans@1`），列出能被上一项读取的产线、班次和开始日期：最近开始的在前，未开始的在后，`limit` 为 1–100（默认 50），用 `next_offset` 续页。调用方据此给用户候选值，不必让用户记编号。默认卡片和只开五域桌面的连接仍为 28 项操作。绑定 JSON 的 `desktops.shift_attainment` 与该开关同义，缺省为关闭。
