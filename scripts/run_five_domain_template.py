@@ -284,6 +284,36 @@ def check_knowledge(binary, binding):
         require(call("world.query", operation=operation, arguments={})["data"] == {"items": []}, "still published")
 
 
+def check_customer_files(binary, binding):
+    """A customer table is published beside the source, linked to its numbers and fit for a pack."""
+    operation = "mes.customer_file.stops"
+    enabled = json.loads(binding.read_text())
+    enabled["mes"].update(customer_files=str(binding.with_name("customer-files.json")), evidence=True)
+    path, table, about = (binding.with_name(name) for name in ("with-files.json", "stops.csv", "stops.json"))
+    save_json(path, enabled)
+    rows = [f"5AX-01,2026-03-08 00:{n % 60:02},{n}" for n in range(130)]
+    table.write_text("\n".join(["设备,开始,分钟", "老五轴,2026-03-08 00:10,7", "X-9,2026-03-08 00:11,3", *rows, "合计,,99"]))
+    save_json(about, {"id": "stops", "label": "停机记录", "exported_at": "2026-03-09T08:00:00-07:00", "utc_offset": "-08:00", "columns": {
+        "设备": {"name": "equipment_id", "type": "string", "meaning": "设备编号", "object": "equipment", "aliases": {"老五轴": "5AX-02"}},
+        "开始": {"name": "started_at", "type": "datetime", "meaning": "开始时间"},
+        "分钟": {"name": "minutes", "type": "number", "unit": "分钟", "meaning": "停机时长"}}})
+    script = [sys.executable, "-B", str(ROOT / "scripts/customer_files.py"), "--binding", str(path), "--binary", str(binary)]
+    subprocess.run([*script, "import", "--file", str(table), "--description", str(about)], check=True, stdout=subprocess.DEVNULL)
+    with mcp(binary, "world-adapter", "--binding", str(path)) as (call, _):
+        card = successful(call, "world.describe")["capabilities"]
+        require(operation in card["evidence"]["operations"], card["evidence"])
+        pack = call("world.prepare_evidence", items=[{"key": "f", "operation": operation, "arguments": {}}])
+        found = pack["items"][0]
+        require(found["usable"] == "limited" and found["collections"] == [{"path": "items", "count": 132}], found)
+        require(found["cleaning"] == [{"rule": "drop_total_rows", "path": "items", "removed": 1}], found)
+        require(found["mapping"]["unmapped"] == [{"field": "items.equipment_id", "values": ["X-9"]}], found)
+        require(found["checks"] == [{"code": "UNMAPPED_VALUES", "path": "items.equipment_id", "count": 1, "total": 132}], found)
+        page = call("world.read_evidence", pack_id=pack["pack_id"], evidence_id=found["evidence_id"], path="items", limit=1)
+        require(page["rows"] == [{"equipment_id": "5AX-02", "started_at": "2026-03-08T00:10:00-08:00", "minutes": 7}], page)
+        summary = call("world.read_evidence", pack_id=pack["pack_id"], evidence_id=found["evidence_id"])["data"]
+        require(summary["source_kind"] == "customer_file" and summary["exported_at"].startswith("2026-03-09"), summary)
+
+
 def check_evidence(binary, binding):
     """Evidence packs must return exactly the rows the ordinary query returns."""
     enabled = json.loads(binding.read_text())
@@ -438,6 +468,7 @@ def verify(binary, keep):
         evidence = read_matrix(binary, binding, expect_wip=True)
         prepared_evidence = check_evidence(binary, binding)
         check_knowledge(binary, binding)
+        check_customer_files(binary, binding)
         restored_binding = positive / "restored.json"
         write_binding(restored_binding, database, settings, restored, ALL_DESKTOPS)
         restored_evidence = read_matrix(binary, restored_binding, expect_wip=True)

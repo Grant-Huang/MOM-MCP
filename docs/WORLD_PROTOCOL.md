@@ -440,12 +440,12 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 | `mes.planning.read_orders` | 无 | 缺交期、缺合格完工时间 | 台账完整，可以说“没有” | `items.outcome` |
 | `mes.warehouse.read_inventory_window` | 期初或期末为空 | 无 | 不能证明没有库存 | `items.window.issued`、`items.window.closing` |
 
-其他操作返回 `UNSUPPORTED_CAPABILITY`，仍用 `world.query` 读取。新增一项前，先核对它的分页、覆盖和缺值规则，再登记到 `src/evidence.rs` 的 `READERS`。设备状态区间保留原始起止时间，可能早于窗口起点，计算时长时要按窗口截断。
+发布了[客户文件](#客户文件)时，每个文件的查询也能放进证据包。其他操作返回 `UNSUPPORTED_CAPABILITY`，仍用 `world.query` 读取。新增一项前，先核对它的分页、覆盖和缺值规则，再登记到 `src/evidence.rs` 的 `READERS`。设备状态区间保留原始起止时间，可能早于窗口起点，计算时长时要按窗口截断。
 
 - **取数**：参数校验、授权和错误与直接调用 `world.query` 一致。服务端沿同一筛选条件读到末页，最多 50 页、每页 100 行，超出标 `TRUNCATED`。清单里带 `limit`、`cursor`、`offset` 等分页参数时返回 `INVALID_ARGUMENT`。
 - **检查**：各页 `consistency_token` 不同，或来源拒绝续读时，标 `SNAPSHOT_CHANGED`，整条不可用。全部是覆盖缺口时也不可用。其余规则见上表。
 - **映射**：`mapping.version` 取卡片的映射版本。状态或交期结果出现该版本不认识的取值时，保留原值，列入 `mapping.unmapped` 并标 `UNMAPPED_VALUES`，不猜测。
-- **清洗**：目前没有清洗规则，`cleaning` 总是空数组。现有来源没有合计行和重复行，等接入真实来源、确认有需要后再加。
+- **清洗**：只有[客户文件](#客户文件)在导入时清洗，去掉的行数写进 `cleaning`。其他来源没有合计行和重复行，`cleaning` 为空数组。
 - **保存**：只放内存，不写库、不写日志，60 分钟后失效。同时最多 16 包，每包最多 4 MiB，超出返回 `EVIDENCE_LIMIT`，不提前清掉未到期的包。
 - **每次读取都重查**：先核对卡片版本，再用原参数读一行，确认操作仍开放。被拒绝时删除该包。到期、重启、被拒绝与不存在都返回 `EVIDENCE_EXPIRED`。来源暂时不可用时返回 `WORLD_UNAVAILABLE`，保留该包。
 - **边界**：读取不推进运行、不改绑定、不发布。证据包不含运行编号、种子、库路径和凭据，也不接收附件、网页或会话内容。
@@ -495,6 +495,37 @@ python3 -B scripts/confirmed_knowledge.py --binding mes.json remove --id <编号
 - 知识只是文字，不改变任何读数，也不影响口径核对状态。
 
 验收执行 `cargo test --lib knowledge`、`python3 -B scripts/test_confirmed_knowledge.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。
+
+## 客户文件
+
+客户手工导出的表格要和业务数据合并计算时，由维护者导入，作为单独的只读查询 `mes.customer_file.<id>` 发布。它与来源并列，不混入也不替代来源的任何读数。默认关闭，只支持 `run` 绑定：在绑定里加 `"customer_files": "customer-files.json"`，路径相对启动目录。
+
+```sh
+python3 -B scripts/customer_files.py draft --file stops.csv > stops.json   # 生成说明草稿，由人补全
+python3 -B scripts/customer_files.py --binding mes.json import --file stops.csv --description stops.json
+python3 -B scripts/customer_files.py --binding mes.json list
+python3 -B scripts/customer_files.py --binding mes.json remove --id stops
+```
+
+说明文件写明编号、名称、客户的导出时间，以及每一列的含义：
+
+```json
+{"id":"stops","label":"停机记录","exported_at":"2026-12-25T08:00:00+08:00","utc_offset":"+08:00","columns":{
+  "设备":{"name":"equipment_id","type":"string","meaning":"设备编号","object":"equipment","aliases":{"老五轴":"5AX-02"}},
+  "开始":{"name":"started_at","type":"datetime","meaning":"停机开始时间"},
+  "分钟":{"name":"minutes","type":"number","unit":"分钟","meaning":"停机时长"}}}
+```
+
+- **格式**：只接受 UTF-8 的 CSV，首行为列名。Excel 需先另存为“CSV UTF-8”。最多 10 个文件，每个最多 5000 行。
+- **只留写明的列**：说明里没有的列不保存，命令输出会在 `left_out` 列出。导入前去掉人名、电话等不需要的列。
+- **对应到系统编号**：`object` 可填 `equipment`（设备）或 `work_order`（工单），导入时用绑定来源的现有编号核对。`aliases` 把客户叫法对应到系统编号，写错的编号会拒绝导入。对不上的值原样保留，列入 `unmapped`，证据包标 `UNMAPPED_VALUES`，不猜测。来源的编号以后有变化，要重新导入才会再核对。
+- **清洗**：第一个非空单元格恰为“合计”“小计”“总计”“共计”或 total、subtotal、grand total 的行会去掉，行数记为 `drop_total_rows`。空白单元格按没有填写处理。重复行不处理。
+- **不猜数值**：数字列出现“42分钟”“约30”，或时间列缺时分、缺时区时，整个文件拒绝导入，并指出行号。
+- **生效**：导入和删除后要重启服务。首次启动前先执行一次 `import`；文件不存在或格式不对时，服务拒绝启动。
+- **时间**：`as_of` 是说明里填写的导出时间，由导入的人负责，程序无法核实。标签写明“客户文件”和导出时间，不称为实时。
+- **边界**：没有对应的协议工具，AgentPod 和模型都不能写入。能查询这个连接的人都能读到全部行。文件在磁盘上没有加密，由部署方控制访问。服务不替客户文件和来源做合并计算，只保证编号可以对上。
+
+验收执行 `cargo test --lib customer_files`、`python3 -B scripts/test_customer_files.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。未验证真实客户表格。
 
 ## 班次达成与交付偏差
 

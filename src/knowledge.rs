@@ -76,8 +76,8 @@ pub fn declare(card: &mut Value) {
 }
 
 /// Whether a `world.query` call asks for this operation.
-pub fn requested(arguments: Option<&Map<String, Value>>) -> bool {
-    arguments.is_some_and(|call| call.get("operation") == Some(&json!(OPERATION)))
+pub fn requested(call: &Map<String, Value>) -> bool {
+    call.get("operation") == Some(&json!(OPERATION))
 }
 
 /// Read again for every call, so an import counts without a restart.
@@ -127,7 +127,7 @@ mod tests {
         let answered = answer(stored.path(), &call(json!({})));
         assert_eq!(answered["data"]["items"], json!([item]));
         assert_eq!(answered["as_of"], "2026-12-25T01:00:00+00:00");
-        assert!(requested(Some(&call(json!({})))));
+        assert!(requested(&call(json!({}))));
         let refused = answer(stored.path(), &call(json!({"kind":"metric"})));
         assert_eq!(refused["code"], "INVALID_ARGUMENT");
     }

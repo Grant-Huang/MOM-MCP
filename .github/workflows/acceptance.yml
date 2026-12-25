@@ -41,6 +41,7 @@ jobs:
       - run: python3 -B scripts/test_world_diagnostics.py
       - run: python3 -B scripts/test_evidence_alignment.py
       - run: python3 -B scripts/test_confirmed_knowledge.py
+      - run: python3 -B scripts/test_customer_files.py
       - name: Verify analysis read contracts
         run: python3 -B scripts/check_analysis_read_contract.py
       - name: Verify read-only reliability classification
