@@ -76,9 +76,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install ODBC and both drivers
+        # The runner image already lists the package source of Microsoft.
         run: |
-          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor --yes -o /usr/share/keyrings/microsoft-odbc.gpg
-          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-odbc.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main" | sudo tee /etc/apt/sources.list.d/microsoft-odbc.list
           sudo apt-get update
           sudo ACCEPT_EULA=Y apt-get install -y unixodbc-dev odbc-postgresql msodbcsql18
       - name: Start PostgreSQL and SQL Server
