@@ -38,8 +38,16 @@ id = "ADAPTER-DATABASE-01"
 spec = "WORLD_PROTOCOL.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
-# Database source on SQLite only: mapping refusal, hand-written answers, two simulated customer databases compared with a run.
+# Database source on SQLite: mapping refusal, hand-written answers, two simulated customer databases compared with a run.
 tests = ["crates/database-connector/tests/hand_sample.rs", "crates/database-connector/src/sqlite.rs", "scripts/check_database_connector.py"]
+
+[[adapter_case]]
+id = "ADAPTER-DATABASE-02"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+# The same answers on a real PostgreSQL and SQL Server, with a read-only account, locks, lost connections, a freeze and a restart.
+tests = ["crates/database-connector/tests/real_databases.rs", "scripts/check_database_connector.py"]
 
 [[adapter_case]]
 id = "ADAPTER-WQ-01"

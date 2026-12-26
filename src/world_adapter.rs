@@ -19,7 +19,10 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const QUERY: &str = "world.query";
 
@@ -113,7 +116,49 @@ enum Source {
 #[derive(Deserialize)]
 #[serde(tag = "driver", rename_all = "snake_case", deny_unknown_fields)]
 enum Database {
-    Sqlite { path: PathBuf },
+    Sqlite {
+        path: PathBuf,
+    },
+    /// Needs a build with the `odbc` feature.
+    Odbc {
+        dialect: String,
+        /// Name of the environment variable with the ODBC connection string.
+        connection_env: String,
+    },
+}
+
+impl Database {
+    fn source(self, mapping: &Path) -> anyhow::Result<mom_database_connector::records::Source> {
+        use mom_database_connector::{database, mapping::Mapping, records};
+        let mapping = Mapping::load(mapping)?;
+        let database = match self {
+            Self::Sqlite { path } => database::Database::sqlite(path, records::TIME_LIMIT),
+            #[cfg(feature = "odbc")]
+            Self::Odbc {
+                dialect,
+                connection_env,
+            } => {
+                use mom_database_connector::odbc::Odbc;
+                let dialect = serde_json::from_value(json!(dialect))?;
+                let connection = std::env::var(&connection_env)
+                    .map_err(|_| anyhow::anyhow!("{connection_env} is not set"))?;
+                database::Database::Odbc(Odbc::new(
+                    dialect,
+                    connection,
+                    records::TIME_LIMIT,
+                    &mapping,
+                )?)
+            }
+            #[cfg(not(feature = "odbc"))]
+            Self::Odbc {
+                dialect,
+                connection_env,
+            } => anyhow::bail!(
+                "This build cannot read {dialect} through {connection_env}; build with --features odbc"
+            ),
+        };
+        Ok(records::Source::new(mapping, database))
+    }
 }
 
 /// Checks the mapping of a database binding without serving it.
@@ -125,8 +170,7 @@ pub fn check_database(path: PathBuf) -> anyhow::Result<bool> {
     else {
         anyhow::bail!("The binding has no database source");
     };
-    let Database::Sqlite { path } = database;
-    database_world::check(path, &mapping)
+    database_world::check(&database.source(&mapping)?)
 }
 
 pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
@@ -217,9 +261,8 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
             database,
             mapping,
         } => {
-            let Database::Sqlite { path } = database;
             launch(
-                database_world::open(path, &mapping)?,
+                database_world::open(database.source(&mapping)?)?,
                 instance,
                 json!({"mode":"per_request"}),
                 // Not listed, but a caller is told that there are no events.

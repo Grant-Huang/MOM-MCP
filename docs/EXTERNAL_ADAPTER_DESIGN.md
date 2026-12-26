@@ -2,7 +2,7 @@
 
 隔离 Odoo 作为模拟来源的候选方案另见 [SW-06](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/ODOO_SIMULATION_SOURCE_DESIGN.md)。
 
-客户系统没有可用接口、只能提供数据库访问时的方案见 [通用数据库只读连接器设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)，目前只实现了 SQLite。
+客户系统没有可用接口、只能提供数据库访问时的方案见 [通用数据库只读连接器设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)，已支持 PostgreSQL 和 SQL Server。
 
 状态为待评审。首个切片验证 AgentDeck 对三种异构生产来源执行同一工单读取意图。需求见 [双主轴需求](FEATURES.md#双主轴需求与验收目标)，执行状态见 [外部适配器实施计划](IMPLEMENTATION_PLAN.md#外部适配器实施计划)。
 

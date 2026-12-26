@@ -5,7 +5,6 @@
 use std::{
     collections::BTreeMap,
     ops::Range,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant as Clock},
 };
@@ -14,9 +13,8 @@ use chrono::{DateTime, SecondsFormat, SubsecRound, TimeDelta, Utc};
 use mom_database_connector::{
     ReadError,
     facts::{self, History, Quantities, STATE_CONFLICT, Segment, Status, UNMAPPED_STATE},
-    mapping::{EQUIPMENT_STATES, EntityKind, Mapping},
+    mapping::{EQUIPMENT_STATES, EntityKind},
     records::{Coded, Equipment, Gaps, Instant, Source, TIME_LIMIT},
-    sqlite::Sqlite,
 };
 use mom_mcp::mes_world::{revise_card, source_time_context};
 use rmcp::{
@@ -45,6 +43,8 @@ const DEFAULT_WINDOW: TimeDelta = TimeDelta::days(1);
 const MAX_BUCKETS: i64 = 500;
 /// Reads at the same time on one customer database.
 const CONCURRENCY: usize = 2;
+/// How much longer than its limit a read may take before the caller gets an answer without it.
+const GRACE: Duration = Duration::from_secs(3);
 /// Failures in a row after which the database is left alone, and for how long.
 const FAILURES: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(30);
@@ -56,18 +56,24 @@ struct Inner {
     source: Source,
     /// Entities whose structure matched the confirmed one at the start.
     ready: Vec<EntityKind>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
     failures: Mutex<(u32, Option<Clock>)>,
 }
 
 /// Opens the database and compares its structure with the confirmed one.
-pub fn open(path: PathBuf, mapping: &std::path::Path) -> anyhow::Result<DatabaseWorld> {
-    let source = Source::new(Mapping::load(mapping)?, Sqlite::new(path, TIME_LIMIT));
+pub fn open(source: Source) -> anyhow::Result<DatabaseWorld> {
     let mut ready = Vec::new();
     for (&kind, entity) in &source.mapping.entities {
         match source.schema_digest(kind) {
-            Ok(digest) if entity.confirmed_schema.as_ref() == Some(&digest) => ready.push(kind),
-            Ok(_) | Err(ReadError::SchemaChanged) => eprintln!(
+            Ok(digest) if entity.confirmed_schema.as_ref() == Some(&digest) => {
+                anyhow::ensure!(
+                    !source.database.session()?.may_write(entity)?,
+                    "The account may change {}; it must only be able to read",
+                    kind.name()
+                );
+                ready.push(kind);
+            }
+            Ok(_) | Err(ReadError::SchemaChanged | ReadError::TypeMismatch) => eprintln!(
                 "{} is off: its structure is not the confirmed one; run database-check",
                 kind.name()
             ),
@@ -77,36 +83,51 @@ pub fn open(path: PathBuf, mapping: &std::path::Path) -> anyhow::Result<Database
     Ok(DatabaseWorld(Arc::new(Inner {
         source,
         ready,
-        slots: Semaphore::new(CONCURRENCY),
+        slots: Arc::new(Semaphore::new(CONCURRENCY)),
         failures: Mutex::new((0, None)),
     })))
 }
 
 /// Prints what people need to confirm a mapping: structure digests, unregistered codes and counts.
 /// It names tables and codes, so it is for the deployer and never published.
-pub fn check(path: PathBuf, mapping: &std::path::Path) -> anyhow::Result<bool> {
-    let source = Source::new(Mapping::load(mapping)?, Sqlite::new(path, TIME_LIMIT));
+pub fn check(source: &Source) -> anyhow::Result<bool> {
+    if let Some(problem) = source.database.connection_problem() {
+        anyhow::bail!("The database cannot be reached: {problem}");
+    }
     let mut entities = Map::new();
     let mut passed = true;
     for (&kind, entity) in &source.mapping.entities {
         let digest = source.schema_digest(kind);
         let confirmed = digest.as_ref().ok() == entity.confirmed_schema.as_ref();
+        let session = source.database.session()?;
+        let may_write = session.may_write(entity);
         let mut report = json!({
+            "columns": session.describe(entity).unwrap_or_default(),
+            "account_may_write": may_write.ok(),
             "schema": digest.as_ref().ok(), "confirmed": confirmed && digest.is_ok(),
             "problem": digest.err().map(|error| error.to_string()),
         });
         if report["confirmed"] == true {
-            match check_rows(&source, kind) {
-                Ok(rows) => report["rows"] = rows,
+            let began = Clock::now();
+            match check_rows(source, kind) {
+                Ok(rows) => {
+                    report["rows"] = rows;
+                    report["milliseconds"] = json!(began.elapsed().as_millis() as u64);
+                }
                 Err(error) => report["problem"] = json!(error.to_string()),
             }
         }
-        passed &= report["confirmed"] == true && report["problem"].is_null();
+        passed &= report["confirmed"] == true
+            && report["problem"].is_null()
+            && report["account_may_write"] == false;
         entities.insert(kind.name().into(), report);
     }
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({"ok": passed, "entities": entities}))?
+        serde_json::to_string_pretty(&json!({
+            "ok": passed, "entities": entities,
+            "consistent_reads": source.database.session()?.consistent(),
+        }))?
     );
     Ok(passed)
 }
@@ -264,14 +285,21 @@ impl DatabaseWorld {
         if self.0.paused() {
             return refuse(&Refusal::Read(ReadError::Unavailable));
         }
-        let Ok(Ok(slot)) = tokio::time::timeout(TIME_LIMIT, self.0.slots.acquire()).await else {
+        let slot = self.0.slots.clone().acquire_owned();
+        let Ok(Ok(slot)) = tokio::time::timeout(TIME_LIMIT, slot).await else {
             return refuse(&Refusal::Read(ReadError::TimedOut));
         };
         let inner = self.0.clone();
-        let answer = tokio::task::spawn_blocking(move || read(&inner))
-            .await
-            .unwrap_or(Err(Refusal::Read(ReadError::InvalidData)));
-        drop(slot);
+        let work = tokio::task::spawn_blocking(move || {
+            // Held until the read has really ended, also when nobody waits for it any more.
+            let _slot = slot;
+            read(&inner)
+        });
+        // A silent network can hold a driver longer than its own limits.
+        let answer = match tokio::time::timeout(TIME_LIMIT + GRACE, work).await {
+            Ok(answer) => answer.unwrap_or(Err(Refusal::Read(ReadError::InvalidData))),
+            Err(_) => Err(Refusal::Read(ReadError::TimedOut)),
+        };
         self.0.note(&answer);
         let reply = answer.unwrap_or_else(|refusal| refuse(&refusal));
         match serde_json::to_vec(&reply) {
@@ -297,7 +325,7 @@ fn refuse(refusal: &Refusal) -> Value {
             "INVALID_SOURCE_RESPONSE",
             "The source returned rows that contradict its mapping",
         ),
-        Refusal::Read(ReadError::SchemaChanged) => fail(
+        Refusal::Read(ReadError::SchemaChanged | ReadError::TypeMismatch) => fail(
             "INVALID_SOURCE_RESPONSE",
             "The source structure changed and needs a new confirmation",
         ),

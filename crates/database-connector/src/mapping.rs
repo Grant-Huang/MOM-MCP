@@ -194,13 +194,15 @@ enum TypeName {
     Text,
     Decimal,
     LocalDatetime,
+    Instant,
     EpochSeconds,
     EpochMillis,
 }
 
 /// Local date-time spellings whose text order is their time order, so ranges can be compared.
+pub const PLAIN_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const FORMATS: [&str; 4] = [
-    "%Y-%m-%d %H:%M:%S",
+    PLAIN_FORMAT,
     "%Y-%m-%dT%H:%M:%S",
     "%Y/%m/%d %H:%M:%S",
     "%Y%m%d%H%M%S",
@@ -210,7 +212,12 @@ const FORMATS: [&str; 4] = [
 pub enum Encoding {
     Text,
     Decimal,
-    Local { zone: Tz, format: String },
+    Local {
+        zone: Tz,
+        format: String,
+    },
+    /// A column type that carries its own offset.
+    Instant,
     EpochSeconds,
     EpochMillis,
     Codes(BTreeMap<String, String>),
@@ -469,15 +476,17 @@ impl Field {
                         format: format.to_owned(),
                     }
                 }
-                Some(epoch @ (TypeName::EpochSeconds | TypeName::EpochMillis)) => {
+                Some(
+                    absolute @ (TypeName::Instant | TypeName::EpochSeconds | TypeName::EpochMillis),
+                ) => {
                     ensure!(
                         document.zone.is_none() && document.format.is_none(),
-                        "an epoch time has no zone or format"
+                        "an instant or epoch time has no zone or format"
                     );
-                    if epoch == TypeName::EpochSeconds {
-                        Encoding::EpochSeconds
-                    } else {
-                        Encoding::EpochMillis
+                    match absolute {
+                        TypeName::Instant => Encoding::Instant,
+                        TypeName::EpochSeconds => Encoding::EpochSeconds,
+                        _ => Encoding::EpochMillis,
                     }
                 }
                 _ => anyhow::bail!("must be a time"),

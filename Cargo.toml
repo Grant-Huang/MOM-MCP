@@ -8,6 +8,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 
+[features]
+# Read customer databases through ODBC. Needs the unixODBC library.
+odbc = ["mom-database-connector/odbc"]
+
 [dependencies]
 mom-external-adapter = { path = "crates/external-adapter" }
 mom-database-connector = { path = "crates/database-connector" }
