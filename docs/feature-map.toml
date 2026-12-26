@@ -47,7 +47,7 @@ spec = "WORLD_PROTOCOL.md"
 features = ["F01", "F02"]
 workflow = ".github/workflows/acceptance.yml"
 # The same answers on a real PostgreSQL and SQL Server, with a read-only account, locks, lost connections, a freeze and a restart.
-tests = ["crates/database-connector/tests/real_databases.rs", "scripts/check_database_connector.py"]
+tests = ["crates/database-connector/tests/real_databases.rs", "scripts/check_database_connector.py", "scripts/sql_server_structure.sql", "scripts/sql_server_reader.sql"]
 
 [[adapter_case]]
 id = "ADAPTER-WQ-01"

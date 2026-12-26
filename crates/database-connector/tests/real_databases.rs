@@ -561,7 +561,14 @@ fn one_read_sees_one_state(server: &Server) {
 
 fn failed_login(server: &Server) {
     let wrong = server.reader().replace("Read-0nly-x", "Wrong-Secret-1");
-    let closed = server.reader().replace("15432", "1").replace("11433", "1");
+    let reader = server.reader();
+    let local = match server.dialect {
+        Dialect::Postgresql => "Driver={PostgreSQL Unicode};Server=127.0.0.1;Port=1;",
+        Dialect::SqlServer => {
+            "Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1;TrustServerCertificate=yes;"
+        }
+    };
+    let closed = format!("{local}{}", &reader[reader.find("Database=").unwrap()..]);
     for connection in [wrong, closed] {
         let parsed = Mapping::parse(qualified(mapping()).to_string().as_bytes()).unwrap();
         let database = Odbc::new(server.dialect, connection, LIMIT, &parsed).unwrap();

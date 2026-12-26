@@ -229,6 +229,8 @@ class Server:
         self.dialect, self.postgresql = dialect, dialect == "postgresql"
         self.container = "mom-test-" + dialect.replace("_", "-")
         self.name = f"momc_{os.getpid()}"
+        # What the reading account sees. On SQL Server, as we ask of customers: views, not tables.
+        self.schema = "mes" if self.postgresql else "mom_read"
 
     def docker(self, *arguments):
         subprocess.run(["docker", *arguments, self.container], check=True, capture_output=True)
@@ -237,10 +239,12 @@ class Server:
         if self.postgresql:
             client = ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database or "postgres"]
         else:
-            client = ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-I", "-f", "65001", "-S", "localhost", "-U", "sa",
-                      "-P", "Local-Test-0nly", "-d", database or "master"]
+            # The folder of the client differs between releases of SQL Server.
+            client = ["bash", "-c", '/opt/mssql-tools*/bin/sqlcmd "$@"', "sqlcmd", "-C", "-b", "-I", "-f", "65001", "-W",
+                      "-s", "|", "-S", "localhost", "-U", "sa", "-P", "Local-Test-0nly", "-d", database or "master"]
         done = subprocess.run(["docker", "exec", "-i", self.container, *client], input=sql, capture_output=True, text=True)
         require(done.returncode == 0, (done.stdout[-600:], done.stderr[-600:]))
+        return done.stdout
 
     def create(self):
         name = self.name
@@ -251,9 +255,19 @@ class Server:
                          f"ALTER DEFAULT PRIVILEGES IN SCHEMA mes GRANT SELECT ON TABLES TO {name};", name)
             return ("Driver={PostgreSQL Unicode};Server=127.0.0.1;Port=15432;"
                     f"Database={name};Uid={name};Pwd={PASSWORD};")
-        self.execute(f"CREATE DATABASE {name};\nGO\nALTER DATABASE {name} SET ALLOW_SNAPSHOT_ISOLATION ON;\n"
-                     f"CREATE LOGIN {name} WITH PASSWORD='{PASSWORD}', CHECK_POLICY=OFF;")
-        self.execute(f"CREATE SCHEMA mes;\nGO\nCREATE USER {name} FOR LOGIN {name};\nGRANT SELECT ON SCHEMA::mes TO {name};", name)
+        # A collation like that of a Chinese factory, unlike the one of the server.
+        self.execute(f"CREATE DATABASE {name} COLLATE Chinese_PRC_CI_AS;\nGO\nALTER DATABASE {name} SET ALLOW_SNAPSHOT_ISOLATION ON;")
+        self.execute("CREATE SCHEMA mes;\nGO\nCREATE TABLE mes.PRIVATE_NOTES(BODY nvarchar(60));\n"
+                     "INSERT INTO mes.PRIVATE_NOTES VALUES (N'not-for-the-export');", name)
+        reader = (ROOT / "scripts/sql_server_reader.sql").read_text()
+        refused = False
+        try:
+            self.execute(reader, name)
+        except Exception:
+            refused = True
+        require(refused, "the account script ran without a name and password")
+        excess = self.execute(reader.replace("<登录名>", name).replace("<密码>", PASSWORD), name)
+        require("mes" not in excess and "PRIVATE_NOTES" not in excess, ("the account may do too much", excess))
         return ("Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,11433;TrustServerCertificate=yes;"
                 f"Database={name};Uid={name};Pwd={PASSWORD};")
 
@@ -290,6 +304,9 @@ class Server:
                 columns = db.execute(f"PRAGMA table_info({table})").fetchall()
                 body = ", ".join(f'"{name}" {self.column_type(name, kind)}' for _, name, kind, *_ in columns)
                 script.append(f'CREATE TABLE mes."{table}"({body});')
+                if not self.postgresql:
+                    names = ", ".join(f'"{name}"' for _, name, *_ in columns)
+                    script.append(f'GO\nCREATE VIEW {self.schema}."{table}" AS SELECT {names} FROM mes."{table}";\nGO')
                 rows = [f"({', '.join(map(self.literal, row))})" for row in db.execute(f"SELECT * FROM {table}")]
                 for start in range(0, len(rows), 500):
                     script.append(f'INSERT INTO mes."{table}" VALUES\n' + ",\n".join(rows[start:start + 500]) + ";")
@@ -316,19 +333,43 @@ def on_server(binary, folder, truth, dialect):
             server.copy(folder / f"customer-{name}.sqlite")
             mapping = json.loads((FIXTURES / f"customer-{name}.json").read_text())
             for entity in mapping["entities"].values():
-                entity["from"] = "mes." + entity["from"]
+                entity["from"] = f"{server.schema}.{entity['from']}"
                 for join in entity.get("joins", []):
-                    join["table"] = "mes." + join["table"]
+                    join["table"] = f"{server.schema}.{join['table']}"
             path, file = folder / f"server-{name}.json", folder / f"binding-{name}.json"
             bound = binding(folder, name, path)
             bound["mes"]["database"] = {"driver": "odbc", "dialect": dialect, "connection_env": "MOM_CUSTOMER_DB"}
             save_json(file, bound)
             confirm(binary, file, mapping, path)
             result[name] = compare(binary, folder, name, truth)
+        if not server.postgresql:
+            result["structure_rows"] = structure(server)
         result["interruptions"] = interrupted(binary, folder / "binding-a.json", server)
         return result
     finally:
         server.drop()
+
+
+def structure(server):
+    """The export for customers lists tables, types and keys, and no business value."""
+    # The same order number exists in two plants, so the key has both columns.
+    server.execute("""ALTER TABLE mes.T_MO ALTER COLUMN PLANT_CD nvarchar(60) NOT NULL;
+        ALTER TABLE mes.T_MO ALTER COLUMN MO_NO nvarchar(60) NOT NULL;
+GO
+        ALTER TABLE mes.T_MO ADD CONSTRAINT PK_MO PRIMARY KEY (PLANT_CD, MO_NO);
+        ALTER TABLE mes.PRIVATE_NOTES ADD PLANT_CD nvarchar(60), MO_NO nvarchar(60),
+            CONSTRAINT FK_MO FOREIGN KEY (PLANT_CD, MO_NO) REFERENCES mes.T_MO(PLANT_CD, MO_NO);
+        EXEC sp_addextendedproperty 'MS_Description', N'工单状态', 'SCHEMA', 'mes', 'TABLE', 'T_MO', 'COLUMN', 'STS';""", server.name)
+    text = server.execute((ROOT / "scripts/sql_server_structure.sql").read_text(), server.name)
+    lines = [line.strip() for line in text.splitlines() if "|" in line]
+    for expected in ("database|||0|snapshot_isolation|ON", "primary_key|mes|T_MO|2|MO_NO|PK_MO; unique",
+                     "foreign_key|mes|PRIVATE_NOTES|2|MO_NO|mes.T_MO.MO_NO", "view|mom_read|T_MO|0|approximate_rows|NULL"):
+        require(expected in lines, ("missing in the export", expected))
+    require(any(line.startswith("description|mes|T_MO|") and line.endswith("|STS|工单状态") for line in lines), "no description")
+    require(any(re.fullmatch(r"database\|\|\|0\|server_utc_offset\|[+-]\d\d:\d\d", line) for line in lines), "no time zone")
+    require(any(line.startswith("column|mes|T_EQP_STS|") and "|BGN_TM|datetime; " in line for line in lines), "no column type")
+    require("not-for-the-export" not in text and "VMC-01" not in text, "the export holds business values")
+    return len(lines)
 
 
 def interrupted(binary, file, server):
@@ -368,7 +409,19 @@ def interrupted(binary, file, server):
         reply = source.raw("mes.equipment.read_state_intervals")
         require(reply.get("code") == "INVALID_SOURCE_RESPONSE", ("a structure change went unnoticed", reply))
         require(output(source)[0] == "ok", "an unrelated query was turned off")
-    server.execute(f'GRANT INSERT ON mes."T_RPT" TO {server.name};', server.name)
+        if not server.postgresql:
+            # The customer can stop the reads at once, also on connections that are already open.
+            server.execute(f"REVOKE SELECT ON SCHEMA::{server.schema} FROM {server.name};", server.name)
+            require(output(source)[0] != "ok", "reads go on after the customer took the permission back")
+            server.execute(f"GRANT SELECT ON SCHEMA::{server.schema} TO {server.name};", server.name)
+    if not server.postgresql:
+        # The certificate of the test server is not signed by anyone, so checking it must fail.
+        strict = os.environ["MOM_CUSTOMER_DB"].replace("TrustServerCertificate=yes;", "")
+        checked = subprocess.run([str(binary), "database-check", "--binding", str(file)], capture_output=True, text=True,
+                                 env={**os.environ, "MOM_CUSTOMER_DB": strict})
+        require(checked.returncode != 0 and "cannot be reached: SQLSTATE" in checked.stderr, ("an unknown certificate", checked))
+        require(PASSWORD not in checked.stderr, "details leaked")
+    server.execute(f'GRANT INSERT ON {server.schema}."T_RPT" TO {server.name};', server.name)
     refused = subprocess.run([str(binary), "world-adapter", "--binding", str(file)], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True)
     require(refused.returncode != 0 and "only be able to read" in refused.stderr, ("an account that can write", refused.stderr))
