@@ -12,6 +12,8 @@
 {"mes":{"kind":"run","instance":"line-A","db":"runs.sqlite","run":"RUN-ID","site":"SITE-A","settings":"settings.sqlite","desktops":{"quality":true}}}
 ```
 
+客户系统只能提供数据库访问时，使用 `database` 绑定，见[数据库来源](#数据库来源)。
+
 构建后执行 `python3 -B scripts/check_world_adapter.py`，脚本创建实际运行和临时 Odoo 替身并依次启动三份配置。外部读取无需 DES。运行的 desktops 可选 equipment、quality、warehouse、planning、lean，默认关闭。
 
 AgentPod 每域只配置一条连接。用 `tools/list` 和 `world.describe` 读取 v1.2 卡片，核对 domain、source、binding.id、binding.access 和 binding.time_basis。仿真运行的 binding.time_basis.mode 为 run_virtual_minute，用来标明数据来自仿真；查询中的时刻仍是 RFC 3339 文本。运行提供观察、事件及查询。Odoo 按请求观测（per_request），只提供观察。快照使用 snapshot 和 as_of，仅提供命名查询。仅调用 operations 中 enabled 的操作，按 kind 选择 world.observe、world.subscribe 或 world.query。授权只能收窄。故障在原连接报告，禁止改道或拼接。ERP 使用独立绑定与令牌。
@@ -542,6 +544,41 @@ python3 -B scripts/customer_files.py --binding mes.json remove --id stops
 - **边界**：没有对应的协议工具，AgentPod 和模型都不能写入。能查询这个连接的人都能读到全部行。文件在磁盘上没有加密，由部署方控制访问。服务不替客户文件和来源做合并计算，只保证编号可以对上。
 
 验收执行 `cargo test --lib customer_files`、`python3 -B scripts/test_customer_files.py` 和 `python3 -B scripts/run_five_domain_template.py verify`。未验证真实客户表格。
+
+## 数据库来源
+
+客户系统只能提供数据库访问时，由维护者编写映射，MOM-MCP 直接只读该库。目前只支持 SQLite，用于模拟验证，**没有接过真实客户库**。范围、口径和后续阶段见[设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)。
+
+```json
+{"mes":{"kind":"database","instance":"customer-a","mapping":"customer-a.json","database":{"driver":"sqlite","path":"customer-a.sqlite"}}}
+```
+
+```bash
+mom-mcp database-check --binding binding.json   # 核对映射，输出结构摘要、未登记的代码和缺口
+mom-mcp world-adapter --binding binding.json
+```
+
+| 查询 | 契约 | 需要映射的实体 |
+| --- | --- | --- |
+| `world.observe` 的 `work_order` | 无 | `work_order` |
+| `mes.equipment.list` | `equipment_list@2` | `equipment` |
+| `mes.equipment.read_overview` | `equipment_overview@2` | `equipment`，可选 `equipment_state`、`output` |
+| `mes.equipment.read_state_intervals` | `equipment_state_intervals@2` | `equipment`、`equipment_state` |
+| `mes.production.read_output` | `production_output@1` | `output` |
+
+- **状态**：没有映射的查询为 `not_connected`。表结构与确认时不同的为 `source_unavailable`，直接调用返回 `INVALID_SOURCE_RESPONSE`。
+- **时间**：绑定为 `per_request`，时间上下文为 `live_source`。窗口 `[from, to)` 默认取截面前 1 天，最长 7 天，终点不能晚于截面。
+- **截面**：映射了 `cutoff` 时为客户库声明的完整截止时刻，并写入 `business_as_of`。没有时为采集时刻。续页沿用首页的截面。
+- **缺口**：`data_gaps` 按原因列出未计入的记录。`read_output` 的 `complete` 为假时，数量不完整。
+- **工单**：`status` 是标准状态，`source_status` 是来源原值。未登记的状态码使 `status` 为空，`status_issue` 为 `unmapped`。
+- **模拟数据**：来源名称取自映射的 `source_label`。模拟库必须在这里写明，因为时间上下文无法区分。
+
+验收登记为 `ADAPTER-DATABASE-01`，执行 `cargo test --locked -p mom-database-connector` 和 `python3 -B scripts/check_database_connector.py verify`：
+
+- **操作**：从一条 480 分钟的运行导出两套表结构不同的仿客户库，以同一程序和两份映射绑定，读取工单、设备、状态区间、总览和窗口产量。另用一份手工写定答案的小样本覆盖夏令时、冲销、重复关联和同号异厂。再提交非法参数，修改清单和表结构，最后删除库文件。
+- **通过条件**：工单状态、设备资料、状态区间、当前状态和合格数量与原运行一致。其他工厂的同号记录和已删除记录不出现。未登记的状态码保留原值。重复出现的钟点不推算，计入缺口。冲销按原记录时刻扣减。带引号的参数不改变查询。清单变化后拒绝续页。结构变化只停用受影响的查询。库文件丢失时返回 `WORLD_UNAVAILABLE`，不含路径和表名。超时的查询在库内终止，连接不能写入。
+
+两套库都是模拟数据。PostgreSQL、SQL Server、ODBC、账号权限和真实客户库均未验证。
 
 ## 班次达成与交付偏差
 

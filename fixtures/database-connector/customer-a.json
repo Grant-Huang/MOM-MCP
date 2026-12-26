@@ -1,0 +1,151 @@
+{
+  "mapping_version": "customer-a-v1",
+  "source_label": "仿客户库 A（模拟数据）",
+  "site": {
+    "id": "SITE-A",
+    "timezone": "America/Vancouver"
+  },
+  "access": {
+    "single_site": true,
+    "select_only_account": true,
+    "same_visibility_for_all_users": true,
+    "record": "仿客户库，无真实客户"
+  },
+  "scope": {
+    "column": "PLANT_CD",
+    "value": "P01"
+  },
+  "entities": {
+    "work_order": {
+      "from": "T_MO",
+      "key": "MO_NO",
+      "exclude": [
+        {
+          "column": "DEL_FLG",
+          "equals": "Y"
+        }
+      ],
+      "fields": {
+        "number": {
+          "column": "MO_NO"
+        },
+        "status": {
+          "column": "STS",
+          "codes": {
+            "10": "planned",
+            "20": "ready",
+            "30": "dispatched",
+            "40": "running",
+            "90": "complete"
+          }
+        },
+        "product_name": {
+          "column": "PROD_NM"
+        },
+        "planned_quantity": {
+          "column": "PLAN_QTY",
+          "type": "decimal",
+          "unit": "each"
+        },
+        "due_at": {
+          "column": "DUE_DT",
+          "type": "local_datetime",
+          "zone": "America/Vancouver"
+        }
+      },
+      "confirmed_schema": "4b017fad381d39b0e6f278866e8a4b3009e391f1cba94659d200e85810f60fd6"
+    },
+    "equipment": {
+      "from": "T_EQP",
+      "key": "EQP_NO",
+      "fields": {
+        "equipment_id": {
+          "column": "EQP_NO"
+        },
+        "equipment_name": {
+          "column": "EQP_NM"
+        },
+        "equipment_type": {
+          "column": "EQP_TYP"
+        },
+        "line_id": {
+          "column": "LINE_CD"
+        },
+        "work_center_id": {
+          "column": "WC_CD"
+        }
+      },
+      "confirmed_schema": "6d6f7d24102884e85636b63a4cc2201f0a13a48711baec0a330581843fca1b63"
+    },
+    "equipment_state": {
+      "from": "T_EQP_STS",
+      "key": "SEQ_NO",
+      "fields": {
+        "equipment_id": {
+          "column": "EQP_NO"
+        },
+        "state": {
+          "column": "STS_CD",
+          "codes": {
+            "1": "running",
+            "2": "idle",
+            "3": "starved",
+            "4": "blocked",
+            "5": "fault",
+            "6": "repair",
+            "7": "changeover",
+            "8": "planned_stop"
+          }
+        },
+        "start_at": {
+          "column": "BGN_TM",
+          "type": "local_datetime",
+          "zone": "America/Vancouver"
+        },
+        "end_at": {
+          "column": "END_TM",
+          "type": "local_datetime",
+          "zone": "America/Vancouver"
+        }
+      },
+      "confirmed_schema": "c1ac5d96a6e9769f7778c8a6fa5c635855f128b7ad3b851db81f8a2c4a9f1572"
+    },
+    "output": {
+      "from": "T_RPT",
+      "key": "RPT_NO",
+      "fields": {
+        "at": {
+          "column": "RPT_TM",
+          "type": "local_datetime",
+          "zone": "America/Vancouver"
+        },
+        "good_quantity": {
+          "column": "OK_QTY",
+          "type": "decimal",
+          "unit": "each"
+        },
+        "scrap_quantity": {
+          "column": "NG_QTY",
+          "type": "decimal",
+          "unit": "each"
+        },
+        "equipment_id": {
+          "column": "EQP_NO"
+        }
+      },
+      "confirmed_schema": "d8012150fce84706db8c0b57c9a51d5b6118d3fbd639a78830982a0299ec6e9a"
+    },
+    "cutoff": {
+      "from": "T_SYNC",
+      "key": "PLANT_CD",
+      "fields": {
+        "as_of": {
+          "column": "SYNC_TM",
+          "type": "local_datetime",
+          "zone": "America/Vancouver"
+        }
+      },
+      "confirmed_schema": "48129c9225047032034083ad075e1364c1555ddbcb441ab56ab888e5008427f8"
+    }
+  }
+}

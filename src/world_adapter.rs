@@ -1,5 +1,6 @@
 //! One immutable deployment binding per connection. No fallback or fan-out.
 use crate::{
+    database_world,
     odoo_world::{OdooWorld, OdooWorldDomain},
     world::{DESCRIBE, OBSERVE, SUBSCRIBE},
 };
@@ -100,6 +101,32 @@ enum Source {
         instance: String,
         path: PathBuf,
     },
+    /// A customer's database read through a reviewed mapping. See `database_world.rs`.
+    Database {
+        instance: String,
+        database: Database,
+        /// The reviewed mapping file.
+        mapping: PathBuf,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "driver", rename_all = "snake_case", deny_unknown_fields)]
+enum Database {
+    Sqlite { path: PathBuf },
+}
+
+/// Checks the mapping of a database binding without serving it.
+pub fn check_database(path: PathBuf) -> anyhow::Result<bool> {
+    let binding: Binding = serde_json::from_slice(&std::fs::read(path)?)?;
+    let Some(Source::Database {
+        database, mapping, ..
+    }) = binding.mes
+    else {
+        anyhow::bail!("The binding has no database source");
+    };
+    let Database::Sqlite { path } = database;
+    database_world::check(path, &mapping)
 }
 
 pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
@@ -183,6 +210,24 @@ pub async fn serve(path: PathBuf, http: Options) -> anyhow::Result<()> {
                 token_env,
             }
             .serve(OdooWorldDomain::Mes, http)
+            .await
+        }
+        Source::Database {
+            instance,
+            database,
+            mapping,
+        } => {
+            let Database::Sqlite { path } = database;
+            launch(
+                database_world::open(path, &mapping)?,
+                instance,
+                json!({"mode":"per_request"}),
+                // Not listed, but a caller is told that there are no events.
+                &[DESCRIBE, OBSERVE, SUBSCRIBE, QUERY],
+                None,
+                Extras::default(),
+                http,
+            )
             .await
         }
         Source::Snapshot { instance, path } => {

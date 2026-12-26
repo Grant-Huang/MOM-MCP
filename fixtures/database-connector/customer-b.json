@@ -1,0 +1,181 @@
+{
+  "mapping_version": "customer-b-v1",
+  "source_label": "仿客户库 B（模拟数据）",
+  "site": {
+    "id": "SITE-A",
+    "timezone": "America/Vancouver"
+  },
+  "access": {
+    "single_site": true,
+    "select_only_account": true,
+    "same_visibility_for_all_users": true,
+    "record": "仿客户库，无真实客户"
+  },
+  "scope": {
+    "column": "factory",
+    "value": "North"
+  },
+  "entities": {
+    "work_order": {
+      "from": "manufacturing_orders",
+      "key": "id",
+      "joins": [
+        {
+          "as": "line",
+          "table": "order_lines",
+          "on": [
+            [
+              "id",
+              "order_id"
+            ]
+          ]
+        }
+      ],
+      "only": [
+        {
+          "column": "line.line_type",
+          "equals": "MAIN"
+        }
+      ],
+      "fields": {
+        "number": {
+          "column": "order_number"
+        },
+        "status": {
+          "column": "status",
+          "codes": {
+            "Planned": "planned",
+            "Ready": "ready",
+            "Dispatched": "dispatched",
+            "In progress": "running",
+            "Finished": "complete"
+          }
+        },
+        "product_name": {
+          "column": "line.product"
+        },
+        "planned_quantity": {
+          "column": "line.quantity",
+          "type": "decimal",
+          "unit": "each"
+        },
+        "due_at": {
+          "column": "due_at",
+          "type": "epoch_seconds"
+        }
+      },
+      "confirmed_schema": "9a9450a0d89a8e41a4516daf0e0164460df88098576ed8d1b6545ab9a8b21f1e"
+    },
+    "equipment": {
+      "from": "machines",
+      "key": "id",
+      "fields": {
+        "equipment_id": {
+          "column": "code"
+        },
+        "equipment_type": {
+          "column": "model"
+        },
+        "line_id": {
+          "column": "production_line"
+        },
+        "work_center_id": {
+          "column": "work_center"
+        }
+      },
+      "confirmed_schema": "f0f06f7571d622ea318dacf7131ae9536e57184f2e593bd5e799b88959f7f11c"
+    },
+    "equipment_state": {
+      "from": "machine_status_history",
+      "key": "id",
+      "joins": [
+        {
+          "as": "machine",
+          "table": "machines",
+          "on": [
+            [
+              "machine_id",
+              "id"
+            ]
+          ]
+        }
+      ],
+      "scope": {
+        "column": "machine.factory",
+        "value": "North"
+      },
+      "fields": {
+        "equipment_id": {
+          "column": "machine.code"
+        },
+        "state": {
+          "column": "status",
+          "codes": {
+            "Running": "running",
+            "Idle": "idle",
+            "Waiting for material": "starved",
+            "Blocked": "blocked",
+            "Down": "fault",
+            "Under repair": "repair",
+            "Setup": "changeover",
+            "Planned stop": "planned_stop"
+          }
+        },
+        "start_at": {
+          "column": "started_at",
+          "type": "epoch_seconds"
+        },
+        "end_at": {
+          "column": "ended_at",
+          "type": "epoch_seconds"
+        }
+      },
+      "confirmed_schema": "24c61655911d9fb6f269cf2a06c12d37e6d35f054bf608b2cdb873bb7d476143"
+    },
+    "output": {
+      "from": "production_reports",
+      "key": "id",
+      "joins": [
+        {
+          "as": "machine",
+          "table": "machines",
+          "on": [
+            [
+              "machine_id",
+              "id"
+            ]
+          ]
+        }
+      ],
+      "scope": {
+        "column": "machine.factory",
+        "value": "North"
+      },
+      "fields": {
+        "at": {
+          "column": "reported_at",
+          "type": "epoch_seconds"
+        },
+        "quantity": {
+          "column": "quantity",
+          "type": "decimal",
+          "unit": "each"
+        },
+        "disposition": {
+          "column": "result",
+          "codes": {
+            "Good": "good",
+            "Scrap": "scrap"
+          }
+        },
+        "equipment_id": {
+          "column": "machine.code"
+        },
+        "reverses": {
+          "column": "reverses_report_id"
+        }
+      },
+      "confirmed_schema": "44b7a786bb56dca7ddafa2427a13430012a3ed2af57f81f8b32b138b5bb5ef80"
+    }
+  }
+}

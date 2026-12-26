@@ -901,6 +901,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mom-database-connector"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "mom-des"
 version = "0.1.0"
 dependencies = [
@@ -928,6 +942,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "jiff-tzdb",
+ "mom-database-connector",
  "mom-des",
  "mom-external-adapter",
  "mom-model-assembly",

@@ -2,6 +2,7 @@ mod archive_world;
 mod assembly;
 mod bom;
 mod catalog;
+mod database_world;
 mod energy_efficiency;
 mod equipment_analysis;
 mod equipment_facts;
@@ -211,6 +212,11 @@ enum Mode {
         #[command(flatten)]
         http: mom_mcp::streamable_http::Options,
     },
+    /// Check the mapping of a database binding and print what a person has to confirm.
+    DatabaseCheck {
+        #[arg(long)]
+        binding: PathBuf,
+    },
     /// Serve one production run as a read-only MES world over stdio or Streamable HTTP.
     MesWorld {
         /// Database containing the run.
@@ -383,6 +389,11 @@ async fn main() -> anyhow::Result<()> {
             .await?
             .waiting()
             .await?;
+        }
+        Mode::DatabaseCheck { binding } => {
+            if !world_adapter::check_database(binding)? {
+                std::process::exit(1);
+            }
         }
         Mode::WorldAdapter { binding, http } => world_adapter::serve(binding, http).await?,
         Mode::MesWorld {
