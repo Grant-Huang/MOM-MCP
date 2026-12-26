@@ -418,6 +418,23 @@ struct Wire {
     history: Vec<Value>,
 }
 
+/// Serial harness v1 transition diagram. Model revision, not a process approval.
+pub(crate) fn simulated_route() -> Value {
+    json!({"route_id":"wire-harness","revision":"1","status":"simulated","complete":true,"start":"cut",
+    "nodes":[{"id":"cut","title":"裁线"},{"id":"crimp","title":"端子压接"},
+        {"id":"test","title":"导通检测","detail":"返工后必须复检"},{"id":"release","title":"放行"},
+        {"id":"hold","title":"隔离"},{"id":"rework","title":"更换端子","detail":"禁用被隔离批次"}],
+    "edges":[
+        {"from":"cut","to":"crimp","kind":"main","label":"合格端子"},
+        {"from":"crimp","to":"test","kind":"main","label":"送检"},
+        {"from":"test","to":"release","kind":"main","label":"合格且无质量冻结"},
+        {"from":"crimp","to":"hold","kind":"optional","label":"抽样不合格"},
+        {"from":"test","to":"hold","kind":"feedback","label":"导通不合格"},
+        {"from":"hold","to":"rework","kind":"main","label":"返工"},
+        {"from":"rework","to":"test","kind":"feedback","label":"必须复检"}
+    ]})
+}
+
 #[derive(Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum WirePhase {

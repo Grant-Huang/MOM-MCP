@@ -260,6 +260,7 @@ pub(crate) fn standard(plan: Option<&Plan>, class: &str, operation: &str, route:
 }
 
 pub(crate) enum Read {
+    HarnessRoute,
     EquipmentLosses(equipment_losses::Selection),
     QualityYield(quality_yield::Selection),
     InventoryOperations(inventory_operations::Selection),
@@ -418,6 +419,13 @@ fn read_for(
                 .then_some(Read::ShiftAttainment(args))
         }
         shift_attainment::LIST if access.shift_attainment => Some(Read::ShiftPlans(parse(args)?)),
+        mom_mcp::mes_world::SIM_ROUTE
+            if access.analysis
+                && scope.is_some()
+                && args == &json!({"route_id":"wire-harness","revision":"1"}) =>
+        {
+            Some(Read::HarnessRoute)
+        }
         EQUIPMENT if access.equipment && args.as_object().is_some_and(Map::is_empty) => {
             Some(Read::Equipment)
         }
