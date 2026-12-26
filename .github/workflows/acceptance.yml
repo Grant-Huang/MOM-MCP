@@ -69,6 +69,27 @@ jobs:
         with:
           name: browser-evidence
           path: test-results/
+  database-connector:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ODBC and both drivers
+        run: |
+          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor --yes -o /usr/share/keyrings/microsoft-odbc.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-odbc.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main" | sudo tee /etc/apt/sources.list.d/microsoft-odbc.list
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y unixodbc-dev odbc-postgresql msodbcsql18
+      - name: Start PostgreSQL and SQL Server
+        run: bash scripts/test_databases.sh start
+      - name: Verify hand-made answers, limits and recovery on both
+        run: cargo test --locked -p mom-database-connector --features odbc
+      - name: Verify two simulated customers through the adapter on both
+        run: |
+          cargo build --locked --features odbc --bin mom-mcp
+          python3 -B scripts/check_database_connector.py server --dialect postgresql
+          python3 -B scripts/check_database_connector.py server --dialect sql_server
   adapter-contracts:
     runs-on: ubuntu-24.04
     permissions:

@@ -547,14 +547,25 @@ python3 -B scripts/customer_files.py --binding mes.json remove --id stops
 
 ## 数据库来源
 
-客户系统只能提供数据库访问时，由维护者编写映射，MOM-MCP 直接只读该库。目前只支持 SQLite，用于模拟验证，**没有接过真实客户库**。范围、口径和后续阶段见[设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)。
+客户系统只能提供数据库访问时，由维护者编写映射，MOM-MCP 直接只读该库。支持 PostgreSQL 和 SQL Server，SQLite 用于模拟验证。**没有接过真实客户库**。范围、口径和后续阶段见[设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)。
 
 ```json
-{"mes":{"kind":"database","instance":"customer-a","mapping":"customer-a.json","database":{"driver":"sqlite","path":"customer-a.sqlite"}}}
+{"mes":{"kind":"database","instance":"customer-a","mapping":"customer-a.json","database":{"driver":"odbc","dialect":"postgresql","connection_env":"MOM_CUSTOMER_DB"}}}
+{"mes":{"kind":"database","instance":"customer-b","mapping":"customer-b.json","database":{"driver":"odbc","dialect":"sql_server","connection_env":"MOM_CUSTOMER_DB"}}}
+{"mes":{"kind":"database","instance":"simulated","mapping":"customer-a.json","database":{"driver":"sqlite","path":"customer-a.sqlite"}}}
 ```
 
+ODBC 来源需要 `cargo build --features odbc`，构建机安装 `unixodbc-dev`，部署机安装 unixODBC 和对应驱动。环境变量 `MOM_CUSTOMER_DB` 保存完整连接串，不写入绑定文件：
+
+```text
+Driver={PostgreSQL Unicode};Server=db.example;Port=5432;Database=mes;Uid=reader;Pwd=…;SSLmode=verify-full;
+Driver={ODBC Driver 18 for SQL Server};Server=db.example;Database=mes;Uid=reader;Pwd=…;ApplicationIntent=ReadOnly;
+```
+
+账号须只有所需表或视图的 `SELECT` 权限，能写入时程序拒绝启动。映射中的表名须带模式名，如 `dbo.T_MO`。带时区的列用 `"type":"instant"`，不带时区的列用 `local_datetime` 并声明 `zone`。
+
 ```bash
-mom-mcp database-check --binding binding.json   # 核对映射，输出结构摘要、未登记的代码和缺口
+mom-mcp database-check --binding binding.json   # 核对映射，输出结构摘要、列类型、索引、写入权限、未登记的代码、缺口和耗时
 mom-mcp world-adapter --binding binding.json
 ```
 
@@ -578,7 +589,20 @@ mom-mcp world-adapter --binding binding.json
 - **操作**：从一条 480 分钟的运行导出两套表结构不同的仿客户库，以同一程序和两份映射绑定，读取工单、设备、状态区间、总览和窗口产量。另用一份手工写定答案的小样本覆盖夏令时、冲销、重复关联和同号异厂。再提交非法参数，修改清单和表结构，最后删除库文件。
 - **通过条件**：工单状态、设备资料、状态区间、当前状态和合格数量与原运行一致。其他工厂的同号记录和已删除记录不出现。未登记的状态码保留原值。重复出现的钟点不推算，计入缺口。冲销按原记录时刻扣减。带引号的参数不改变查询。清单变化后拒绝续页。结构变化只停用受影响的查询。库文件丢失时返回 `WORLD_UNAVAILABLE`，不含路径和表名。超时的查询在库内终止，连接不能写入。
 
-两套库都是模拟数据。PostgreSQL、SQL Server、ODBC、账号权限和真实客户库均未验证。
+`ADAPTER-DATABASE-02` 在真实的 PostgreSQL 16 和 SQL Server 2022 上重复以上内容，需要 Docker 和两种 ODBC 驱动：
+
+```bash
+bash scripts/test_databases.sh start
+cargo test --locked -p mom-database-connector --features odbc --test real_databases
+cargo build --locked --features odbc --bin mom-mcp
+python3 -B scripts/check_database_connector.py server --dialect postgresql
+python3 -B scripts/check_database_connector.py server --dialect sql_server
+bash scripts/test_databases.sh stop
+```
+
+- **通过条件**：手算样本和两套仿客户库的结果与 SQLite 一致。只读账号的增、删、改和建表均被数据库拒绝，账号可写时拒绝启动。超时的查询在数据库内终止。被锁的表不会使读取一直等待。连接被切断、数据库冻结或重启后，同一进程无需重启即可恢复。登录账号改用其他语言、日期格式和时区时结果不变。
+
+以上都是模拟数据，真实客户库未验证。
 
 ## 班次达成与交付偏差
 

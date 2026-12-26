@@ -1,19 +1,23 @@
 //! Rows to standard records. What cannot be converted is counted by reason, never guessed.
-use std::{collections::BTreeMap, fmt, ops::Range, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    ops::Range,
+    time::Duration,
+};
 
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use serde_json::{Value, json};
 
 use crate::{
     ReadError,
-    mapping::{Encoding, Entity, EntityKind, Field, Mapping},
-    query::{Cell, Filter, Select},
-    sqlite::{Session, Sqlite},
+    database::{Database, Session},
+    mapping::{Encoding, Entity, EntityKind, Field, Mapping, PLAIN_FORMAT},
+    query::{Cell, Column, Filter, Select},
 };
 
 pub type Instant = DateTime<Utc>;
 
-const PAGE: usize = 1000;
 /// A read that needs more must name a shorter window.
 const MAX_ROWS: usize = 50_000;
 pub const MAX_EQUIPMENT: usize = 1000;
@@ -192,11 +196,11 @@ struct Row<'a> {
 /// The mapping with its database. Cheap to share between requests.
 pub struct Source {
     pub mapping: Mapping,
-    database: Sqlite,
+    pub database: Database,
 }
 
 impl Source {
-    pub fn new(mapping: Mapping, database: Sqlite) -> Self {
+    pub fn new(mapping: Mapping, database: Database) -> Self {
         Self { mapping, database }
     }
 
@@ -238,7 +242,7 @@ impl Source {
 /// One consistent look at the database.
 pub struct Read<'a> {
     source: &'a Source,
-    session: Session,
+    session: Session<'a>,
 }
 
 impl<'a> Read<'a> {
@@ -253,66 +257,73 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// Reads up to `cap` rows in key order, and whether there are more.
-    fn rows(
+    /// Reads rows that meet the conditions. `more` tells that `cap` left some out.
+    fn select(
+        &self,
+        entity: &'a Entity,
+        filters: &[Filter],
+        cap: usize,
+        order: Option<Column>,
+    ) -> Result<(Vec<Row<'a>>, bool), ReadError> {
+        let names: Vec<&str> = entity.fields.keys().map(String::as_str).collect();
+        let mut columns = vec![entity.key.clone()];
+        columns.extend(entity.fields.values().map(|field| field.column.clone()));
+        let mut rows = self.session.run(&Select {
+            table: entity.table.clone(),
+            joins: entity.joins.clone(),
+            columns,
+            filters: [&entity.filters, filters].concat(),
+            order,
+            limit: cap + 1,
+        })?;
+        let mut keys = BTreeSet::new();
+        for row in &rows {
+            // A join that finds two partners repeats the key and would count things twice.
+            if !keys.insert(text(&row[0]).ok_or(ReadError::InvalidData)?) {
+                return Err(ReadError::InvalidData);
+            }
+        }
+        let more = rows.len() > cap;
+        rows.truncate(cap);
+        let rows = rows.into_iter().map(|cells| {
+            let mut cells = cells.into_iter();
+            Row {
+                key: cells.next().expect("the key is selected first"),
+                cells: names.iter().copied().zip(cells).collect(),
+            }
+        });
+        Ok((rows.collect(), more))
+    }
+
+    /// The first `cap` rows in key order, and whether there are more.
+    fn first(
         &self,
         entity: &'a Entity,
         filters: &[Filter],
         cap: usize,
     ) -> Result<(Vec<Row<'a>>, bool), ReadError> {
-        let names: Vec<&str> = entity.fields.keys().map(String::as_str).collect();
-        let mut columns = vec![entity.key.clone()];
-        columns.extend(entity.fields.values().map(|field| field.column.clone()));
-        let mut rows: Vec<Row<'a>> = Vec::new();
-        loop {
-            let wanted = PAGE.min(cap - rows.len());
-            let mut conditions = entity.filters.clone();
-            conditions.extend_from_slice(filters);
-            if let Some(last) = rows.last() {
-                conditions.push(Filter::KeyAfter(entity.key.clone(), last.key.clone()));
-            }
-            let page = self.session.run(&Select {
-                table: entity.table.clone(),
-                joins: entity.joins.clone(),
-                columns: columns.clone(),
-                filters: conditions,
-                order: entity.key.clone(),
-                // One more shows whether the page is the last, and a repeated key across pages.
-                limit: wanted + 1,
-            })?;
-            let more = page.len() > wanted;
-            let mut last = None;
-            for (index, cells) in page.into_iter().enumerate() {
-                let mut cells = cells.into_iter();
-                let key = cells.next().ok_or(ReadError::InvalidData)?;
-                // A join that finds two partners repeats the key and would count things twice.
-                if key == Cell::Null || last.as_ref() == Some(&key) {
-                    return Err(ReadError::InvalidData);
-                }
-                last = Some(key.clone());
-                if index < wanted {
-                    rows.push(Row {
-                        key,
-                        cells: names.iter().copied().zip(cells).collect(),
-                    });
-                }
-            }
-            if !more || rows.len() == cap {
-                return Ok((rows, more));
-            }
-        }
+        self.select(entity, filters, cap, Some(entity.key.clone()))
     }
 
+    /// Every row that meets one of the conditions, in an order that does not change.
+    ///
+    /// Each condition is its own query, so that each can use an index. Without a snapshot a row may
+    /// move from one to the next in between; what was read last is then the newer one.
     fn all(
         &self,
         entity: &'a Entity,
-        filters: &[Filter],
+        conditions: &[&[Filter]],
         cap: usize,
     ) -> Result<Vec<Row<'a>>, ReadError> {
-        match self.rows(entity, filters, cap)? {
-            (rows, false) => Ok(rows),
-            (_, true) => Err(ReadError::TooManyRows),
+        let mut found = BTreeMap::new();
+        for filters in conditions {
+            let (rows, more) = self.select(entity, filters, cap, None)?;
+            found.extend(rows.into_iter().map(|row| (text(&row.key), row)));
+            if more || found.len() > cap {
+                return Err(ReadError::TooManyRows);
+            }
         }
+        Ok(found.into_values().collect())
     }
 
     /// Up to when the database is complete, if the customer's database says so.
@@ -321,7 +332,7 @@ impl<'a> Read<'a> {
             return Ok(None);
         }
         let entity = self.entity(EntityKind::Cutoff)?;
-        let (rows, more) = self.rows(entity, &[], 1)?;
+        let (rows, more) = self.first(entity, &[], 1)?;
         match (rows.first(), more) {
             (Some(row), false) => row
                 .moment(entity, "as_of")
@@ -344,7 +355,7 @@ impl<'a> Read<'a> {
                 Cell::Text(number.to_owned()),
             )
         });
-        let (rows, more) = self.rows(entity, filter.as_slice(), limit)?;
+        let (rows, more) = self.first(entity, filter.as_slice(), limit)?;
         let mut orders = Vec::new();
         for row in &rows {
             orders.push(WorkOrder {
@@ -355,8 +366,12 @@ impl<'a> Read<'a> {
                 due_at: row.moment(entity, "due_at"),
             });
         }
-        if number.is_some() && (orders.len() > 1 || more) {
-            return Err(ReadError::InvalidData);
+        if let Some(number) = number {
+            // The database may ignore case or accents. An identifier does not.
+            orders.retain(|order: &WorkOrder| order.number == number.trim());
+            if orders.len() > 1 || more {
+                return Err(ReadError::InvalidData);
+            }
         }
         Ok((orders, more))
     }
@@ -364,7 +379,7 @@ impl<'a> Read<'a> {
     pub fn equipment(&self) -> Result<Vec<Equipment>, ReadError> {
         let entity = self.entity(EntityKind::Equipment)?;
         let mut list: Vec<_> = self
-            .all(entity, &[], MAX_EQUIPMENT)?
+            .all(entity, &[&[]], MAX_EQUIPMENT)?
             .iter()
             .map(|row| {
                 Ok(Equipment {
@@ -387,15 +402,17 @@ impl<'a> Read<'a> {
     pub fn states(&self, window: &Range<Instant>) -> Result<Vec<StateRow>, ReadError> {
         let entity = self.entity(EntityKind::EquipmentState)?;
         let (start, end) = (&entity.fields["start_at"], &entity.fields["end_at"]);
-        let mut rows = self.all(
+        let started = Filter::LessThan(start.column.clone(), start.bound(window.end + SLACK));
+        let ended = Filter::After(end.column.clone(), end.bound(window.start - SLACK));
+        let rows = self.all(
             entity,
             &[
-                Filter::LessThan(start.column.clone(), start.bound(window.end + SLACK)),
-                Filter::OpenOrAfter(end.column.clone(), end.bound(window.start - SLACK)),
+                &[Filter::IsNull(start.column.clone())],
+                &[started.clone(), Filter::IsNull(end.column.clone())],
+                &[started, ended],
             ],
             MAX_ROWS,
         )?;
-        rows.extend(self.all(entity, &[Filter::IsNull(start.column.clone())], MAX_ROWS)?);
         Ok(rows
             .iter()
             .map(|row| StateRow {
@@ -411,23 +428,22 @@ impl<'a> Read<'a> {
     pub fn output(&self, window: &Range<Instant>) -> Result<Vec<OutputRow>, ReadError> {
         let entity = self.entity(EntityKind::Output)?;
         let at = &entity.fields["at"];
-        let mut rows = self.all(
-            entity,
-            &[
-                Filter::AtLeast(at.column.clone(), at.bound(window.start - SLACK)),
-                Filter::LessThan(at.column.clone(), at.bound(window.end + SLACK)),
-            ],
-            MAX_ROWS,
-        )?;
-        rows.extend(self.all(entity, &[Filter::IsNull(at.column.clone())], MAX_ROWS)?);
+        let (from, to) = (at.bound(window.start - SLACK), at.bound(window.end + SLACK));
+        let undated = [Filter::IsNull(at.column.clone())];
+        let inside = [
+            Filter::AtLeast(at.column.clone(), from),
+            Filter::LessThan(at.column.clone(), to.clone()),
+        ];
+        let mut conditions: Vec<&[Filter]> = vec![&undated, &inside];
+        let later;
         if let Some(reverses) = entity.fields.get("reverses") {
-            let later = Filter::AtLeast(at.column.clone(), at.bound(window.end + SLACK));
-            rows.extend(self.all(
-                entity,
-                &[later, Filter::IsNotNull(reverses.column.clone())],
-                MAX_ROWS,
-            )?);
+            later = [
+                Filter::AtLeast(at.column.clone(), to),
+                Filter::IsNotNull(reverses.column.clone()),
+            ];
+            conditions.push(&later);
         }
+        let rows = self.all(entity, &conditions, MAX_ROWS)?;
         rows.iter().map(|row| row.output(entity)).collect()
     }
 }
@@ -525,6 +541,7 @@ impl Field {
                     .format(format)
                     .to_string(),
             ),
+            Encoding::Instant => Cell::Text(at.format("%Y-%m-%d %H:%M:%S +00:00").to_string()),
             Encoding::EpochMillis => Cell::Integer(at.timestamp_millis()),
             _ => Cell::Integer(at.timestamp()),
         }
@@ -544,6 +561,12 @@ impl Field {
             Encoding::EpochMillis => {
                 instant(text.parse().ok().and_then(DateTime::from_timestamp_millis))
             }
+            // Drivers return these in UTC.
+            Encoding::Instant => instant(
+                NaiveDateTime::parse_from_str(&text, PLAIN_FORMAT)
+                    .ok()
+                    .map(|at| at.and_utc()),
+            ),
             Encoding::Local { zone, format } => {
                 // Fractions of a second only follow; they do not change the order.
                 let whole = text
