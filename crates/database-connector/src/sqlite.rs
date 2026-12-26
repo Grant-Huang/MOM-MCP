@@ -1,4 +1,4 @@
-//! The SQLite driver. Used for simulated customer databases; it proves nothing about ODBC.
+//! The SQLite driver. Used for simulated customer databases; it proves nothing about the others.
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -9,9 +9,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, params_from_iter, types::ValueR
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ReadError,
-    mapping::Entity,
-    query::{Cell, Column, Filter, Select},
+    ReadError, hex,
+    mapping::{Encoding, Entity},
+    query::{Cell, Column, Select, Syntax, render},
 };
 
 /// How often SQLite asks whether the time limit has passed, in virtual machine steps.
@@ -61,7 +61,7 @@ impl Session {
     }
 
     pub fn run(&self, select: &Select) -> Result<Vec<Vec<Cell>>, ReadError> {
-        let (sql, values) = render(select);
+        let (sql, values) = render(select, &Plain);
         let read = || -> rusqlite::Result<Vec<Vec<Cell>>> {
             let mut statement = self.connection.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(values.iter().map(bind)))?;
@@ -91,6 +91,14 @@ impl Session {
 
     /// Digest of the names and declared types of what an entity uses. Other columns may change.
     pub fn schema_digest(&self, entity: &Entity) -> Result<String, ReadError> {
+        // SQLite has no type that carries an offset.
+        if entity
+            .fields
+            .values()
+            .any(|field| matches!(field.encoding, Encoding::Instant))
+        {
+            return Err(ReadError::TypeMismatch);
+        }
         let mut hash = Sha256::new();
         for (table, columns) in entity.used_columns() {
             let declared = self.columns(table)?;
@@ -102,11 +110,7 @@ impl Session {
                 hash.update(format!("{}\n{column}\n{kind}\n", table.join(".")));
             }
         }
-        Ok(hash
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
+        Ok(hex(hash))
     }
 
     fn columns(&self, table: &[String]) -> Result<BTreeMap<String, String>, ReadError> {
@@ -127,72 +131,25 @@ impl Session {
     }
 }
 
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+struct Plain;
 
-fn table(parts: &[String]) -> String {
-    parts
-        .iter()
-        .map(|part| quote(part))
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-fn column(column: &Column) -> String {
-    format!("t{}.{}", column.table, quote(&column.name))
-}
-
-fn render(select: &Select) -> (String, Vec<Cell>) {
-    let mut values = Vec::new();
-    let mut bound = |value: &Cell| {
-        values.push(value.clone());
-        format!("?{}", values.len())
-    };
-    let columns: Vec<_> = select.columns.iter().map(column).collect();
-    let mut sql = format!(
-        "SELECT {} FROM {} AS t0",
-        columns.join(", "),
-        table(&select.table)
-    );
-    for (index, join) in select.joins.iter().enumerate() {
-        let on: Vec<_> = join
-            .on
-            .iter()
-            .map(|(near, far)| format!("{} = t{}.{}", column(near), index + 1, quote(far)))
-            .collect();
-        sql += &format!(
-            " LEFT JOIN {} AS t{} ON {}",
-            table(&join.table),
-            index + 1,
-            on.join(" AND ")
-        );
+/// SQLite compares by the column's own affinity, so values need no type here.
+impl Syntax for Plain {
+    fn limit_first(&self) -> bool {
+        false
     }
-    let filters: Vec<_> = select
-        .filters
-        .iter()
-        .map(|filter| match filter {
-            Filter::Equals(name, value) => format!("{} = {}", column(name), bound(value)),
-            Filter::NotEquals(name, value) => {
-                let name = column(name);
-                format!("({name} IS NULL OR {name} <> {})", bound(value))
-            }
-            Filter::LessThan(name, value) => format!("{} < {}", column(name), bound(value)),
-            Filter::AtLeast(name, value) => format!("{} >= {}", column(name), bound(value)),
-            Filter::OpenOrAfter(name, value) => {
-                let name = column(name);
-                format!("({name} IS NULL OR {name} > {})", bound(value))
-            }
-            Filter::IsNull(name) => format!("{} IS NULL", column(name)),
-            Filter::IsNotNull(name) => format!("{} IS NOT NULL", column(name)),
-            Filter::KeyAfter(name, value) => format!("{} > {}", column(name), bound(value)),
-        })
-        .collect();
-    if !filters.is_empty() {
-        sql += &format!(" WHERE {}", filters.join(" AND "));
+
+    fn quote(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
     }
-    sql += &format!(" ORDER BY {} LIMIT {}", column(&select.order), select.limit);
-    (sql, values)
+
+    fn output(&self, _: &Column, name: String) -> String {
+        name
+    }
+
+    fn value(&self, _: &Column) -> String {
+        "?".into()
+    }
 }
 
 fn bind(cell: &Cell) -> rusqlite::types::Value {
@@ -246,7 +203,7 @@ mod tests {
             joins: Vec::new(),
             columns: vec![name("i")],
             filters: Vec::new(),
-            order: name("i"),
+            order: Some(name("i")),
             limit: 1,
         });
         assert_eq!(result.unwrap_err(), ReadError::TimedOut);

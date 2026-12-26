@@ -3,6 +3,9 @@
 
 verify  build a short run, export both databases, and compare every answer with the run
 export  write both databases and bindings to an empty directory, for clients to try
+server  the same comparison on PostgreSQL or SQL Server, with native column types, an account that
+        may only read, and a server that freezes and restarts. Needs `test_databases.sh start` and
+        a binary built with `--features odbc`
 
 The run is read through its public World Protocol only. Order quantities, due dates, scrap and the
 machine of each report are not in those reads; the exporter makes them up and keeps the answers.
@@ -11,6 +14,8 @@ Both databases hold the same facts in different shapes. Only the mapping files d
 
 import argparse
 import json
+import os
+import re
 import sqlite3
 import statistics
 import subprocess
@@ -210,6 +215,166 @@ def binding(folder, name, mapping):
     }}
 
 
+PASSWORD = "Read-0nly-x"  # of generated data on a local throwaway server
+
+
+class Server:
+    """A throwaway database in one of the containers of `test_databases.sh`."""
+
+    # SQLite's loose column types and what a customer would use, by column name.
+    TIMES = re.compile(r"_TM$|_DT$")
+    NUMBERS = re.compile(r"_QTY$|^quantity$")
+
+    def __init__(self, dialect):
+        self.dialect, self.postgresql = dialect, dialect == "postgresql"
+        self.container = "mom-test-" + dialect.replace("_", "-")
+        self.name = f"momc_{os.getpid()}"
+
+    def docker(self, *arguments):
+        subprocess.run(["docker", *arguments, self.container], check=True, capture_output=True)
+
+    def execute(self, sql, database=None):
+        if self.postgresql:
+            client = ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database or "postgres"]
+        else:
+            client = ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-I", "-f", "65001", "-S", "localhost", "-U", "sa",
+                      "-P", "Local-Test-0nly", "-d", database or "master"]
+        done = subprocess.run(["docker", "exec", "-i", self.container, *client], input=sql, capture_output=True, text=True)
+        require(done.returncode == 0, (done.stdout[-600:], done.stderr[-600:]))
+
+    def create(self):
+        name = self.name
+        if self.postgresql:
+            self.execute(f"CREATE DATABASE {name};")
+            self.execute(f"CREATE ROLE {name} LOGIN PASSWORD '{PASSWORD}';")
+            self.execute(f"CREATE SCHEMA mes; GRANT USAGE ON SCHEMA mes TO {name};"
+                         f"ALTER DEFAULT PRIVILEGES IN SCHEMA mes GRANT SELECT ON TABLES TO {name};", name)
+            return ("Driver={PostgreSQL Unicode};Server=127.0.0.1;Port=15432;"
+                    f"Database={name};Uid={name};Pwd={PASSWORD};")
+        self.execute(f"CREATE DATABASE {name};\nGO\nALTER DATABASE {name} SET ALLOW_SNAPSHOT_ISOLATION ON;\n"
+                     f"CREATE LOGIN {name} WITH PASSWORD='{PASSWORD}', CHECK_POLICY=OFF;")
+        self.execute(f"CREATE SCHEMA mes;\nGO\nCREATE USER {name} FOR LOGIN {name};\nGRANT SELECT ON SCHEMA::mes TO {name};", name)
+        return ("Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,11433;TrustServerCertificate=yes;"
+                f"Database={name};Uid={name};Pwd={PASSWORD};")
+
+    def drop(self):
+        if self.postgresql:
+            self.execute(f"DROP DATABASE {self.name} WITH (FORCE);")
+            self.execute(f"DROP ROLE {self.name};")
+        else:
+            self.execute(f"ALTER DATABASE {self.name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n"
+                         f"DROP DATABASE {self.name};\nDROP LOGIN {self.name};")
+
+    def column_type(self, name, declared):
+        if self.TIMES.search(name):
+            return "timestamp" if self.postgresql else "datetime"
+        if self.NUMBERS.search(name):
+            return "numeric(12,3)"
+        if declared == "INTEGER":
+            return "bigint"
+        return "varchar(60)" if self.postgresql else "nvarchar(60)"
+
+    def literal(self, value):
+        if value is None:
+            return "NULL"
+        if isinstance(value, (int, float)):
+            return str(value)
+        text = "'" + value.replace("'", "''") + "'"
+        return text if self.postgresql else "N" + text
+
+    def copy(self, path):
+        """Copies a simulated SQLite database into native tables."""
+        script = []
+        with sqlite3.connect(path) as db:
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                columns = db.execute(f"PRAGMA table_info({table})").fetchall()
+                body = ", ".join(f'"{name}" {self.column_type(name, kind)}' for _, name, kind, *_ in columns)
+                script.append(f'CREATE TABLE mes."{table}"({body});')
+                rows = [f"({', '.join(map(self.literal, row))})" for row in db.execute(f"SELECT * FROM {table}")]
+                for start in range(0, len(rows), 500):
+                    script.append(f'INSERT INTO mes."{table}" VALUES\n' + ",\n".join(rows[start:start + 500]) + ";")
+        self.execute("\n".join(script), self.name)
+
+
+def confirm(binary, file, mapping, path):
+    """Puts the printed structure digests into the mapping, as a person does after checking them."""
+    save_json(path, mapping)
+    checked = subprocess.run([str(binary), "database-check", "--binding", str(file)], capture_output=True, text=True)
+    require(checked.stdout, checked.stderr)
+    for kind, report in json.loads(checked.stdout)["entities"].items():
+        require(report["account_may_write"] is False and report["columns"], (kind, report))
+        mapping["entities"][kind]["confirmed_schema"] = report["schema"]
+    save_json(path, mapping)
+
+
+def on_server(binary, folder, truth, dialect):
+    server = Server(dialect)
+    os.environ["MOM_CUSTOMER_DB"] = server.create()
+    try:
+        result = {}
+        for name in "ab":
+            server.copy(folder / f"customer-{name}.sqlite")
+            mapping = json.loads((FIXTURES / f"customer-{name}.json").read_text())
+            for entity in mapping["entities"].values():
+                entity["from"] = "mes." + entity["from"]
+                for join in entity.get("joins", []):
+                    join["table"] = "mes." + join["table"]
+            path, file = folder / f"server-{name}.json", folder / f"binding-{name}.json"
+            bound = binding(folder, name, path)
+            bound["mes"]["database"] = {"driver": "odbc", "dialect": dialect, "connection_env": "MOM_CUSTOMER_DB"}
+            save_json(file, bound)
+            confirm(binary, file, mapping, path)
+            result[name] = compare(binary, folder, name, truth)
+        result["interruptions"] = interrupted(binary, folder / "binding-a.json", server)
+        return result
+    finally:
+        server.drop()
+
+
+def interrupted(binary, file, server):
+    """The same connection of the adapter goes on after the database froze, restarted and changed."""
+    def output(source):
+        began = time.perf_counter()
+        reply = source.raw("mes.production.read_output")
+        text = json.dumps(reply)
+        require(not any(word in text for word in (PASSWORD, server.name, "T_RPT", "SQLSTATE", "127.0.0.1")), "details leaked")
+        return reply.get("code", "ok"), time.perf_counter() - began
+
+    def again(source):
+        deadline = time.monotonic() + 60
+        while (answer := output(source))[0] != "ok":
+            require(time.monotonic() < deadline, ("no recovery", answer))
+            time.sleep(1)
+
+    with connected(binary, file) as source:
+        require(output(source)[0] == "ok", "the database does not answer")
+        server.docker("pause")
+        try:
+            code, frozen = output(source)
+        finally:
+            server.docker("unpause")
+        require(code == "WORLD_UNAVAILABLE" and frozen < 15, ("a frozen database", code, frozen))
+        again(source)
+        server.docker("stop", "-t", "5")
+        try:
+            code, stopped = output(source)
+        finally:
+            server.docker("start")
+        require(code == "WORLD_UNAVAILABLE" and stopped < 15, ("a stopped database", code, stopped))
+        again(source)
+        rename = ('ALTER TABLE mes."T_EQP_STS" RENAME COLUMN "STS_CD" TO "STATUS_CODE"' if server.postgresql
+                  else "EXEC sp_rename 'mes.T_EQP_STS.STS_CD', 'STATUS_CODE', 'COLUMN'")
+        server.execute(rename + ";", server.name)
+        reply = source.raw("mes.equipment.read_state_intervals")
+        require(reply.get("code") == "INVALID_SOURCE_RESPONSE", ("a structure change went unnoticed", reply))
+        require(output(source)[0] == "ok", "an unrelated query was turned off")
+    server.execute(f'GRANT INSERT ON mes."T_RPT" TO {server.name};', server.name)
+    refused = subprocess.run([str(binary), "world-adapter", "--binding", str(file)], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True)
+    require(refused.returncode != 0 and "only be able to read" in refused.stderr, ("an account that can write", refused.stderr))
+    return {"frozen_seconds": round(frozen, 1), "stopped_seconds": round(stopped, 1)}
+
+
 def compare(binary, folder, name, truth):
     window = {"from": truth["start"].isoformat(), "to": truth["end"].isoformat()}
     checked = subprocess.run([str(binary), "database-check", "--binding", str(folder / f"binding-{name}.json")], capture_output=True, text=True)
@@ -322,7 +487,8 @@ def build(binary, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["verify", "export"])
+    parser.add_argument("command", choices=["verify", "export", "server"])
+    parser.add_argument("--dialect", choices=["postgresql", "sql_server"], help="for server")
     parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--output", type=Path, help="empty directory for export")
     parser.add_argument("--run", type=Path, help="binding of an existing run, instead of building one")
@@ -341,8 +507,12 @@ def main():
         else:
             export(folder, truth)
             result = {"ok": True, "orders": len(truth["orders"]), "states": len(truth["states"]), "reports": len(truth["reports"])}
-            result |= {name: compare(binary, folder, name, truth) for name in "ab"}
-            broken_sources(binary, folder)
+            if args.command == "server":
+                require(args.dialect is not None, "--dialect is required")
+                result |= on_server(binary, folder, truth, args.dialect)
+            else:
+                result |= {name: compare(binary, folder, name, truth) for name in "ab"}
+                broken_sources(binary, folder)
     print(json.dumps(result, ensure_ascii=False))
 
 
