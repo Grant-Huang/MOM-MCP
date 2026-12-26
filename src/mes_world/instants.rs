@@ -46,6 +46,27 @@ fn public_path(path: &str) -> Option<String> {
     }
 }
 
+/// What a caller must know about the end of a window before asking.
+const WINDOW_END: &str = "窗口终点，不能晚于来源的当前时刻；要读到现在就不填";
+
+/// States the limit of an optional window end, unless the operation describes its own.
+pub fn describe_windows(capabilities: &mut Value) {
+    // A card without operations must stay without them.
+    let operations = capabilities
+        .get_mut("operations")
+        .and_then(Value::as_array_mut);
+    for operation in operations.into_iter().flatten() {
+        for parameter in operation["parameters"].as_array_mut().into_iter().flatten() {
+            if parameter["name"] == "to_minute"
+                && parameter["required"] != true
+                && parameter["description"].is_null()
+            {
+                parameter["description"] = json!(WINDOW_END);
+            }
+        }
+    }
+}
+
 /// Rewrites the query descriptions of a run card to match the published replies.
 pub fn publish_card(capabilities: &mut Value) {
     let operations = capabilities["operations"].as_array_mut();
@@ -57,8 +78,12 @@ pub fn publish_card(capabilities: &mut Value) {
             let Some(name) = parameter["name"].as_str().and_then(public_name) else {
                 continue;
             };
+            let description = match parameter["description"].as_str() {
+                Some(WINDOW_END) => format!("带时区偏移的 RFC 3339 时刻；{WINDOW_END}"),
+                _ => "带时区偏移的 RFC 3339 时刻".to_owned(),
+            };
             *parameter = json!({"name":name,"type":"string","required":parameter["required"],
-                "max_length":64,"description":"带时区偏移的 RFC 3339 时刻"});
+                "max_length":64,"description":description});
         }
         if let Some(fields) = operation["fields"].as_array_mut() {
             // The envelope states the time base once. The run identity stays with the source.
@@ -141,6 +166,26 @@ mod tests {
         ] {
             assert_eq!(public_name(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn an_optional_window_end_states_its_limit_in_both_time_bases() {
+        let mut card = json!({"operations":[{"kind":"query","parameters":[
+            {"name":"from_minute","type":"integer","required":false},
+            {"name":"to_minute","type":"integer","required":false}]}]});
+        describe_windows(&mut card);
+        let end = &card["operations"][0]["parameters"][1];
+        assert_eq!(end["description"], WINDOW_END);
+        publish_card(&mut card);
+        let parameters = &card["operations"][0]["parameters"];
+        assert_eq!(parameters[1]["name"], "to");
+        assert!(
+            parameters[1]["description"]
+                .as_str()
+                .unwrap()
+                .ends_with(WINDOW_END)
+        );
+        assert_eq!(parameters[0]["description"], "带时区偏移的 RFC 3339 时刻");
     }
 
     #[test]

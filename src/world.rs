@@ -305,16 +305,15 @@ fn desktop_parameters(tool: &str) -> Value {
                 ("maximum", "max_value"),
             ] {
                 if let Some(value) = rule.get(schema_key) {
-                    parameter[card_key] = if schema_key == "maximum" {
-                        json!(
-                            value
-                                .as_u64()
-                                .expect("integer maximum")
-                                .min(mom_mcp::mes_world::MAX_EXACT_INTEGER)
-                        )
-                    } else {
-                        value.clone()
-                    };
+                    // The integer range of the format is no business limit. Published as one, it
+                    // invites callers to ask for a window that ends there, which is refused.
+                    if schema_key == "maximum"
+                        && value.as_u64().expect("integer maximum")
+                            >= mom_mcp::mes_world::MAX_EXACT_INTEGER
+                    {
+                        continue;
+                    }
+                    parameter[card_key] = value.clone();
                 }
             }
             parameter
@@ -893,6 +892,7 @@ impl World {
                 &self.process_points,
             );
         }
+        mom_mcp::mes_world::instants::describe_windows(&mut result["capabilities"]);
         if self.clock.is_some() {
             mom_mcp::mes_world::instants::publish_card(&mut result["capabilities"]);
         }

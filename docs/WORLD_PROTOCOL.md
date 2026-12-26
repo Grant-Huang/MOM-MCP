@@ -375,7 +375,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 成功回包含 `ok: true`、`protocol_version: 1`、`operation`、`data`、`as_of` 和 `truncated: false`。其中 `data` 透传普通入口的业务结果，`as_of` 取该结果的 `observed_at`。卡片和命名查询的序列化回包上限为 64 KiB，超限时返回 `WORLD_UNAVAILABLE`。
 
-失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
+失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。部分操作返回 `INVALID_ARGUMENT` 时还带 `field`，写明来源不接受的参数名，不带参数值。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
 
 ### 受信执行通道的管理者读回包
 
@@ -460,7 +460,7 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 发布了[客户文件](#客户文件)时，每个文件的查询也能放进证据包。其他操作返回 `UNSUPPORTED_CAPABILITY`，仍用 `world.query` 读取。新增一项前，先核对它的分页、覆盖和缺值规则，再登记到 `src/evidence.rs` 的 `READERS`。设备状态区间保留原始起止时间，可能早于窗口起点，计算时长时要按窗口截断。
 
-- **取数**：参数校验、授权和错误与直接调用 `world.query` 一致。服务端沿同一筛选条件读到末页，最多 50 页、每页 100 行，超出标 `TRUNCATED`。清单里带 `limit`、`cursor`、`offset` 等分页参数时返回 `INVALID_ARGUMENT`。
+- **取数**：参数校验、授权和错误与直接调用 `world.query` 一致，来源指出参数名时失败项也带 `field`。服务端沿同一筛选条件读到末页，最多 50 页、每页 100 行，超出标 `TRUNCATED`。清单里带 `limit`、`cursor`、`offset` 等分页参数时返回 `INVALID_ARGUMENT`。
 - **检查**：各页 `consistency_token` 不同，或来源拒绝续读时，标 `SNAPSHOT_CHANGED`，整条不可用。全部是覆盖缺口时也不可用。其余规则见上表。
 - **映射**：`mapping.version` 取卡片的映射版本。状态或交期结果出现该版本不认识的取值时，保留原值，列入 `mapping.unmapped` 并标 `UNMAPPED_VALUES`，不猜测。
 - **清洗**：只有[客户文件](#客户文件)在导入时清洗，去掉的行数写进 `cleaning`。其他来源没有合计行和重复行，`cleaning` 为空数组。
@@ -687,7 +687,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 `world.describe` 公布 `mes.production.read_archive_trend`。经 `world.query` 调用，或直接调用同一连接的 `read_production_archive`。两种入口的读取参数及业务数据相同，`world.query` 将业务数据放在 `data` 中。
 
 - `from_minute` 与 `to_minute` 必填，按含起点、不含终点的窗口读已提交虚拟分钟。没有默认时间窗。每页最多 1,000 点，可传入较小的 `limit`。
-- `world.describe` 卡片上的 `limit` 写出 `min_value=1`、`max_value=1000`，与工具 `inputSchema` 的 `minimum`/`maximum` 及服务端校验共用同一常量；越界（含 0 与 1001）返回 `INVALID_ARGUMENT`。没有真实上下限的整数参数不写边界。
+- `world.describe` 卡片上的 `limit` 写出 `min_value=1`、`max_value=1000`，与工具 `inputSchema` 的 `minimum`/`maximum` 及服务端校验共用同一常量；越界（含 0 与 1001）返回 `INVALID_ARGUMENT`。没有真实上下限的整数参数不写边界，整数格式本身的上限也不写。可不填的窗口终点 `to_minute`（或 `to`）在卡片上说明“不能晚于来源的当前时刻；要读到现在就不填”，操作自带说明时以自带的为准。
 - 返回窗口实际范围及 `committed_minute`。`series.key` 为 `good_output_cum`，单位为件。每段包含 `granularity`、`from_minute`、`to_minute` 与 `points`（`[分钟, 累计件数]`）。颗粒度为 `hour` 或 `minute`。小时点保持原始采样，衔接整点属于小时段。
 - 有下一页时用同一请求窗口传入 `next_cursor`。续页保持首读已提交分钟，归档继续写入不会改变这一轮结果。
 - `world.observe` 只返回绑定归档的已提交分钟。归档连接不暴露原始事件、内部状态、订阅或写入。旧连接不会发现归档查询。 [权限会签 #336](https://github.com/Grant-Huang/MOM-MCP/issues/336) · [P25-37 验收](acceptance/P25.md#离线生产归档的绑定只读) · [数值边界 P25-53](acceptance/P25.md#世界卡片与管理者读的-limit-数值边界)
