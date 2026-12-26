@@ -182,12 +182,17 @@ pub(crate) fn wrap_execute_read(
         (_, Some(field)) => format!("{code}: {field}"),
         _ => code.to_owned(),
     };
-    json!({
+    let mut failure = json!({
         "ok": false,
         "protocol_version": PROTOCOL_VERSION,
         "code": code,
         "message": message,
-    })
+    });
+    // Names the argument to correct, never its value.
+    if code == "INVALID_ARGUMENT" && body["field"].is_string() {
+        failure["field"] = body["field"].clone();
+    }
+    failure
 }
 
 /// 底层网关的失败码 → 协议错误码。

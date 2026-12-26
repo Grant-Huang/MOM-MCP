@@ -375,14 +375,14 @@ AgentPod #49 将普通 MCP 工具作为底座，世界能力卡片作为可选�
 
 成功回包含 `ok: true`、`protocol_version: 1`、`operation`、`data`、`as_of` 和 `truncated: false`。其中 `data` 透传普通入口的业务结果，`as_of` 取该结果的 `observed_at`。卡片和命名查询的序列化回包上限为 64 KiB，超限时返回 `WORLD_UNAVAILABLE`。
 
-失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。部分操作返回 `INVALID_ARGUMENT` 时还带 `field`，写明来源不接受的参数名，不带参数值。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
+失败回包含 `ok: false`、`protocol_version: 1`、`code` 和 `message`。返回 `INVALID_ARGUMENT` 时可带 `field`，写明来源不接受的参数名，不带参数值。权限外及不存在的工单统一返回 `NOT_VISIBLE`，不能据此推定技术缺口。未知操作、非法参数和快照内存在多个同号工单时返回 `INVALID_ARGUMENT`。普通入口在同号歧义时仍返回 `AMBIGUOUS`，不返回任何候选引用。加 `--world-work-orders-disconnected` 可明确声明工单来源映射已暂停，卡片将两个操作标为 `not_connected`，不列出对应普通工具，命名查询返回 `UNSUPPORTED_CAPABILITY`。可见工单数为零的已连接快照仍可查询，结果为 `NOT_VISIBLE`。
 
 ### 受信执行通道的管理者读回包
 
 `--world-execute` 与 `--world-protocol` 互斥，因此五桌面管理者工具不能挂在同一进程的 `world.query` 上，也不出现在该连接的 `world.describe` 卡片上。分页类 `limit`（如 `read_equipment_overview`、`read_quality_disposition_queue`、`read_quality_cohort`）在工具 `inputSchema` 中声明 `minimum=1`、`maximum=100`，与目录校验同源；越界在调用前被拒绝。受信执行下已发布的管理者只读工具（设备 / 质量 / 仓库 / 计划 / 精益的 `read_*`，以及 `read_production_trend`、`read_events`）在 `tools/call` 成功与失败时均包一层与上节 `world.query` 同形的信封：
 
 - 成功：`data` 为普通入口业务体（仍含内层 `ok` 与业务字段）；`operation` 为工具名；信封 `as_of` **始终为 RFC3339 字符串**（禁止把整数 `committed_minute` 直接写入）：优先取业务体已有的字符串 `as_of` / `observed_at`；否则用运行冻结的 production-start 加上 `committed_minute` 换算（与归档世界 / 部署桥一致）；再否则为观测时刻。
-- 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
+- 失败：外层仅 `ok: false`、`protocol_version`、`code`、`message`，`INVALID_ARGUMENT` 时可另带 `field` 写明参数名；保留既有业务码（如 `RUN_NOT_FOUND`、`INVALID_ARGUMENT`），不泄露内部细节。
 - 写工具、推进与场景网关回包不加信封；工具列表不新增 `world.*`，发现面不因信封而扩大。
 
 旧客户端若直接读顶层业务字段，需改为读 `data` 或按 `protocol_version` unwrap。 [外部桌面指南](EXTERNAL_ANALYSIS_DESKTOP_MCP_GUIDE.md) · [验收 P25-52](acceptance/P25.md#受信执行管理者读信封)

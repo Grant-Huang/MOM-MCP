@@ -69,9 +69,20 @@ impl WorldClock {
         }
     }
 
-    /// Rewrites a successful reply in place. `operation` is empty for observations and events.
+    /// Rewrites a reply in place. `operation` is empty for observations and events.
     pub(crate) fn publish(&self, operation: &str, reply: &mut Value) -> anyhow::Result<()> {
         if reply["ok"] != true {
+            // A refused argument is named the way the caller wrote it.
+            if let Some(public) = reply
+                .get("field")
+                .and_then(Value::as_str)
+                .and_then(public_name)
+            {
+                reply["field"] = json!(public);
+                if reply.get("message").is_some() {
+                    reply["message"] = json!(format!("Invalid {public}"));
+                }
+            }
             return Ok(());
         }
         let mut writer = Writer {

@@ -24952,6 +24952,22 @@ async fn p25_60_five_domain_template_covers_desktop_reads() {
         assert_eq!(response["ok"], true, "{operation}: {response}");
         assert_eq!(response["time_base"], "rfc3339");
     }
+    // A window that ends after the source's present is refused by name, in the caller's own terms.
+    for operation in [
+        "mes.quality.read_overview",
+        "mes.equipment.read_state_intervals",
+        "mes.warehouse.read_inventory_window",
+    ] {
+        let late = call(
+            &full,
+            "world.query",
+            json!({"operation":operation,"arguments":{"from_minute":0,"to_minute":100_000}}),
+        )
+        .await;
+        assert_eq!(late["code"], "INVALID_ARGUMENT", "{operation}: {late}");
+        assert_eq!(late["field"], "to", "{operation}: {late}");
+        assert_eq!(late["message"], "Invalid to", "{operation}: {late}");
+    }
     let quality = call(
         &full,
         "world.query",
