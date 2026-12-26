@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/des", "crates/model-cnc", "crates/model-fixture", "crates/model-smt", "crates/model-assembly", "crates/model-fabrication", "crates/external-adapter"]
+members = [".", "crates/des", "crates/model-cnc", "crates/model-fixture", "crates/model-smt", "crates/model-assembly", "crates/model-fabrication", "crates/external-adapter", "crates/database-connector"]
 resolver = "3"
 
 [package]
@@ -10,6 +10,7 @@ rust-version = "1.100"
 
 [dependencies]
 mom-external-adapter = { path = "crates/external-adapter" }
+mom-database-connector = { path = "crates/database-connector" }
 mom-des = { path = "crates/des" }
 mom-model-cnc = { path = "crates/model-cnc" }
 mom-model-fixture = { path = "crates/model-fixture" }

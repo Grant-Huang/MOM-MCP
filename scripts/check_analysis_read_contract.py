@@ -11,6 +11,7 @@ from run_five_domain_template import (
     ALL_DESKTOPS,
     MINUTES,
     OPERATIONS,
+    START,
     advance,
     prepare,
     query,
@@ -132,7 +133,7 @@ def redact(value):
 
 def sample_call(call, operation, arguments):
     response = query(call, operation, arguments)
-    data = redact(response.get("data")) if response.get("ok") else None
+    data = redact(response["published"]) if response.get("ok") else None
     return {
         "operation": operation,
         "arguments": arguments,
@@ -160,7 +161,7 @@ def site_scope(settings):
         "--production-settings-db",
         str(settings),
         "--production-start",
-        "2026-03-08T08:00:00Z",
+        START,
     ]
 
 
@@ -221,12 +222,9 @@ def main():
                 args = dict(arguments or {})
                 if arguments is None:
                     args = {"work_order": order}
-                data = successful(
-                    call,
-                    "world.query",
-                    operation=operation_id,
-                    arguments=args,
-                )
+                response = query(call, operation_id, args)
+                require(response.get("ok") is True, (operation_id, response))
+                data = response["data"]
                 require(
                     field in data and data[field] is not None,
                     (operation_id, field, data),
@@ -236,11 +234,9 @@ def main():
                         data[field] not in ([], {}),
                         (operation_id, field, data),
                     )
-                check_success(operations[operation_id], data)
-            capacity = successful(
-                call, "world.query", operation=SHIFT, arguments=SELECTION
-            )
-            check_success(operations[SHIFT], capacity)
+                check_success(operations[operation_id], response["published"])
+            capacity = query(call, SHIFT, SELECTION)
+            check_success(operations[SHIFT], capacity["published"])
             quality = quality_read(call)
             coverage = quality["rework"]["coverage"]
             require(coverage == "AUTOMATIC_FINAL_INSPECTION", quality)
@@ -268,7 +264,7 @@ def main():
                 },
                 "quality_overview": {
                     "analysis": operations[QUALITY]["analysis"],
-                    "success": sample_call(call, QUALITY, {"from_minute": 0}),
+                    "success": sample_call(call, QUALITY, {"from": START}),
                     "empty": None,
                 },
             }
@@ -300,7 +296,7 @@ def main():
             require(empty_quality["items"] == [], empty_quality)
             samples["quality_overview"]["empty"] = {
                 "operation": QUALITY,
-                "arguments": {"from_minute": 0},
+                "arguments": {"from": START},
                 "ok": True,
                 "items": [],
                 "rework_attempts": empty_quality["rework"]["attempts"],

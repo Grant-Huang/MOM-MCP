@@ -273,7 +273,7 @@ def inv_ops(db, settings, run, tag, committed):
         save_json(OUT / f"inv_ops_{tag}.json", q)
         check(f"C2-{tag}a query ok, contract envelope",
               q.get("ok") is True and q.get("protocol_version") == 1
-              and row is not None and row["produces"] == "inventory_operations@1",
+              and row is not None and row["produces"] == "inventory_operations@2",
               f"cards={len(ops)} committed={committed} "
               f"head={json.dumps(q.get('data'))[:160]}")
         q2 = w("world.query", operation="mes.warehouse.read_inventory_operations",
@@ -499,7 +499,7 @@ def genealogy(db, settings, run, db_cnc, settings_cnc, run_cnc):
         row = next((o for o in ops
                     if o["id"] == "mes.quality.read_lot_genealogy"), None)
         check("C2-25 genealogy card 29 with contract",
-              len(ops) == 29 and row and row["produces"] == "lot_genealogy@1",
+              len(ops) == 29 and row and row["produces"] == "lot_genealogy@2",
               f"cards={len(ops)} produces={row and row.get('produces')}")
         q1 = w("world.query", operation="mes.quality.read_lot_genealogy",
                arguments={})

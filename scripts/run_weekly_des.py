@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import time
 
+import minute_view
+
 ROOT = Path(__file__).resolve().parent.parent
 DAY = 1440
 END = 7 * DAY
@@ -65,11 +67,21 @@ def mcp(binary, *arguments):
         exchange("notifications/initialized", {}, notify=True)
 
         def call(tool, **arguments):
+            query = arguments.get("arguments") if tool == "world.query" else None
+            if isinstance(query, dict) and any(name.endswith("_minute") for name in query):
+                observed = call("world.observe", selection={"type": "work_order"}, limit=1)
+                if observed.get("ok") is not True:
+                    # Some models keep no work orders to observe. The query itself states the start.
+                    observed = call("world.query", operation=arguments["operation"], arguments={
+                        name: value for name, value in query.items() if not name.endswith("_minute")})
+                if observed.get("time_base") == "rfc3339":
+                    arguments["arguments"] = minute_view.published(
+                        arguments["operation"], query, observed)
             result = exchange("tools/call", {"name": tool, "arguments": arguments})
             payload = result.get("structuredContent")
             if payload is None:
                 payload = json.loads(result["content"][0]["text"])
-            return payload
+            return minute_view.view(payload) if tool == "world.query" else payload
 
         try:
             yield call, exchange

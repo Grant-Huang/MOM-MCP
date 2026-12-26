@@ -44,7 +44,7 @@ cargo run --locked -- web --db probe.sqlite3     # 默认 http://127.0.0.1:4173/
 按[绑定示例](WORLD_PROTOCOL.md#接入模式)配置 mes.json，启动 `mom-mcp world-adapter --binding mes.json`。以下为运行来源的核对步骤。
 
 - 能力卡片的 `domain.id` 为 `mes`。缺少前置登记的操作显示为 `not_connected`，直接调用返回 `UNSUPPORTED_CAPABILITY`。
-- 运行查询以 `run_virtual_minute` 为时间基。场景登记 `analysis_plan.shift_capacity` 后，通过 `mes.production.read_shift_capacity_snapshot` 读取 `shift_capacity_snapshot@1`。 [班次登记及查询契约](WORLD_PROTOCOL.md#班次产能快照)
+- 运行查询以带偏移的 RFC 3339 时刻表示时间，绑定的 `time_basis.mode` 为 `run_virtual_minute`，标明仿真来源。本版本与使用旧分钟字段的 AgentPod 不兼容，两者须一起升级，已有桌面须重新生成。场景登记 `analysis_plan.shift_capacity` 后，通过 `mes.production.read_shift_capacity_snapshot` 读取 `shift_capacity_snapshot@2`。 [班次登记及查询契约](WORLD_PROTOCOL.md#班次产能快照)
 - `local_date` 使用班次在冻结时区的当地开始日期，`planned_stops` 使用从运行锚点算起的绝对分钟。 [站点时间锚](WORLD_PROTOCOL.md#local_date-与站点时间锚的登记约定)
 
 ### 制造运营桌面

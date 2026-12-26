@@ -95,7 +95,7 @@ pub(super) fn desktop(tool: &str) -> Vec<Value> {
         "",
         &[
             ("time_base", Text, "固定为 run_virtual_minute"),
-            ("committed_minute", Minute, "本次读数的已提交分钟"),
+            ("committed_minute", Minute, "本次读数所在截面的业务时刻"),
         ],
     );
     match tool {
@@ -201,6 +201,11 @@ fn equipment_overview(fields: &mut Fields) {
             ("output", Object, "产量统计"),
             ("maintenance", Object, "维修与预防维护"),
         ],
+    );
+    fields.nullable(
+        "items",
+        &[("current_state", Text, "截面时刻的设备状态，与查询窗口无关")],
+        NO_EVIDENCE,
     );
     fields.nullable(
         "items",
@@ -411,7 +416,7 @@ fn production_trend(fields: &mut Fields) {
         ("key", Text, "序列标识。取值为 good_output_cum、wip_order_count、overdue_open_order_count 或 missing_due_order_count"),
         ("label", Text, "序列显示名称"),
         ("unit", Text, "数值单位，件或单"),
-        ("points", Array, "二元组数组。每点为 [运行虚拟分钟, 整数值或 null]，null 表示该分钟缺少证据"),
+        ("points", Array, "二元组数组。每点为 [RFC 3339 时刻, 整数值或 null]，null 表示该时刻缺少证据"),
     ]);
 }
 
@@ -541,7 +546,7 @@ fn planning(fields: &mut Fields, tool: &str) {
         }
         _ => {
             fields.items();
-            fields.add("", &[("at_minute", Minute, "查到此运行分钟")]);
+            fields.add("", &[("at_minute", Minute, "查到此时刻")]);
             fields.nullable(
                 "",
                 &[
@@ -1222,7 +1227,7 @@ pub(super) fn extend_run_query(operation: &mut Value) {
                     ("deadline", Timestamp, "来源实际时钟交期"),
                     ("completed_at", Timestamp, "来源实际时钟完工时点"),
                 ],
-                "绑定运行的交付证据使用虚拟分钟",
+                "绑定运行没有该时点",
             );
             added.nullable(
                 "evidence",

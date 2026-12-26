@@ -233,9 +233,9 @@ def stage_b(db, settings, run, first_events):
         save_json(OUT / "describe_on.json", ops)
         ids = [o["id"] for o in ops]
         check("B1 cards 28+3 with flags", len(ops) == 31, f"cards={len(ops)}")
-        contracts = {"mes.quality.read_yield": "quality_yield@1",
-                     "mes.quality.read_measurements": "quality_measurements@1",
-                     "mes.quality.read_spc": "quality_spc@1"}
+        contracts = {"mes.quality.read_yield": "quality_yield@2",
+                     "mes.quality.read_measurements": "quality_measurements@2",
+                     "mes.quality.read_spc": "quality_spc@2"}
         for op, contract in contracts.items():
             row = next((o for o in ops if o["id"] == op), None)
             check(f"B2 {op} enabled with contract",
@@ -262,9 +262,9 @@ def stage_b(db, settings, run, first_events):
         check("B3 yield deterministic read-only",
               q1["data"] == q2["data"]
               and d["committed_minute"] == committed
-              and d["time_base"] == "run_virtual_minute",
+              and q1["time_base"] == "rfc3339",
               f"committed={d['committed_minute']} "
-              f"time_base={d['time_base']} envelope_varying={env_diff}")
+              f"time_base={q1['time_base']} envelope_varying={env_diff}")
         check("B4 yield numbers match trusted recomputation",
               d["inspected_quantity"] == inspected
               and d["defect_count"] == defects

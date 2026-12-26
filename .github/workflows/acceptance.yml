@@ -32,6 +32,10 @@ jobs:
         run: python3 -B scripts/run_five_domain_template.py verify
       - name: Verify the recent-week scenario and repair dispatch
         run: python3 -B scripts/run_recent_week.py verify
+      - name: Verify the database connector against two simulated customers
+        run: |
+          cargo test --locked -p mom-database-connector
+          python3 -B scripts/check_database_connector.py verify
       - name: Verify modeling rules and version registration
         run: node scripts/check-modeling-rules.mjs
       - name: Verify laboratory five-domain preflight

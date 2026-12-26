@@ -392,7 +392,7 @@ def extend(binary, output, minutes):
     return {"ok": True, "run_id": saved["run"], "committed_minute": last, "repairs": repairs}
 
 
-def verify(binary):
+def sample():
     """Fixed start at the opening of the day shift, with an early failure on one machine."""
     start = datetime(2026, 3, 9, 13, tzinfo=timezone.utc)  # 06:00 in Vancouver
     d = definition(start, 1)
@@ -403,9 +403,14 @@ def verify(binary):
     d["warehouse_calendar"]["consumptions"]["PACK-DAILY"]["minute_of_day"] = 120
     d["warehouse_calendar"]["consumptions"]["TOOL-DAILY"]["minute_of_day"] = 120  # nothing has arrived yet
     d["warehouse_plan"]["cycle_counts"][0].update(minute=200, variance="-3")
+    return d, start.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def verify(binary):
+    d, start = sample()
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
-        run, repairs = build(binary, folder, d, start.strftime("%Y-%m-%dT%H:%M:%SZ"), 240, progress=False)
+        run, repairs = build(binary, folder, d, start, 240, progress=False)
         require(repairs >= 1, ("no machine stopped", repairs))
         write_binding(folder, folder, run)
         enabled = check_reads(binary, folder)

@@ -67,7 +67,7 @@ const READERS: &[Reader] = &[
         operation: "mes.equipment.read_state_intervals",
         collection: "items",
         paging: &[("cursor", "next_cursor")],
-        volatile: &["committed_minute", "event_cursor"],
+        volatile: &["snapshot_time", "event_cursor"],
         empty_is_proof: false,
         gap: |row| !row["gap_reason"].is_null(),
         missing: &[("items.reason", |row| row["reason_missing"] == true)],
@@ -91,13 +91,13 @@ const READERS: &[Reader] = &[
         operation: "mes.planning.read_orders",
         collection: "items",
         paging: OFFSET_PAGING,
-        volatile: &["committed_minute", "business_cursor"],
+        volatile: &["snapshot_time", "business_cursor"],
         // The ledger holds every order of the site up to the committed minute.
         empty_is_proof: true,
         gap: |_| false,
         missing: &[
-            ("items.due_minute", |row| row["outcome"] == "missing_due"),
-            ("items.qualified_minute", |row| {
+            ("items.due_at", |row| row["outcome"] == "missing_due"),
+            ("items.qualified_at", |row| {
                 row["outcome"] == "completion_time_unknown"
             }),
         ],
@@ -122,7 +122,7 @@ const READERS: &[Reader] = &[
         operation: "mes.warehouse.read_inventory_window",
         collection: "items",
         paging: OFFSET_PAGING,
-        volatile: &["committed_minute", "business_cursor"],
+        volatile: &["snapshot_time", "business_cursor"],
         empty_is_proof: false,
         // Undated or incomplete movements leave the balances empty instead of zero.
         gap: |row| row["window"]["opening"].is_null() || row["window"]["closing"].is_null(),
@@ -154,7 +154,7 @@ fn customer_file_reader(operation: String) -> &'static Reader {
 const OFFSET_PAGING: &[(&str, &str)] = &[
     ("offset", "next_offset"),
     ("at_business_cursor", "business_cursor"),
-    ("at_committed_minute", "committed_minute"),
+    ("at_snapshot_time", "snapshot_time"),
 ];
 
 pub fn fail(code: &str, message: &str) -> Value {
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn row(start: usize) -> Value {
-        json!({"equipment_id":"M1","state":"running","start_minute":start,"reason_missing":false})
+        json!({"equipment_id":"M1","state":"running","start_at":start,"reason_missing":false})
     }
 
     /// A paged source. `moving` changes the consistency token on every page.
@@ -779,14 +779,12 @@ mod tests {
                 .len()
                 .min(start + arguments["limit"].as_u64().unwrap() as usize);
             let token = if self.moving { start } else { 0 };
-            Ok(
-                json!({"ok":true,"time_base":"run_virtual_minute","as_of":"minute 9",
+            Ok(json!({"ok":true,"time_base":"rfc3339","as_of":"minute 9",
                 "time_context":{"captured_at":self.calls.get(),
                     "coverage":{"consistency_token":token.to_string()}},
-                "data":{"run_id":"secret","committed_minute":self.calls.get(),"from_minute":0,
+                "data":{"run_id":"secret","snapshot_time":self.calls.get(),"from":0,
                     "next_cursor":(end < rows.len()).then(|| end.to_string()),
-                    "items":rows[start..end]}}),
-            )
+                    "items":rows[start..end]}}))
         }
     }
 
@@ -814,7 +812,7 @@ mod tests {
     async fn reads_all_source_pages_and_returns_them_by_number() {
         let store = Store::default();
         let source = Source::new((0..250).map(row).collect());
-        let pack = prepare(&store, &source, one(json!({"from_minute":0}))).await;
+        let pack = prepare(&store, &source, one(json!({"from":0}))).await;
         let item = &pack["items"][0];
         assert_eq!(item["usable"], "yes", "{pack}");
         assert_eq!(item["checks"], json!([]));
@@ -846,7 +844,7 @@ mod tests {
             json!({"pack_id":pack["pack_id"],"evidence_id":"E1"}),
         )
         .await;
-        assert_eq!(summary["data"]["from_minute"], 0);
+        assert_eq!(summary["data"]["from"], 0);
         assert!(summary["data"].get("items").is_none());
         assert!(!summary.to_string().contains("secret"));
     }
@@ -902,7 +900,7 @@ mod tests {
     async fn checks_report_gaps_missing_reasons_and_changing_pages() {
         let store = Store::default();
         let gap =
-            json!({"equipment_id":"M1","start_minute":0,"gap_reason":"STATE_EVIDENCE_UNAVAILABLE"});
+            json!({"equipment_id":"M1","start_at":0,"gap_reason":"STATE_EVIDENCE_UNAVAILABLE"});
         let mut unexplained = row(3);
         unexplained["reason_missing"] = json!(true);
         let mixed = Source::new(vec![gap.clone(), row(1), unexplained]);
@@ -1019,8 +1017,8 @@ mod tests {
                 return Ok(fail("INVALID_CURSOR", "offset"));
             }
             let order = if second { "B" } else { "A" };
-            Ok(json!({"ok":true,"time_base":"run_virtual_minute","data":{
-                "business_cursor":7,"committed_minute":9,
+            Ok(json!({"ok":true,"time_base":"rfc3339","data":{
+                "business_cursor":7,"snapshot_time":9,
                 "next_offset":if second { Value::Null } else { json!(1) },
                 "items":[{"work_order":order,"outcome":if second { "paused" } else { "missing_due" }}]}}))
         };
@@ -1032,13 +1030,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             requests.borrow()[1],
-            json!({"limit":100,"offset":1,"at_business_cursor":7,"at_committed_minute":9})
+            json!({"limit":100,"offset":1,"at_business_cursor":7,"at_snapshot_time":9})
         );
         let item = &pack["items"][0];
         assert_eq!(item["usable"], "limited");
         assert_eq!(
             item["checks"],
-            json!([{"code":"MISSING_VALUES","path":"items.due_minute","count":1,"total":2},
+            json!([{"code":"MISSING_VALUES","path":"items.due_at","count":1,"total":2},
                 {"code":"UNMAPPED_VALUES","path":"items.outcome","count":1,"total":2}])
         );
         assert_eq!(

@@ -34,6 +34,14 @@ workflow = ".github/workflows/acceptance.yml"
 tests = ["src/customer_files.rs", "scripts/test_customer_files.py", "scripts/run_five_domain_template.py"]
 
 [[adapter_case]]
+id = "ADAPTER-DATABASE-01"
+spec = "WORLD_PROTOCOL.md"
+features = ["F01", "F02"]
+workflow = ".github/workflows/acceptance.yml"
+# Database source on SQLite only: mapping refusal, hand-written answers, two simulated customer databases compared with a run.
+tests = ["crates/database-connector/tests/hand_sample.rs", "crates/database-connector/src/sqlite.rs", "scripts/check_database_connector.py"]
+
+[[adapter_case]]
 id = "ADAPTER-WQ-01"
 spec = "acceptance/REMOTE_MCP.md"
 features = ["F01", "F02"]
@@ -2592,3 +2600,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_78_energy_efficiency_keeps_default_card_and_read_only_scope" }
+
+[[case]]
+id = "P25-93"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_93_bound_world_publishes_instants_instead_of_run_minutes" }
