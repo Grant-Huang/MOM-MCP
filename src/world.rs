@@ -517,6 +517,7 @@ impl World {
             return self.read(name, args);
         };
         let mut operation = String::new();
+        let mut refused = None;
         if name == world_analysis::QUERY
             && let Some(id) = args.get("operation").and_then(Value::as_str)
             && let Some(arguments) = args.get("arguments").and_then(Value::as_object)
@@ -524,12 +525,22 @@ impl World {
             operation = id.to_owned();
             // No operation takes an unnamed argument. Passing one on lets the source answer in its
             // usual order: an operation it does not offer comes before an invalid argument.
-            let arguments = clock
-                .arguments(id, arguments)
-                .unwrap_or_else(|| Map::from_iter([(String::new(), Value::Null)]));
+            let arguments = clock.arguments(id, arguments).unwrap_or_else(|name| {
+                refused = Some(name);
+                Map::from_iter([(String::new(), Value::Null)])
+            });
             args.insert("arguments".into(), Value::Object(arguments));
         }
         let mut reply = self.read(name, args)?;
+        // The source only saw the stand-in, so the argument is named here. A caller's own spelling
+        // of an internal name is not echoed.
+        if reply["code"] == "INVALID_ARGUMENT"
+            && let Some(name) = refused
+            && mom_mcp::mes_world::instants::public_name(&name).is_none()
+        {
+            reply["message"] = json!(format!("Invalid {name}"));
+            reply["field"] = json!(name);
+        }
         if name != DESCRIBE {
             clock.publish(&operation, &mut reply)?;
         }
