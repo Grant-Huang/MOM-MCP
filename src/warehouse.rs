@@ -839,7 +839,10 @@ impl Run<'_> {
             .get("from_minute")
             .and_then(Value::as_u64)
             .unwrap_or(to.saturating_sub(MAX_WINDOW));
-        if from > to || to > self.clock || to - from > MAX_WINDOW {
+        if to > self.clock {
+            return Ok(Err(reject("INVALID_ARGUMENT", "to_minute")));
+        }
+        if from > to || to - from > MAX_WINDOW {
             return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
         }
         let after = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;

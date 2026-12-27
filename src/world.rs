@@ -182,12 +182,17 @@ pub(crate) fn wrap_execute_read(
         (_, Some(field)) => format!("{code}: {field}"),
         _ => code.to_owned(),
     };
-    json!({
+    let mut failure = json!({
         "ok": false,
         "protocol_version": PROTOCOL_VERSION,
         "code": code,
         "message": message,
-    })
+    });
+    // Names the argument to correct, never its value.
+    if code == "INVALID_ARGUMENT" && body["field"].is_string() {
+        failure["field"] = body["field"].clone();
+    }
+    failure
 }
 
 /// 底层网关的失败码 → 协议错误码。
@@ -305,16 +310,15 @@ fn desktop_parameters(tool: &str) -> Value {
                 ("maximum", "max_value"),
             ] {
                 if let Some(value) = rule.get(schema_key) {
-                    parameter[card_key] = if schema_key == "maximum" {
-                        json!(
-                            value
-                                .as_u64()
-                                .expect("integer maximum")
-                                .min(mom_mcp::mes_world::MAX_EXACT_INTEGER)
-                        )
-                    } else {
-                        value.clone()
-                    };
+                    // The integer range of the format is no business limit. Published as one, it
+                    // invites callers to ask for a window that ends there, which is refused.
+                    if schema_key == "maximum"
+                        && value.as_u64().expect("integer maximum")
+                            >= mom_mcp::mes_world::MAX_EXACT_INTEGER
+                    {
+                        continue;
+                    }
+                    parameter[card_key] = value.clone();
                 }
             }
             parameter
@@ -513,6 +517,7 @@ impl World {
             return self.read(name, args);
         };
         let mut operation = String::new();
+        let mut refused = None;
         if name == world_analysis::QUERY
             && let Some(id) = args.get("operation").and_then(Value::as_str)
             && let Some(arguments) = args.get("arguments").and_then(Value::as_object)
@@ -520,12 +525,22 @@ impl World {
             operation = id.to_owned();
             // No operation takes an unnamed argument. Passing one on lets the source answer in its
             // usual order: an operation it does not offer comes before an invalid argument.
-            let arguments = clock
-                .arguments(id, arguments)
-                .unwrap_or_else(|| Map::from_iter([(String::new(), Value::Null)]));
+            let arguments = clock.arguments(id, arguments).unwrap_or_else(|name| {
+                refused = Some(name);
+                Map::from_iter([(String::new(), Value::Null)])
+            });
             args.insert("arguments".into(), Value::Object(arguments));
         }
         let mut reply = self.read(name, args)?;
+        // The source only saw the stand-in, so the argument is named here. A caller's own spelling
+        // of an internal name is not echoed.
+        if reply["code"] == "INVALID_ARGUMENT"
+            && let Some(name) = refused
+            && mom_mcp::mes_world::instants::public_name(&name).is_none()
+        {
+            reply["message"] = json!(format!("Invalid {name}"));
+            reply["field"] = json!(name);
+        }
         if name != DESCRIBE {
             clock.publish(&operation, &mut reply)?;
         }
@@ -896,6 +911,7 @@ impl World {
                 &self.process_points,
             );
         }
+        mom_mcp::mes_world::instants::describe_windows(&mut result["capabilities"]);
         if self.clock.is_some() {
             mom_mcp::mes_world::instants::publish_card(&mut result["capabilities"]);
         }

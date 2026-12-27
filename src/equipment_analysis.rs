@@ -693,7 +693,10 @@ impl Run<'_> {
         let clock = cursor.clock;
         let to = requested_to.unwrap_or(clock + 1);
         let from = requested_from.unwrap_or_else(|| recent_from(to, DEFAULT_WINDOW));
-        if from >= to || to > clock + 1 || to - from > MAX_WINDOW {
+        if to > clock + 1 {
+            return Ok(Err(reject("INVALID_ARGUMENT", "to_minute")));
+        }
+        if from >= to || to - from > MAX_WINDOW {
             return Ok(Err(reject("INVALID_ARGUMENT", "from_minute")));
         }
 

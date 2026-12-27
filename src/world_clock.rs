@@ -24,34 +24,39 @@ impl WorldClock {
         Ok(Self(settings))
     }
 
-    /// Public query arguments to the ones the run tools take. `None` when an argument is invalid.
+    /// Public query arguments to the ones the run tools take. The error is the first invalid name.
     pub(crate) fn arguments(
         &self,
         operation: &str,
         arguments: &Map<String, Value>,
-    ) -> Option<Map<String, Value>> {
+    ) -> Result<Map<String, Value>, String> {
         arguments
             .iter()
             .map(|(name, value)| {
-                // Internal names are not a second way in.
-                if public_name(name).is_some() {
-                    return None;
-                }
-                let Some((internal, rounding)) = internal_name(name) else {
-                    return Some((name.clone(), value.clone()));
-                };
-                let minute = self.minute(value.as_str()?, rounding)?;
-                let minute = minute - window_shift(operation, &internal);
-                // A window may open before the run, whose start is the opening state. The reply
-                // states the start it used. Every other moment must lie inside the run.
-                let minute = if internal.ends_with("from_minute") {
-                    minute.max(0)
-                } else {
-                    minute
-                };
-                Some((internal, json!(u64::try_from(minute).ok()?)))
+                self.argument(operation, name, value)
+                    .ok_or_else(|| name.clone())
             })
             .collect()
+    }
+
+    fn argument(&self, operation: &str, name: &str, value: &Value) -> Option<(String, Value)> {
+        // Internal names are not a second way in.
+        if public_name(name).is_some() {
+            return None;
+        }
+        let Some((internal, rounding)) = internal_name(name) else {
+            return Some((name.to_owned(), value.clone()));
+        };
+        let minute = self.minute(value.as_str()?, rounding)?;
+        let minute = minute - window_shift(operation, &internal);
+        // A window may open before the run, whose start is the opening state. The reply
+        // states the start it used. Every other moment must lie inside the run.
+        let minute = if internal.ends_with("from_minute") {
+            minute.max(0)
+        } else {
+            minute
+        };
+        Some((internal, json!(u64::try_from(minute).ok()?)))
     }
 
     fn minute(&self, text: &str, rounding: Rounding) -> Option<i64> {
@@ -69,9 +74,20 @@ impl WorldClock {
         }
     }
 
-    /// Rewrites a successful reply in place. `operation` is empty for observations and events.
+    /// Rewrites a reply in place. `operation` is empty for observations and events.
     pub(crate) fn publish(&self, operation: &str, reply: &mut Value) -> anyhow::Result<()> {
         if reply["ok"] != true {
+            // A refused argument is named the way the caller wrote it.
+            if let Some(public) = reply
+                .get("field")
+                .and_then(Value::as_str)
+                .and_then(public_name)
+            {
+                reply["field"] = json!(public);
+                if reply.get("message").is_some() {
+                    reply["message"] = json!(format!("Invalid {public}"));
+                }
+            }
             return Ok(());
         }
         let mut writer = Writer {
@@ -242,6 +258,7 @@ mod tests {
     fn arguments(operation: &str, value: Value) -> Option<Value> {
         clock()
             .arguments(operation, value.as_object().unwrap())
+            .ok()
             .map(Value::Object)
     }
 

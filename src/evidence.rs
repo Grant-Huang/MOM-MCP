@@ -358,14 +358,17 @@ impl Store {
                 .find(|reader| reader.operation == item.operation)
                 .filter(|reader| offers(card, reader.operation));
             let collected = match reader {
-                None => Err("UNSUPPORTED_CAPABILITY".to_owned()),
+                None => Err(refused("UNSUPPORTED_CAPABILITY")),
                 Some(reader) => collect(reader, item.arguments, &mut bytes, &query).await?,
             };
             if bytes > MAX_PACK_BYTES {
                 return Ok(fail("EVIDENCE_LIMIT", "The evidence pack is too large"));
             }
             match collected {
-                Err(code) => items.push(json!({"key":item.key,"usable":"no","code":code})),
+                Err(mut entry) => {
+                    entry["key"] = json!(item.key);
+                    items.push(entry);
+                }
                 Ok(mut found) => {
                     let id = format!("E{}", index + 1);
                     found.evidence.digest = digest(card, &found.evidence);
@@ -493,14 +496,19 @@ struct Collected {
     context: Vec<(&'static str, Value)>,
 }
 
+/// The entry of an item that was not read.
+fn refused(code: &str) -> Value {
+    json!({"usable":"no","code":code})
+}
+
 /// Reads every page of one query. The outer error is a transport failure; the inner one is the
-/// protocol code to report for this item only.
+/// entry to report for this item only.
 async fn collect<Q, F, E>(
     reader: &'static Reader,
     arguments: Map<String, Value>,
     bytes: &mut usize,
     query: &Q,
-) -> Result<Result<Collected, String>, E>
+) -> Result<Result<Collected, Value>, E>
 where
     Q: Fn(&'static str, Map<String, Value>) -> F,
     F: Future<Output = Result<Value, E>>,
@@ -508,7 +516,7 @@ where
     // Paging belongs to the service here. Accepting it would silently return part of the data.
     let paged = |name: &str| reader.paging.iter().any(|(argument, _)| *argument == name);
     if arguments.keys().any(|name| name == "limit" || paged(name)) {
-        return Ok(Err("INVALID_ARGUMENT".into()));
+        return Ok(Err(refused("INVALID_ARGUMENT")));
     }
     let mut request = arguments.clone();
     request.insert("limit".into(), json!(SOURCE_PAGE_ROWS));
@@ -525,13 +533,18 @@ where
                 break;
             }
             let code = page["code"].as_str().unwrap_or("INVALID_SOURCE_RESPONSE");
-            return Ok(Err(code.to_owned()));
+            let mut entry = refused(code);
+            // Names the argument to correct. The source's own wording stays out.
+            if code == "INVALID_ARGUMENT" && page["field"].is_string() {
+                entry["field"] = page["field"].clone();
+            }
+            return Ok(Err(entry));
         }
         let Some(mut found) = page["data"]
             .get_mut(reader.collection)
             .and_then(|list| list.as_array_mut().map(std::mem::take))
         else {
-            return Ok(Err("INVALID_SOURCE_RESPONSE".into()));
+            return Ok(Err(refused("INVALID_SOURCE_RESPONSE")));
         };
         *bytes += page["data"].to_string().len()
             + found.iter().map(|row| row.to_string().len()).sum::<usize>();
@@ -769,7 +782,11 @@ mod tests {
         async fn query(&self, arguments: Map<String, Value>) -> Result<Value, Infallible> {
             self.calls.set(self.calls.get() + 1);
             if let Some(code) = self.failure.get() {
-                return Ok(fail(code, "x"));
+                let mut refusal = fail(code, "x");
+                if code == "INVALID_ARGUMENT" {
+                    refusal["field"] = json!("to_minute");
+                }
+                return Ok(refusal);
             }
             let rows = self.rows.borrow();
             let start = arguments.get("cursor").map_or(0, |cursor| {
@@ -879,6 +896,12 @@ mod tests {
             json!({"key":"b","usable":"no","code":"UNSUPPORTED_CAPABILITY"})
         );
         assert_eq!(pack["items"][2]["code"], "INVALID_ARGUMENT");
+        // The source names the argument it refused; its own wording is not passed on.
+        source.failure.set(Some("INVALID_ARGUMENT"));
+        assert_eq!(
+            prepare(&store, &source, one(json!({}))).await["items"][0],
+            json!({"key":"stops","usable":"no","code":"INVALID_ARGUMENT","field":"to_minute"})
+        );
         source.failure.set(Some("WORLD_UNAVAILABLE"));
         let down = prepare(&store, &source, one(json!({}))).await;
         assert_eq!(down["code"], "WORLD_UNAVAILABLE");
