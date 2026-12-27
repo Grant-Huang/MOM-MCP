@@ -469,6 +469,48 @@ struct IdleStretch {
     in_plan: u64,
 }
 
+/// Idle periods that reach into the window. They are joined over the whole history first, so
+/// neither the window edge nor a change inside the idle time shortens a period. Without a
+/// planned grid the minutes are still known and only `in_plan` stays zero.
+fn idle_stretches(
+    segments: &[Segment],
+    planned: Option<&[bool]>,
+    from: u64,
+    to: u64,
+    clock: u64,
+) -> Vec<IdleStretch> {
+    let mut stretches = Vec::<IdleStretch>::new();
+    for segment in segments {
+        if segment.status.is_none_or(|status| status.state != "idle") {
+            continue;
+        }
+        let start = segment.start.max(from);
+        let end = segment.end.unwrap_or(clock).min(to).max(start);
+        let minutes = end - start;
+        let in_plan = planned.filter(|_| minutes > 0).map_or(0, |grid| {
+            grid[(start - from) as usize..(end - from) as usize]
+                .iter()
+                .filter(|&&yes| yes)
+                .count() as u64
+        });
+        match stretches.last_mut() {
+            Some(last) if last.end == Some(segment.start) => {
+                last.end = segment.end;
+                last.minutes += minutes;
+                last.in_plan += in_plan;
+            }
+            _ => stretches.push(IdleStretch {
+                start: segment.start,
+                end: segment.end,
+                minutes,
+                in_plan,
+            }),
+        }
+    }
+    stretches.retain(|stretch| stretch.minutes > 0);
+    stretches
+}
+
 #[derive(Default)]
 struct Output {
     completed: u64,
@@ -599,6 +641,7 @@ pub(crate) struct Run<'a> {
     pub clock: u64,
     pub minute_history: bool,
     /// Adds idle stretches and lost minutes by cause for the loss read. Not part of the overview.
+    /// The stretches are null when the window is not fully covered by state evidence.
     pub loss_detail: bool,
     pub fault_sources: BTreeSet<&'a str>,
     pub evidence: Evidence,
@@ -780,7 +823,6 @@ impl Run<'_> {
             let mut unknown = 0;
             let mut operating_in_plan = 0;
             let mut classified_in_plan = 0;
-            let mut stretches = Vec::<IdleStretch>::new();
             let mut lost_in_plan = BTreeMap::<(&str, Option<&str>), u64>::new();
             for segment in &segments {
                 let start = segment.start.max(from);
@@ -797,22 +839,6 @@ impl Run<'_> {
                             .filter(|&&yes| yes)
                             .count() as u64
                     };
-                    if self.loss_detail && status.state == "idle" {
-                        let in_plan = planned_grid.as_ref().map_or(0, in_plan);
-                        match stretches.last_mut() {
-                            Some(last) if last.end == Some(segment.start) => {
-                                last.end = segment.end;
-                                last.minutes += minutes;
-                                last.in_plan += in_plan;
-                            }
-                            _ => stretches.push(IdleStretch {
-                                start: segment.start,
-                                end: segment.end,
-                                minutes,
-                                in_plan,
-                            }),
-                        }
-                    }
                     if let Some(grid) = &planned_grid {
                         // Planned stops are not a loss and running time is not lost.
                         if self.loss_detail && !matches!(status.state, "running" | "planned_stop") {
@@ -954,7 +980,13 @@ impl Run<'_> {
                 "output":{"completed_quantity":completed,"quantity_during_peer_fault":during_peer_fault}}));
             if self.loss_detail {
                 let states = &mut items.last_mut().expect("device just added")["states"];
-                states["idle_stretches"] = json!(stretches);
+                states["idle_stretches"] = json!(operating.map(|_| idle_stretches(
+                    &segments,
+                    planned_grid.as_deref(),
+                    from,
+                    to,
+                    clock
+                )));
                 states["lost_in_plan"] = lost_in_plan
                     .iter()
                     .filter(|(_, minutes)| **minutes > 0)
@@ -1240,6 +1272,81 @@ mod tests {
                 (Some("dispatched_not_started"), Some(false)),
             ]
         );
+    }
+
+    #[test]
+    fn idle_stretches_keep_their_length_and_need_no_calendar() {
+        // Idle from 11 to 13, then still idle from 20.
+        let changes = [
+            (0, json!({"state":"running"})),
+            (11, json!({"state":"idle"})),
+            (13, json!({"state":"running"})),
+            (20, json!({"state":"idle"})),
+        ];
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let segments = segments(None, &Maintenance::default(), &[], &transitions, 30);
+        let read = |planned: Option<&[bool]>, from, to| {
+            idle_stretches(&segments, planned, from, to, 30)
+                .iter()
+                .map(|row| (row.start, row.end, row.minutes, row.in_plan))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(None, 10, 14), [(11, Some(13), 2, 0)]);
+        assert_eq!(
+            read(Some(&[true, true, false, true]), 10, 14),
+            [(11, Some(13), 2, 1)]
+        );
+        // Cut on either side, a stretch keeps its real bounds.
+        assert_eq!(read(None, 12, 14), [(11, Some(13), 1, 0)]);
+        assert_eq!(read(None, 10, 12), [(11, Some(13), 1, 0)]);
+        assert_eq!(read(None, 25, 30), [(20, None, 5, 0)]);
+        assert!(read(None, 14, 20).is_empty());
+    }
+
+    #[test]
+    fn a_new_idle_reason_never_turns_a_long_stop_into_a_micro_stop() {
+        // Idle from 0 to 10 with a new reason at 8, running, then idle again from 20 with a
+        // new reason at 23 and still idle at 30.
+        let changes = [
+            (0, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (8, json!({"state":"idle","reason":"dispatched_not_started"})),
+            (10, json!({"state":"running"})),
+            (20, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (23, json!({"state":"idle"})),
+        ];
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let segments = segments(None, &Maintenance::default(), &[], &transitions, 30);
+        for (from, to, start, end) in [
+            (0, 10, 0, Some(10)),
+            // The window edge falls on the change of reason, on either side of it.
+            (8, 10, 0, Some(10)),
+            (5, 8, 0, Some(10)),
+            // Still idle, so its length is not known yet.
+            (20, 23, 20, None),
+            (23, 30, 20, None),
+        ] {
+            let grid = vec![true; (to - from) as usize];
+            let rows = idle_stretches(&segments, Some(&grid), from, to, 30);
+            assert_eq!(rows.len(), 1);
+            assert_eq!((rows[0].start, rows[0].end), (start, end));
+            assert_eq!((rows[0].minutes, rows[0].in_plan), (to - from, to - from));
+            let item = json!({
+                "efficiency":{"planned_minutes":to - from,"operating_minutes":0},
+                "states":{"idle_stretches":rows}
+            });
+            let losses =
+                crate::equipment_losses::compose_device(&item, from, to, Some(5), None)["losses"]
+                    .clone();
+            assert_eq!(losses["micro_stop"]["minutes"], 0, "[{from},{to})");
+            assert_eq!(losses["micro_stop"]["starts"], 0);
+            assert_eq!(losses["unallocated_minutes"], to - from);
+        }
     }
 
     #[test]
