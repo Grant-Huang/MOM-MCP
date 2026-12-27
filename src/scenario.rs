@@ -265,8 +265,14 @@ impl Definition {
             dispatch_rejection,
         )?;
         if let Some(config) = &self.equipment_facts {
-            let activity =
-                crate::mes::equipment_activity(tx, run, setup, &self.work_orders, config)?;
+            let activity = crate::mes::equipment_activity(
+                tx,
+                run,
+                setup,
+                &self.work_orders,
+                config,
+                minute as u64,
+            )?;
             if let Err(code) = state.record_equipment_states(activity) {
                 return Ok(Err(code));
             }
@@ -2552,7 +2558,7 @@ impl Scenarios {
                         plan: definition.analysis_plan.as_ref(),
                         events,
                         clock,
-                        idle_stretches: true,
+                        loss_detail: true,
                         minute_history: simulation
                             .as_ref()
                             .is_some_and(Simulation::has_host_minute_history),
@@ -3847,7 +3853,7 @@ impl Scenarios {
                     .as_ref()
                     .map_or(&[], |s| s.timeline.events.as_slice()),
                 clock,
-                idle_stretches: false,
+                loss_detail: false,
                 minute_history: stored
                     .as_ref()
                     .is_some_and(Simulation::has_host_minute_history),
@@ -3947,7 +3953,7 @@ impl Scenarios {
                     plan: definition.analysis_plan.as_ref(),
                     events,
                     clock,
-                    idle_stretches: false,
+                    loss_detail: false,
                     minute_history: stored
                         .as_ref()
                         .is_some_and(Simulation::has_host_minute_history),
@@ -4198,6 +4204,7 @@ impl Scenarios {
                                 setup,
                                 &definition.work_orders,
                                 config,
+                                state.timeline.clock,
                             )?,
                         })
                     } else {

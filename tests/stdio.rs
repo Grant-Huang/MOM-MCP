@@ -17277,7 +17277,7 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
     definition["event_rules"][0]["delay"] =
         json!({"distribution":"uniform","min_minutes":11.1,"max_minutes":11.2});
     let short_delay = json!({"distribution":"uniform","min_minutes":1.1,"max_minutes":1.2});
-    definition["equipment_facts"] = json!({"devices":{
+    definition["equipment_facts"] = json!({"idle_reasons":true,"devices":{
         "VMC-01":{"component":{"id":"SPINDLE-01","wear_life_minutes":2,"repair_delay":short_delay}},
         "VMC-02":{"component":{"id":"SPINDLE-02","random_failure_delay":short_delay,"repair_delay":short_delay}},
         "VMC-03":{"changeovers":[{"from_minute":4,"to_minute":7,"from_part":"PART-A","to_part":"PART-B"}]}
@@ -17471,13 +17471,18 @@ async fn p25_30_cnc_equipment_facts_replay_across_a_shift() {
                     "changeover",
                     json!({"from_part":change["from_part"],"to_part":change["to_part"]}),
                 ),
+                "idle" if change["reason"].is_string() => {
+                    ("idle", json!({"idle_reason":change["reason"]}))
+                }
                 state => (state, Value::Null),
             };
+            // An idle device whose reason the orders do not settle says so.
+            let missing = state == "idle" && reason.is_null();
             assert_eq!(
                 item,
                 &json!({"equipment_id":device,"state":state,
                 "start_minute":start,"end_minute":end,"ongoing":end.is_none(),
-                "reason":reason,"reason_missing":false}),
+                "reason":reason,"reason_missing":missing}),
                 "{change}"
             );
             *minutes.entry(state).or_insert(0) += end.unwrap_or(480) - start;

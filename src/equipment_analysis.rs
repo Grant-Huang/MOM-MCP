@@ -285,6 +285,10 @@ struct Status<'a> {
     reason: Option<&'a Value>,
 }
 
+fn idle_reason(reason: &Value) -> Option<&str> {
+    reason["reason"].as_str()
+}
+
 struct Segment<'a> {
     start: u64,
     end: Option<u64>,
@@ -309,12 +313,14 @@ impl Segment<'_> {
                     "changeover" => Some(json!({
                         "from_part":reason["from_part"].as_str(),"to_part":reason["to_part"].as_str(),
                     })),
+                    "idle" => idle_reason(reason).map(|value| json!({"idle_reason":value})),
                     _ => None,
                 });
                 let needed: &[&str] = match status.state {
                     "fault" => &["component_id", "fault_type"],
                     "starved" => &["material_id"],
                     "changeover" => &["from_part", "to_part"],
+                    "idle" => &["idle_reason"],
                     _ => &[],
                 };
                 let missing = needed
@@ -634,9 +640,9 @@ pub(crate) struct Run<'a> {
     pub events: &'a [Event],
     pub clock: u64,
     pub minute_history: bool,
-    /// Adds each idle stretch to the overview for the loss read. Never published on its own.
-    /// Null when the window is not fully covered by state evidence.
-    pub idle_stretches: bool,
+    /// Adds idle stretches and lost minutes by cause for the loss read. Not part of the overview.
+    /// The stretches are null when the window is not fully covered by state evidence.
+    pub loss_detail: bool,
     pub fault_sources: BTreeSet<&'a str>,
     pub evidence: Evidence,
 }
@@ -817,6 +823,7 @@ impl Run<'_> {
             let mut unknown = 0;
             let mut operating_in_plan = 0;
             let mut classified_in_plan = 0;
+            let mut lost_in_plan = BTreeMap::<(&str, Option<&str>), u64>::new();
             for segment in &segments {
                 let start = segment.start.max(from);
                 let end = segment.end.unwrap_or(clock).min(to);
@@ -833,6 +840,15 @@ impl Run<'_> {
                             .count() as u64
                     };
                     if let Some(grid) = &planned_grid {
+                        // Planned stops are not a loss and running time is not lost.
+                        if self.loss_detail && !matches!(status.state, "running" | "planned_stop") {
+                            let cause = status
+                                .reason
+                                .filter(|_| status.state == "idle")
+                                .and_then(idle_reason);
+                            *lost_in_plan.entry((status.state, cause)).or_default() +=
+                                in_plan(grid);
+                        }
                         match status.state {
                             "running" => operating_in_plan += in_plan(grid),
                             "fault" | "repair" | "changeover" => {
@@ -962,15 +978,24 @@ impl Run<'_> {
                     "classified_in_plan_minutes":planned.map(|_| classified_in_plan)},
                 "maintenance":{"repair_starts_by_type":repair_types,"in_progress":in_progress,"preventive_backlog":backlog},
                 "output":{"completed_quantity":completed,"quantity_during_peer_fault":during_peer_fault}}));
-            if self.idle_stretches {
-                items.last_mut().expect("device just added")["states"]["idle_stretches"] =
-                    json!(operating.map(|_| idle_stretches(
-                        &segments,
-                        planned_grid.as_deref(),
-                        from,
-                        to,
-                        clock
-                    )));
+            if self.loss_detail {
+                let states = &mut items.last_mut().expect("device just added")["states"];
+                states["idle_stretches"] = json!(operating.map(|_| idle_stretches(
+                    &segments,
+                    planned_grid.as_deref(),
+                    from,
+                    to,
+                    clock
+                )));
+                states["lost_in_plan"] = lost_in_plan
+                    .iter()
+                    .filter(|(_, minutes)| **minutes > 0)
+                    .map(|((state, cause), minutes)| {
+                        json!({"state":state,"idle_reason":cause,
+                            "reason_missing":*state == "idle" && cause.is_none(),
+                            "minutes":minutes})
+                    })
+                    .collect();
             }
             let pools = [(0, None, None), (2, line, Some(center))];
             for key in pools
@@ -1216,6 +1241,40 @@ mod tests {
     }
 
     #[test]
+    fn idle_time_carries_its_reason_or_says_it_is_missing() {
+        let changes = [
+            (0, json!({"state":"idle"})),
+            (3, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (5, json!({"state":"idle","reason":"dispatched_not_started"})),
+        ];
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let rows: Vec<_> = segments(None, &Maintenance::default(), &[], &transitions, 6)
+            .iter()
+            .map(|segment| segment.item("MILL", 6))
+            .collect();
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["reason"]["idle_reason"].as_str(),
+                    row["reason_missing"].as_bool(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (None, Some(true)),
+                (Some("no_dispatchable_order"), Some(false)),
+                (Some("dispatched_not_started"), Some(false)),
+            ]
+        );
+    }
+
+    #[test]
     fn idle_stretches_keep_their_length_and_need_no_calendar() {
         // Idle from 11 to 13, then still idle from 20.
         let changes = [
@@ -1245,6 +1304,49 @@ mod tests {
         assert_eq!(read(None, 10, 12), [(11, Some(13), 1, 0)]);
         assert_eq!(read(None, 25, 30), [(20, None, 5, 0)]);
         assert!(read(None, 14, 20).is_empty());
+    }
+
+    #[test]
+    fn a_new_idle_reason_never_turns_a_long_stop_into_a_micro_stop() {
+        // Idle from 0 to 10 with a new reason at 8, running, then idle again from 20 with a
+        // new reason at 23 and still idle at 30.
+        let changes = [
+            (0, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (8, json!({"state":"idle","reason":"dispatched_not_started"})),
+            (10, json!({"state":"running"})),
+            (20, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (23, json!({"state":"idle"})),
+        ];
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let segments = segments(None, &Maintenance::default(), &[], &transitions, 30);
+        for (from, to, start, end) in [
+            (0, 10, 0, Some(10)),
+            // The window edge falls on the change of reason, on either side of it.
+            (8, 10, 0, Some(10)),
+            (5, 8, 0, Some(10)),
+            // Still idle, so its length is not known yet.
+            (20, 23, 20, None),
+            (23, 30, 20, None),
+        ] {
+            let grid = vec![true; (to - from) as usize];
+            let rows = idle_stretches(&segments, Some(&grid), from, to, 30);
+            assert_eq!(rows.len(), 1);
+            assert_eq!((rows[0].start, rows[0].end), (start, end));
+            assert_eq!((rows[0].minutes, rows[0].in_plan), (to - from, to - from));
+            let item = json!({
+                "efficiency":{"planned_minutes":to - from,"operating_minutes":0},
+                "states":{"idle_stretches":rows}
+            });
+            let losses =
+                crate::equipment_losses::compose_device(&item, from, to, Some(5), None)["losses"]
+                    .clone();
+            assert_eq!(losses["micro_stop"]["minutes"], 0, "[{from},{to})");
+            assert_eq!(losses["micro_stop"]["starts"], 0);
+            assert_eq!(losses["unallocated_minutes"], to - from);
+        }
     }
 
     #[test]

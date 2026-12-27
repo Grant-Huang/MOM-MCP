@@ -138,6 +138,19 @@ pub(crate) fn compose_device(
         .unwrap_or(0);
     let explained = classified + micro_in_plan;
     let residual = availability_loss.map(|loss| loss.saturating_sub(explained));
+    // Every lost minute once: the recorded states, then what no state covers. Micro stops are
+    // short idle minutes seen by length, so they stay out of this split.
+    let by_cause = availability_loss.map(|loss| {
+        let causes = item["states"]["lost_in_plan"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let recorded: u64 = causes
+            .iter()
+            .filter_map(|cause| cause["minutes"].as_u64())
+            .sum();
+        json!({"items":causes,"unrecorded_minutes":loss.saturating_sub(recorded)})
+    });
     let faults = item["reliability"]["faults"]
         .as_array()
         .cloned()
@@ -219,6 +232,7 @@ pub(crate) fn compose_device(
             "startup_quality_loss": Value::Null,
             "stable_quality_loss": Value::Null,
             "unallocated_minutes": residual,
+            "by_cause": by_cause,
         },
         "availability_loss_minutes": availability_loss,
         "classified_stop_minutes": classified,
@@ -464,7 +478,11 @@ mod tests {
                 "changeover": 0,
                 "planned_stop": 5,
                 "idle": 2
-            }, "idle_stretches": [{"start": 30, "end": 32, "minutes": 2, "in_plan": 2}]},
+            }, "idle_stretches": [{"start": 30, "end": 32, "minutes": 2, "in_plan": 2}],
+            "lost_in_plan": [
+                {"state": "changeover", "idle_reason": null, "reason_missing": false, "minutes": 5},
+                {"state": "idle", "idle_reason": "no_dispatchable_order", "reason_missing": false, "minutes": 2}
+            ]},
             "reliability": {
                 "faults": [{"start_minute": 12, "end_minute": 17}],
                 "planned_fault_overlap_minutes": 2,
@@ -484,6 +502,17 @@ mod tests {
         assert_eq!(split["losses"]["unallocated_minutes"], 7);
         let above = compose_device(&item, 0, 100, Some(1), Some("v1"));
         assert_eq!(above["losses"]["micro_stop"]["minutes"], 0);
+        let causes = &above["losses"]["by_cause"];
+        let split: u64 = causes["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cause| cause["minutes"].as_u64().unwrap())
+            .sum();
+        assert_eq!(
+            above["availability_loss_minutes"],
+            split + causes["unrecorded_minutes"].as_u64().unwrap()
+        );
         // Short stops leave the residual, longer ones stay in it.
         assert_eq!(below["losses"]["unallocated_minutes"], 3);
         assert_eq!(above["losses"]["unallocated_minutes"], 5);

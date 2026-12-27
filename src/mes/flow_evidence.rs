@@ -189,7 +189,11 @@ fn machine_state(config: &Config, monitor: &Monitor, asset: &str, now: u64) -> V
     let Some((activity, calendar)) = monitor.committed_activity(asset) else {
         return json!({"state":"unknown"});
     };
-    let mut value = json!(activity);
+    // Machine segments split on their detail. Only the state separates idle time here.
+    let mut value = match activity {
+        Activity::Idle { .. } => json!({"state":"idle"}),
+        activity => json!(activity),
+    };
     if matches!(activity, Activity::Running)
         && let Some(loss) = config.loss(asset, now)
     {

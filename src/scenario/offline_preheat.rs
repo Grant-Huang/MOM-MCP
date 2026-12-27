@@ -641,6 +641,7 @@ fn run_segment(
                         setup,
                         &definition.work_orders,
                         config,
+                        clock,
                     )?,
                 })
             } else {
