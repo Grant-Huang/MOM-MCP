@@ -1748,6 +1748,14 @@ fn finish_automatic_inspection(
                 Value::Null
             };
         if let (Some(plan), Some(sample)) = (plan, sample) {
+            // Only a first inspection counts defects. The phenomena never decide the result.
+            if let Some(catalog) = config
+                .defect_phenomena
+                .as_ref()
+                .filter(|_| rework.is_none())
+            {
+                evidence["defect_phenomena"] = catalog.observe(number, &sample.failures);
+            }
             evidence["measurement"] = sample.evidence;
             evidence["failed_characteristics"] = json!(sample.failures);
             if number == 1 && rework.is_none() {
