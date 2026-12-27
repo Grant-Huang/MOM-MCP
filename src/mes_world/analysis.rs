@@ -192,6 +192,12 @@ fn evidence(id: &str) -> Value {
             "null_means": "缺少适用机会数时不计算 DPMO，也不转换西格玛等级"
         }));
         rules.push(json!({
+            "path": "phenomena",
+            "missing": null,
+            "null_means": "未登记缺陷现象字典或窗口内无首次检验，不表示没有缺陷",
+            "zero_is_measured": true
+        }));
+        rules.push(json!({
             "path": "rty",
             "missing": null,
             "null_means": "工序路线不可比或首过证据不足时不连乘"

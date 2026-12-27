@@ -2407,7 +2407,7 @@ features = ["F02", "F05", "F08", "F09", "F10", "F11", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_61_registered_model_version_keeps_prior_runs" }
 
-# RECENT-WEEK-01 to RECENT-WEEK-03 extend P25-60, P25-36, P25-30 and P25-70 in CI via scripts/run_recent_week.py verify (see acceptance/P25.md).
+# RECENT-WEEK-01 to RECENT-WEEK-04 extend P25-60, P25-36, P25-30, P25-70 and P25-71 in CI via scripts/run_recent_week.py verify (see acceptance/P25.md).
 # WORLD-DESKTOP-01 extends P25-62 in CI via scripts/check_desktop_handoff.py (see acceptance/P25.md).
 [[case]]
 id = "P25-65"

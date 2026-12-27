@@ -116,6 +116,17 @@ def definition(start, days):
                     {"characteristic": "depth", "first": 15, "every": 37, "shift_um": 30},
                 ],
             },
+            # A simulated dictionary. A scratch is cosmetic and does not depend on any dimension.
+            "defect_phenomena": {
+                "version": "SIM-1",
+                "codes": {"OUT_OF_TOLERANCE": "尺寸超差", "BURR": "毛刺", "SCRATCH": "划伤"},
+                "observed": [
+                    {"code": "OUT_OF_TOLERANCE", "characteristic": "diameter"},
+                    {"code": "OUT_OF_TOLERANCE", "characteristic": "depth"},
+                    {"code": "BURR", "characteristic": "width"},
+                    {"code": "SCRATCH", "first": 3, "every": 13},
+                ],
+            },
         },
     )
     plant["flow_evidence"] = {
@@ -439,8 +450,29 @@ def check_unit_mismatch(binary):
         require("cycleTime" not in process and process["standardTimeGap"] == gap, process)
 
 
+def check_defect_phenomena(binary):
+    """One day shift: phenomena stand next to the failed dimensions, with names, and split without loss."""
+    d, start = sample()
+    with tempfile.TemporaryDirectory(prefix="mom-defects-") as folder:
+        folder = Path(folder) / "run"
+        run, _ = build(binary, folder, d, start, 480, progress=False)
+        write_binding(folder, folder, run)
+        with mcp(binary, "world-adapter", "--binding", str(folder / "mes.json")) as (call, _):
+            defects = query(call, "mes.quality.read_yield", {})["data"]
+    phenomena = defects["phenomena"]
+    sizes = {row["defect_code"]: row["defect_count"] for row in defects["pareto"]}
+    found = {row["phenomenon_code"]: row["defect_count"] for row in phenomena["pareto"]}
+    # The third lot is scratched but passes. The fourth fails on width and shows burrs.
+    require(found == {"SCRATCH": 1, "BURR": 1} and sizes == {"width": 1}, (found, sizes))
+    require(defects["defect_count"] == 1 and defects["failed_inspections"] == 1, defects)
+    require(all(row["phenomenon_name"] for row in phenomena["pareto"]), phenomena)
+    for layer in phenomena["layers"].values():
+        require(sum(row["defect_count"] for part in layer for row in part["pareto"]) == 2, layer)
+
+
 def verify(binary):
     check_unit_mismatch(binary)
+    check_defect_phenomena(binary)
     d, start = sample()
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
@@ -484,6 +516,7 @@ def verify(binary):
                 if not cursor:
                     break
             rework = query(call, "mes.quality.read_overview", {})["data"]
+            defects = query(call, "mes.quality.read_yield", {})["data"]
         # 7,200 seconds for a lot of ten, five people on ten machines.
         require(shift["processes"][0]["cycleTime"] == {"value": 720.0, "unit": "sec/unit"}, shift["processes"])
         require(shift["personnel"]["pools"][0]["headcount"] == 5, shift["personnel"])
@@ -496,6 +529,8 @@ def verify(binary):
                 total = sum(cause["minutes"] for cause in split["items"]) + split["unrecorded_minutes"]
                 require(total == row["availability_loss_minutes"], (row["equipment_id"], split))
         require("no_dispatchable_order" in causes, causes)
+        # Nothing has reached final inspection yet, which is not the same as no defects.
+        require(defects["phenomena"] is None and "defect_phenomena" in defects["gaps"], defects)
         # Without a start the read goes back to the first minute.
         require(rework["from_minute"] == 0 and rework["to_minute"] == 241, rework)
         require(len(counts) == 1 and counts[0]["order_status"] == "frozen", counts)

@@ -769,7 +769,13 @@ pub fn extend_run_card(
                     "同路线可比工序首过连乘；不可比时为 null",
                     true
                 ),
-                field("pareto", "array", "缺陷代码及累计占比", false),
+                field("pareto", "array", "不合格尺寸及累计占比", false),
+                field(
+                    "phenomena",
+                    "object",
+                    "按登记字典统计的缺陷现象排行，附产品、设备和班次分层；未登记字典时为 null",
+                    true
+                ),
                 field("funnel", "object", "首次检验、返工、报废和结案良率", false),
                 field(
                     "layers",

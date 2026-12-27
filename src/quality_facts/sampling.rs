@@ -30,7 +30,7 @@ impl Cause {
     }
 }
 
-const FEATURES: [&str; 5] = ["diameter", "width", "height", "depth", "length"];
+pub(super) const FEATURES: [&str; 5] = ["diameter", "width", "height", "depth", "length"];
 
 pub(crate) struct Sample {
     pub evidence: Value,

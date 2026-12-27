@@ -40,8 +40,22 @@ struct Inspection {
     quantity: Option<u64>,
     result: Option<String>,
     characteristics: Vec<String>,
+    /// Absent when the scenario registered no dictionary.
+    phenomena: Option<Phenomena>,
     opportunities: Option<u64>,
     stage: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct Phenomena {
+    catalog_version: String,
+    items: Vec<Phenomenon>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Phenomenon {
+    code: String,
+    name: String,
 }
 
 pub(crate) struct Context<'a> {
@@ -131,6 +145,7 @@ fn inspection_from(event: &Event) -> Option<Inspection> {
         quantity: payload["quantity"].as_u64(),
         result: text(&payload["result"]),
         characteristics: characteristics(payload),
+        phenomena: Phenomena::deserialize(&payload["defect_phenomena"]).ok(),
         opportunities: payload["measurement"]["opportunities"].as_u64(),
         stage: text(&payload["stage"]).unwrap_or_else(|| "first".into()),
     })
@@ -237,6 +252,64 @@ fn pareto(counts: &BTreeMap<String, u64>) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Phenomena of the first inspections, or null when any of them has no dictionary to go by.
+/// An empty ranking therefore always means that every inspection looked and found none.
+fn phenomena(rows: &[&Inspection]) -> Value {
+    let Some(records) = rows
+        .iter()
+        .map(|row| row.phenomena.as_ref().map(|found| (*row, found)))
+        .collect::<Option<Vec<_>>>()
+        .filter(|records| !records.is_empty())
+    else {
+        return Value::Null;
+    };
+    let ranked = |records: &[(&Inspection, &Phenomena)]| {
+        let mut counts = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        for item in records.iter().flat_map(|(_, found)| &found.items) {
+            *counts.entry(item.code.clone()).or_insert(0) += 1;
+            names.insert(item.code.as_str(), item.name.as_str());
+        }
+        let mut rows = pareto(&counts);
+        for row in &mut rows {
+            let row = row.as_object_mut().expect("pareto row");
+            let code = row.remove("defect_code").expect("ranked code");
+            let name = code.as_str().and_then(|code| names.get(code)).copied();
+            row.insert("phenomenon_name".into(), json!(name));
+            row.insert("phenomenon_code".into(), code);
+        }
+        rows
+    };
+    let layer = |key: fn(&Inspection) -> Option<&String>| -> Vec<Value> {
+        let mut groups = BTreeMap::<&String, Vec<_>>::new();
+        for (row, found) in &records {
+            if let Some(name) = key(row) {
+                groups.entry(name).or_default().push((*row, *found));
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(name, members)| {
+                json!({"key":name,"first_inspections":members.len(),"pareto":ranked(&members)})
+            })
+            .collect()
+    };
+    let versions: BTreeSet<_> = records
+        .iter()
+        .map(|(_, found)| found.catalog_version.as_str())
+        .collect();
+    json!({
+        "catalog_versions": versions,
+        "first_inspections": records.len(),
+        "pareto": ranked(&records),
+        "layers": {
+            "product": layer(|row| row.item_id.as_ref()),
+            "equipment": layer(|row| row.equipment_id.as_ref()),
+            "shift": layer(|row| row.shift_id.as_ref()),
+        },
+    })
 }
 
 fn layer_rows(rows: &[&Inspection], key: impl Fn(&Inspection) -> Option<String>) -> Vec<Value> {
@@ -432,6 +505,10 @@ pub(crate) fn compose_with(
         gaps.push("shift");
     }
     gaps.push("sigma_level");
+    let phenomena = phenomena(&first);
+    if phenomena.is_null() {
+        gaps.push("defect_phenomena");
+    }
 
     let (rty_value, rty_detail, rty_gaps) = route_rty(&first);
     gaps.extend(rty_gaps);
@@ -496,6 +573,7 @@ pub(crate) fn compose_with(
         "rty": rty_value,
         "rty_detail": rty_detail,
         "pareto": pareto(&pareto_counts),
+        "phenomena": phenomena,
         "funnel": {
             "first_inspected_quantity": inspected,
             "first_passed_quantity": passed,
@@ -564,6 +642,54 @@ mod tests {
             equipment_id: None,
             work_order: None,
         }
+    }
+
+    #[test]
+    fn phenomena_are_ranked_apart_from_characteristics() {
+        let record = |minute, result, failed: &[&str], found: Option<&[(&str, &str)]>| {
+            let mut row = inspection(minute, "WO", "first", result, 1, failed, Some(5), "final");
+            if let Some(found) = found {
+                let items: Vec<_> = found
+                    .iter()
+                    .map(|(code, name)| json!({"code":code,"name":name}))
+                    .collect();
+                row.payload["defect_phenomena"] = json!({"catalog_version":"SIM-1","items":items});
+            }
+            row
+        };
+        let scratch = ("SCRATCH", "划伤");
+        let burr = ("BURR", "毛刺");
+        let mut events = vec![
+            record(1, "pass", &[], Some(&[scratch])),
+            record(2, "fail", &["width"], Some(&[burr, scratch])),
+            record(3, "pass", &[], Some(&[])),
+        ];
+        let result = compose(&events, 0, 200, &blank());
+        // Only the failed dimension counts as a defect.
+        assert_eq!(result["defect_count"], 1);
+        assert_eq!(result["pareto"][0]["defect_code"], "width");
+        let found = &result["phenomena"];
+        assert_eq!(found["catalog_versions"], json!(["SIM-1"]));
+        assert_eq!(found["first_inspections"], 3);
+        assert_eq!(found["pareto"][0]["phenomenon_code"], "SCRATCH");
+        assert_eq!(found["pareto"][0]["phenomenon_name"], "划伤");
+        assert_eq!(found["pareto"][0]["defect_count"], 2);
+        assert_eq!(found["pareto"][1]["phenomenon_code"], "BURR");
+        assert_eq!(found["layers"]["equipment"][0]["key"], "VMC-01");
+        assert_eq!(found["layers"]["equipment"][0]["pareto"], found["pareto"]);
+
+        // Looked and found none is an empty ranking. No dictionary is a gap.
+        let clean = compose(&events[2..], 0, 200, &blank());
+        assert_eq!(clean["phenomena"]["pareto"], json!([]));
+        events.push(record(4, "pass", &[], None));
+        let unknown = compose(&events, 0, 200, &blank());
+        assert!(unknown["phenomena"].is_null());
+        assert!(
+            unknown["gaps"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("defect_phenomena"))
+        );
     }
 
     #[test]

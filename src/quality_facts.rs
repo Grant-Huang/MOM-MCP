@@ -1,3 +1,4 @@
+mod phenomena;
 pub(crate) mod sampling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,11 +19,18 @@ pub(crate) struct Config {
     pub scrap_every: Option<std::num::NonZeroU64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_characteristics: Vec<String>,
+    /// Needs `sampling_v1`, whose failed characteristics the rules refer to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defect_phenomena: Option<phenomena::Catalog>,
 }
 
 impl Config {
     pub(crate) fn valid(&self, inspection_minutes: u64) -> bool {
         self.sampling_v1.as_ref().is_none_or(sampling::Plan::valid)
+            && self
+                .defect_phenomena
+                .as_ref()
+                .is_none_or(|catalog| self.sampling_v1.is_some() && catalog.valid())
             && self.rework_minutes > 0
             && self.rework_minutes.saturating_add(inspection_minutes) <= mom_des::MAX_STEP_MINUTES
             && self.failed_characteristics.len() <= 32
