@@ -145,7 +145,7 @@ def definition(start, days):
         days, 240, 285, from_part="WA-PART", to_part="WA-HOUSING",
         external_minutes=15,  # fetching tools and fixtures: done during the stop, but could be done before it
     )
-    d["equipment_facts"] = {"devices": devices}
+    d["equipment_facts"] = {"devices": devices, "idle_reasons": True}
 
     first_date = start.astimezone(SITE_ZONE).date()
     # Staffing is a simulated setting, not a real roster: one anonymous team per shift, two machines each.
@@ -463,14 +463,23 @@ def verify(binary):
                 {name: plan[name] for name in ("line", "shift", "local_date")},
             )["data"]
             losses = query(call, "mes.equipment.read_losses", {"micro_stop_threshold_minutes": 5})["data"]
-            idle, cursor = {}, None
+            idle, causes, cursor = {}, set(), None
             while True:
                 page = query(
                     call, "mes.equipment.read_state_intervals", {"limit": 100, **({"cursor": cursor} if cursor else {})},
                 )["data"]
                 for row in page["items"]:
-                    if row.get("state") == "idle" and row["end_minute"] is not None:
-                        idle.setdefault(row["equipment_id"], []).append(row["end_minute"] - row["start_minute"])
+                    if row.get("state") != "idle":
+                        continue
+                    cause = (row["reason"] or {}).get("idle_reason")
+                    require(row["reason_missing"] == (cause is None), row)
+                    causes.add(cause)
+                    # A new reason starts a new interval, not a new stop.
+                    spans = idle.setdefault(row["equipment_id"], [])
+                    if spans and spans[-1][1] == row["start_minute"]:
+                        spans[-1][1] = row["end_minute"]
+                    else:
+                        spans.append([row["start_minute"], row["end_minute"]])
                 cursor = page["next_cursor"]
                 if not cursor:
                     break
@@ -480,9 +489,13 @@ def verify(binary):
         require(shift["personnel"]["pools"][0]["headcount"] == 5, shift["personnel"])
         for row in losses["items"]:
             if row["availability"]["operating_minutes"] is not None:
-                short = [length for length in idle.get(row["equipment_id"], []) if length <= 5]
+                short = [b - a for a, b in idle.get(row["equipment_id"], []) if b is not None and b - a <= 5]
                 stops = row["losses"]["micro_stop"]
                 require((stops["starts"], stops["minutes"]) == (len(short), sum(short)), (row["equipment_id"], stops, short))
+                split = row["losses"]["by_cause"]
+                total = sum(cause["minutes"] for cause in split["items"]) + split["unrecorded_minutes"]
+                require(total == row["availability_loss_minutes"], (row["equipment_id"], split))
+        require("no_dispatchable_order" in causes, causes)
         # Without a start the read goes back to the first minute.
         require(rework["from_minute"] == 0 and rework["to_minute"] == 241, rework)
         require(len(counts) == 1 and counts[0]["order_status"] == "frozen", counts)

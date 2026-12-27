@@ -285,6 +285,10 @@ struct Status<'a> {
     reason: Option<&'a Value>,
 }
 
+fn idle_reason(reason: &Value) -> Option<&str> {
+    reason["reason"].as_str()
+}
+
 struct Segment<'a> {
     start: u64,
     end: Option<u64>,
@@ -309,12 +313,14 @@ impl Segment<'_> {
                     "changeover" => Some(json!({
                         "from_part":reason["from_part"].as_str(),"to_part":reason["to_part"].as_str(),
                     })),
+                    "idle" => idle_reason(reason).map(|value| json!({"idle_reason":value})),
                     _ => None,
                 });
                 let needed: &[&str] = match status.state {
                     "fault" => &["component_id", "fault_type"],
                     "starved" => &["material_id"],
                     "changeover" => &["from_part", "to_part"],
+                    "idle" => &["idle_reason"],
                     _ => &[],
                 };
                 let missing = needed
@@ -592,8 +598,8 @@ pub(crate) struct Run<'a> {
     pub events: &'a [Event],
     pub clock: u64,
     pub minute_history: bool,
-    /// Adds each idle stretch to the overview for the loss read. Never published on its own.
-    pub idle_stretches: bool,
+    /// Adds idle stretches and lost minutes by cause for the loss read. Not part of the overview.
+    pub loss_detail: bool,
     pub fault_sources: BTreeSet<&'a str>,
     pub evidence: Evidence,
 }
@@ -775,6 +781,7 @@ impl Run<'_> {
             let mut operating_in_plan = 0;
             let mut classified_in_plan = 0;
             let mut stretches = Vec::<IdleStretch>::new();
+            let mut lost_in_plan = BTreeMap::<(&str, Option<&str>), u64>::new();
             for segment in &segments {
                 let start = segment.start.max(from);
                 let end = segment.end.unwrap_or(clock).min(to);
@@ -790,7 +797,7 @@ impl Run<'_> {
                             .filter(|&&yes| yes)
                             .count() as u64
                     };
-                    if self.idle_stretches && status.state == "idle" {
+                    if self.loss_detail && status.state == "idle" {
                         let in_plan = planned_grid.as_ref().map_or(0, in_plan);
                         match stretches.last_mut() {
                             Some(last) if last.end == Some(segment.start) => {
@@ -807,6 +814,15 @@ impl Run<'_> {
                         }
                     }
                     if let Some(grid) = &planned_grid {
+                        // Planned stops are not a loss and running time is not lost.
+                        if self.loss_detail && !matches!(status.state, "running" | "planned_stop") {
+                            let cause = status
+                                .reason
+                                .filter(|_| status.state == "idle")
+                                .and_then(idle_reason);
+                            *lost_in_plan.entry((status.state, cause)).or_default() +=
+                                in_plan(grid);
+                        }
                         match status.state {
                             "running" => operating_in_plan += in_plan(grid),
                             "fault" | "repair" | "changeover" => {
@@ -936,9 +952,18 @@ impl Run<'_> {
                     "classified_in_plan_minutes":planned.map(|_| classified_in_plan)},
                 "maintenance":{"repair_starts_by_type":repair_types,"in_progress":in_progress,"preventive_backlog":backlog},
                 "output":{"completed_quantity":completed,"quantity_during_peer_fault":during_peer_fault}}));
-            if self.idle_stretches {
-                items.last_mut().expect("device just added")["states"]["idle_stretches"] =
-                    json!(stretches);
+            if self.loss_detail {
+                let states = &mut items.last_mut().expect("device just added")["states"];
+                states["idle_stretches"] = json!(stretches);
+                states["lost_in_plan"] = lost_in_plan
+                    .iter()
+                    .filter(|(_, minutes)| **minutes > 0)
+                    .map(|((state, cause), minutes)| {
+                        json!({"state":state,"idle_reason":cause,
+                            "reason_missing":*state == "idle" && cause.is_none(),
+                            "minutes":minutes})
+                    })
+                    .collect();
             }
             let pools = [(0, None, None), (2, line, Some(center))];
             for key in pools
@@ -1181,6 +1206,40 @@ mod tests {
         let spans = maintenance.fault_spans(9);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].minutes(4, 8), 4);
+    }
+
+    #[test]
+    fn idle_time_carries_its_reason_or_says_it_is_missing() {
+        let changes = [
+            (0, json!({"state":"idle"})),
+            (3, json!({"state":"idle","reason":"no_dispatchable_order"})),
+            (5, json!({"state":"idle","reason":"dispatched_not_started"})),
+        ];
+        let transitions: Vec<_> = changes
+            .iter()
+            .map(|(minute, change)| (*minute, change))
+            .collect();
+        let rows: Vec<_> = segments(None, &Maintenance::default(), &[], &transitions, 6)
+            .iter()
+            .map(|segment| segment.item("MILL", 6))
+            .collect();
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["reason"]["idle_reason"].as_str(),
+                    row["reason_missing"].as_bool(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (None, Some(true)),
+                (Some("no_dispatchable_order"), Some(false)),
+                (Some("dispatched_not_started"), Some(false)),
+            ]
+        );
     }
 
     #[test]

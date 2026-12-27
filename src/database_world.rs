@@ -840,7 +840,7 @@ impl Inner {
                 "equipment_id": equipment, "state": state, "start_at": self.show(segment.start),
                 "end_at": end, "ongoing": segment.end.is_none(), "reason": null,
                 // The mapping has no cause columns, so a state that calls for one lacks it.
-                "reason_missing": matches!(state.as_str(), "fault" | "starved" | "changeover"),
+                "reason_missing": matches!(state.as_str(), "fault" | "starved" | "changeover" | "idle"),
             }),
             Status::Gap(reason, source) => json!({
                 "equipment_id": equipment, "start_at": self.show(segment.start), "end_at": end,

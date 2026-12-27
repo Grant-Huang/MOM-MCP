@@ -20,6 +20,10 @@ const HEALTH_WARNING_RATIO: f64 = 0.70;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub devices: BTreeMap<String, DeviceConfig>,
+    /// Records why a device idles. Off by default, so scenarios registered without it keep
+    /// their events and fingerprints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle_reasons: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -127,7 +131,11 @@ pub(crate) struct Calendar {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Activity {
     Running,
-    Idle,
+    Idle {
+        /// Absent when the committed orders do not settle it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<IdleReason>,
+    },
     WaitingMaterial {
         material: String,
     },
@@ -148,7 +156,7 @@ impl Activity {
     pub(crate) fn load_label(&self) -> &'static str {
         match self {
             Self::Running => "running",
-            Self::Idle => "idle",
+            Self::Idle { .. } => "idle",
             Self::WaitingMaterial { .. } => "waiting_material",
             Self::Blocked => "blocked",
             Self::Fault { .. } => "fault",
@@ -157,6 +165,15 @@ impl Activity {
             Self::PlannedStop => "planned_stop",
         }
     }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IdleReason {
+    /// No order at the device's work center could be dispatched to it.
+    NoDispatchableOrder,
+    /// An order is assigned to the device but its operation has not started.
+    DispatchedNotStarted,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -427,8 +444,13 @@ impl Monitor {
             } else if entry.planned_stop || entry.off_shift {
                 Activity::PlannedStop
             } else {
-                changeover
-                    .unwrap_or_else(|| frame.activity.get(asset).cloned().unwrap_or(Activity::Idle))
+                changeover.unwrap_or_else(|| {
+                    frame
+                        .activity
+                        .get(asset)
+                        .cloned()
+                        .unwrap_or(Activity::Idle { reason: None })
+                })
             };
             let previous = state.activity.clone();
             if previous.as_ref() != Some(&next) {

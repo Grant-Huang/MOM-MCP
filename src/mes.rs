@@ -1871,8 +1871,12 @@ pub(crate) fn equipment_activity(
     setup: &Setup,
     orders: &[String],
     config: &crate::equipment_facts::Config,
+    minute: u64,
 ) -> anyhow::Result<BTreeMap<String, crate::equipment_facts::Activity>> {
-    use crate::equipment_facts::Activity;
+    use crate::equipment_facts::{Activity, IdleReason};
+    let idle = |reason: Option<IdleReason>| Activity::Idle {
+        reason: reason.filter(|_| config.idle_reasons),
+    };
     let state = load(tx, run, setup, orders)?;
     let material_held: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM scenario_holds WHERE run=?1 AND batch=?2)",
@@ -1882,6 +1886,26 @@ pub(crate) fn equipment_activity(
     let mut active = BTreeMap::new();
     let mut waiting = BTreeSet::new();
     let mut blocked = BTreeSet::new();
+    // Where an undispatched order already stands. Why it was not sent to an idle device there
+    // is not recorded, so that device's idle time stays without a reason.
+    let undispatched: BTreeSet<&str> = state
+        .orders
+        .iter()
+        .filter(|(id, order)| match order.phase {
+            // Arrivals are released on dispatch. Any other planned order needs a release first.
+            Phase::Planned => arrival_sequence(id).is_some(),
+            Phase::Ready => !order.in_transit(minute),
+            _ => false,
+        })
+        .filter_map(|(_, order)| {
+            order
+                .work_centers
+                .as_ref()
+                .or(state.work_centers.as_ref())?
+                .get(order.step)
+        })
+        .map(String::as_str)
+        .collect();
     for (id, order) in &state.orders {
         if let (Phase::Running | Phase::Paused | Phase::Dispatched, Some(device)) =
             (&order.phase, order.assigned_devices.get(&order.step))
@@ -1896,7 +1920,7 @@ pub(crate) fn equipment_activity(
                 } else if order.phase == Phase::Running {
                     Activity::Running
                 } else {
-                    Activity::Idle
+                    idle(Some(IdleReason::DispatchedNotStarted))
                 };
                 active.insert(device.as_str(), activity);
             }
@@ -1950,7 +1974,15 @@ pub(crate) fn equipment_activity(
                 } else if center.is_some_and(|center| blocked.contains(center)) {
                     Activity::Blocked
                 } else {
-                    Activity::Idle
+                    idle(
+                        center
+                            .filter(|center| {
+                                !undispatched
+                                    .iter()
+                                    .any(|primary| eligible_center(setup, primary, center))
+                            })
+                            .map(|_| IdleReason::NoDispatchableOrder),
+                    )
                 }
             });
             (asset.clone(), activity)

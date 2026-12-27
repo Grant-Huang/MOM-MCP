@@ -385,7 +385,7 @@ fn equipment_intervals(fields: &mut Fields) {
             ("ongoing", Bool, "状态是否仍在持续"),
             ("gap_reason", Text, "无状态证据的原因"),
             ("reason_missing", Bool, "是否缺少状态原因证据"),
-            ("reason", Object, "故障、待料或换型的业务原因"),
+            ("reason", Object, "故障、待料、换型或待机的业务原因"),
         ],
         OPTIONAL_ROW,
     );
@@ -397,6 +397,11 @@ fn equipment_intervals(fields: &mut Fields) {
             ("material_id", Text, "等待的物料"),
             ("from_part", Text, "换型前产品"),
             ("to_part", Text, "换型后产品"),
+            (
+                "idle_reason",
+                Text,
+                "no_dispatchable_order 没有可派工单、dispatched_not_started 已派工未开工",
+            ),
         ],
         OPTIONAL_ROW,
     );
