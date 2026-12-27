@@ -169,7 +169,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
-部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@2`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟和计划时间内的微停分钟。给出 `micro_stop_threshold_minutes` 时，微停按每一段连续待机判断：整段时长不超过阈值才计入，`minutes` 只取落在窗口内的部分，`starts` 只计起点落在窗口内的段。仍在待机的段长度未知，不计入。没有符合的段时为 0，设备没有状态记录时为 null。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
+部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@2`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟和计划时间内的微停分钟。给出 `micro_stop_threshold_minutes` 时，微停按每一段连续待机判断：整段时长不超过阈值才计入，`minutes` 只取落在窗口内的部分，`starts` 只计起点落在窗口内的段。仍在待机的段长度未知，不计入。没有符合的段时为 0，窗口内状态记录不完整时为 null。缺少班历时微停照常给出，只有依赖计划时间的损失和残差为 null。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
 
 `measured` 汇总证据完整的设备：有计划日历、状态记录和标准工时，在监控但没有产出的设备按零产出计入。它给出合并后的三因子和 `oee`，并带 `equipment_count`、`total_equipment_count`、`planned_minutes_share`（计入设备占全部计划生产时间的比例）和 `excluded`（按 `no_state_history`、`no_standard_time`、`no_planned_calendar` 列出未计入台数）。三因子先分别合计分子和分母再相除，不对单台 OEE 取平均。展示时须同时写出覆盖台数，不得标为全站 OEE；设备总览的全站 `efficiency` 仍在任一设备缺依据时为 null。设备超过 100 台时 `measured` 为 null。
 

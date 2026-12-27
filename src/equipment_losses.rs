@@ -44,7 +44,8 @@ pub(crate) fn weighted_ideal_seconds(parts: &Value) -> Option<f64> {
     Some(total)
 }
 
-/// Idle stretches no longer than the threshold. All null without state history.
+/// Idle stretches no longer than the threshold. All null without complete state history. A
+/// missing calendar leaves them known, only the losses against planned time are not.
 #[derive(Default)]
 struct MicroStops {
     minutes: Option<u64>,
@@ -128,9 +129,7 @@ pub(crate) fn compose_device(
         .as_u64()
         .unwrap_or_else(|| [fault, repair, changeover].into_iter().flatten().sum());
     let micro_stops = micro_stop_threshold.map(|threshold| {
-        let known = item["states"]["idle_stretches"]
-            .as_array()
-            .filter(|_| operating.is_some());
+        let known = item["states"]["idle_stretches"].as_array();
         MicroStops::of(known, from, to, threshold)
     });
     let micro_in_plan = micro_stops
@@ -514,8 +513,17 @@ mod tests {
         assert_eq!(result["losses"]["unallocated_minutes"], 33);
         assert!(stops(&compose_device(&item, 100, 200, None, None)).is_null());
 
+        // No calendar: the stops stay known, the loss against planned time does not.
+        let mut unplanned = item.clone();
+        unplanned["efficiency"] = json!({});
+        let result = compose_device(&unplanned, 100, 200, Some(5), None);
+        assert_eq!(stops(&result)["minutes"], 10);
+        assert_eq!(stops(&result)["starts"], 2);
+        assert!(result["availability_loss_minutes"].is_null());
+        assert!(result["losses"]["unallocated_minutes"].is_null());
+
         let mut unobserved = item.clone();
-        unobserved["efficiency"]["operating_minutes"] = Value::Null;
+        unobserved["states"]["idle_stretches"] = Value::Null;
         let result = compose_device(&unobserved, 100, 200, Some(5), None);
         assert!(stops(&result)["minutes"].is_null() && stops(&result)["starts"].is_null());
     }
