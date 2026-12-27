@@ -30,9 +30,19 @@ def check(folder):
             assert not reply["ok"] and "data" not in reply
         result = successful(call, "world.query", operation=OP, arguments=ARGS)
         assert result["status"] == "simulated" and "effective" not in result
-        assert {(e["from"], e["to"]) for e in result["edges"]} == {
-            ("cut","crimp"), ("crimp","test"), ("crimp","hold"), ("test","hold"),
-            ("hold","rework"), ("rework","test"), ("test","release")}
+        # Compare conditions too: several edges share the same endpoints.
+        edges = [(e["from"], e["to"], e["kind"], e["label"]) for e in result["edges"]]
+        assert len(edges) == len(set(edges)) and set(edges) == {
+            ("cut", "crimp", "main", "合格端子"),
+            ("crimp", "test", "main", "送检"),
+            ("test", "release", "main", "合格且无质量冻结"),
+            ("crimp", "hold", "optional", "抽样不合格"),
+            ("test", "hold", "feedback", "导通不合格"),
+            ("test", "hold", "optional", "合格后抽样不合格"),
+            ("rework", "hold", "optional", "复检前抽样不合格"),
+            ("release", "hold", "optional", "放行后抽样不合格"),
+            ("hold", "rework", "main", "返工"),
+            ("rework", "test", "feedback", "必须复检")}
     print("PASS simulated harness binding", config)
 
 

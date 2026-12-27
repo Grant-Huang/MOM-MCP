@@ -2348,6 +2348,55 @@ async fn p7_03_harness_sample_rework_and_terminal_genealogy() {
     }).await.unwrap();
 }
 
+/// The published simulated route must show a hold edge for every phase sampled here.
+#[tokio::test]
+async fn p7_03_harness_sampling_isolates_every_phase_after_crimping() {
+    timeout(WAIT, async {
+        for phase in ["crimped", "passed", "reworked", "released"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (client, _child) =
+                connect_options(&dir.path().join("runs.sqlite3"), "0", true, true).await;
+            let run = open(&client, "wire-harness").await;
+            let crimp = json!({"serial":"WIRE-01","terminal_batch":"TERM-ALT"});
+            let rework = json!({"serial":"WIRE-01","terminal_batch":"TERM-ALT","reason":"retry"});
+            let test = |result: &str| json!({"serial":"WIRE-01","result":result});
+            let serial = json!({"serial":"WIRE-01"});
+            let mut steps = vec![("harness_cut", serial.clone()), ("harness_crimp", crimp)];
+            match phase {
+                "passed" => steps.push(("harness_test", test("pass"))),
+                "released" => {
+                    steps.extend([("harness_test", test("pass")), ("harness_release", serial)])
+                }
+                "reworked" => {
+                    steps.extend([("harness_test", test("fail")), ("harness_rework", rework)])
+                }
+                _ => {}
+            }
+            let mut reached = Value::Null;
+            for (name, args) in steps {
+                reached = shop_action(&client, &run, name, name, args).await["phase"].clone();
+            }
+            assert_eq!(reached, phase);
+            advance(&client, &run, 10).await;
+            let cursor = delivered(&client, &run).await["events"][0]["cursor"].clone();
+            let sampled = shop_action(
+                &client,
+                &run,
+                "harness_sample",
+                "sample",
+                json!({"event_cursor":cursor}),
+            )
+            .await;
+            assert_eq!(sampled["affected"], json!(["WIRE-01"]), "{phase}");
+            let trace =
+                business(&client, &run, "harness_trace", json!({"subject":"WIRE-01"})).await;
+            assert_eq!(trace["units"]["WIRE-01"]["phase"], "held", "{phase}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn p7_04_five_industry_catalog_and_replay() {
     let dir = tempfile::tempdir().unwrap();

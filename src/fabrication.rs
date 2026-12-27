@@ -419,6 +419,7 @@ struct Wire {
 }
 
 /// Serial harness v1 transition diagram. Model revision, not a process approval.
+/// Sampling isolates a wire from any phase after crimping, so every such step needs a hold edge.
 pub(crate) fn simulated_route() -> Value {
     json!({"route_id":"wire-harness","revision":"1","status":"simulated","complete":true,"start":"cut",
     "nodes":[{"id":"cut","title":"裁线"},{"id":"crimp","title":"端子压接"},
@@ -430,6 +431,9 @@ pub(crate) fn simulated_route() -> Value {
         {"from":"test","to":"release","kind":"main","label":"合格且无质量冻结"},
         {"from":"crimp","to":"hold","kind":"optional","label":"抽样不合格"},
         {"from":"test","to":"hold","kind":"feedback","label":"导通不合格"},
+        {"from":"test","to":"hold","kind":"optional","label":"合格后抽样不合格"},
+        {"from":"rework","to":"hold","kind":"optional","label":"复检前抽样不合格"},
+        {"from":"release","to":"hold","kind":"optional","label":"放行后抽样不合格"},
         {"from":"hold","to":"rework","kind":"main","label":"返工"},
         {"from":"rework","to":"test","kind":"feedback","label":"必须复检"}
     ]})
