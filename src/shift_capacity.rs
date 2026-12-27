@@ -137,6 +137,18 @@ impl Registration {
         self.work_order.as_deref()
     }
 
+    /// Equipment class and operation of every machine process.
+    pub(crate) fn machine_processes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.processes
+            .iter()
+            .filter_map(|process| match &process.kind {
+                ProcessKind::Machine {
+                    equipment_class, ..
+                } => Some((equipment_class.as_str(), process.id.as_str())),
+                ProcessKind::Labor { .. } => None,
+            })
+    }
+
     pub(crate) fn capacity_selection(&self) -> Selection {
         Selection {
             line: self.line.clone(),
@@ -332,14 +344,22 @@ impl Source<'_> {
                     row["kind"] = json!("machine");
                     row["deviceIds"] = json!(eligible);
                     devices.extend(eligible.iter().map(String::as_str));
-                    if let Some(seconds) = self.plan.capacity_cycle_seconds(
+                    match self.plan.capacity_cycle_seconds(
                         equipment_class,
                         &process.id,
                         &entry.routing_version,
                         &unit,
                     ) {
-                        row["cycleTime"] = json!({"value":seconds.0,"unit":"sec/unit"});
-                        row["standardTimeSource"] = json!(seconds.1);
+                        Some(Ok((seconds, source))) => {
+                            row["cycleTime"] = json!({"value":seconds,"unit":"sec/unit"});
+                            row["standardTimeSource"] = json!(source);
+                        }
+                        // The product's unit can be unknown until it is created in the run.
+                        Some(Err(standard)) => {
+                            row["standardTimeGap"] = json!({"reason":"unit_mismatch",
+                                "standardUnit":standard,"productUnit":unit});
+                        }
+                        None => {}
                     }
                     if let Some(parallel) = parallel_devices {
                         row["parallelDevices"] = json!(parallel);

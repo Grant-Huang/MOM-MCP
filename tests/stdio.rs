@@ -19295,6 +19295,12 @@ async fn p25_36_shift_capacity_snapshot_uses_registered_and_committed_facts() {
     assert!(partial["data"].get("personnel").is_none());
     assert!(partial["data"].get("shiftEventCursor").is_none());
     assert!(partial["data"]["processes"][0].get("cycleTime").is_none());
+    // Nothing was registered for that shift, which is not a unit problem.
+    assert!(
+        partial["data"]["processes"][0]
+            .get("standardTimeGap")
+            .is_none()
+    );
     assert!(partial["data"]["processes"][1].get("laborTime").is_none());
     let mut crossed = selection;
     crossed["run_id"] = json!("other-run");
