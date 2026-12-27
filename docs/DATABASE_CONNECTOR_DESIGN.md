@@ -1,6 +1,6 @@
 # 通用数据库只读连接器设计
 
-状态：**阶段 0 至 2 已实现，支持 PostgreSQL、SQL Server 和 SQLite。** 实测版本为 PostgreSQL 16 和 SQL Server 2022，数据是模拟的，没有接过真实客户库。MySQL、Oracle、达梦和金仓未验证，不作支持承诺。使用方法见[数据库来源](WORLD_PROTOCOL.md#数据库来源)。
+状态：**阶段 0 至 2 已实现，支持 PostgreSQL、SQL Server 和 SQLite。** 实测版本为 PostgreSQL 16 和 SQL Server 2017、2019、2022，数据是模拟的，没有接过真实客户库。MySQL、Oracle、达梦和金仓未验证，不作支持承诺。使用方法见[数据库来源](WORLD_PROTOCOL.md#数据库来源)。
 
 ## 要解决的问题
 
@@ -250,7 +250,9 @@ AgentPod 的协议层已接受实时来源，通用时间轴也能画带日期�
 
 **阶段 2 的结果：** 验收为 [`ADAPTER-DATABASE-02`](WORLD_PROTOCOL.md#数据库来源)。映射格式和业务层没有因数据库产品而分支，新增一个时间类型 `instant`。同一份手算样本和两套仿客户库在两种数据库上的结果与 SQLite 一致。换数据库时，映射只改表的模式名和结构摘要。AgentPod 产品代码未改动，设备桌面在两种数据库上均已读通。
 
-**尚未覆盖：** 其他版本和其他数据库、加密证书校验、跨网络延迟、多个来源同时读取的压力，以及客户的真实数据质量。
+**阶段 3 的准备（2026-12-26）：** 首个客户使用 SQL Server，部署在客户内网，版本待定。已备好[接入清单](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/SQL_SERVER_ONBOARDING.md)、结构导出脚本和只读账号脚本，两个脚本都在验收中实际运行。尚未收到客户资料，阶段 3 未完成。
+
+**尚未覆盖：** SQL Server 2016 及更早版本、PostgreSQL 的其他版本和其他数据库、加密证书校验、跨网络延迟、多个来源同时读取的压力，以及客户的真实数据质量。
 
 ## 设计宪章核对
 

@@ -71,6 +71,12 @@ jobs:
           path: test-results/
   database-connector:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sql-server: ["2017", "2019", "2022"]
+    env:
+      SQL_SERVER_VERSION: ${{ matrix.sql-server }}
     permissions:
       contents: read
     steps:
