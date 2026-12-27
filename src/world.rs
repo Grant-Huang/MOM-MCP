@@ -720,6 +720,9 @@ impl World {
                         .filter(|entry| self.scenarios.desktop_available(entry))
                         .map(|entry| entry.card(site, desktop_parameters(entry.tool))),
                 );
+                if self.scenarios.harness_route_available() {
+                    operations.push(mom_mcp::mes_world::simulated_route_card(site));
+                }
                 mom_mcp::mes_world::complete_run_card(&mut result["capabilities"], site);
                 if self.lean_value_stream_requested {
                     let operations = result["capabilities"]["operations"]

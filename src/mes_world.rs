@@ -332,6 +332,30 @@ fn operation(
             {"dimension":"run","enforcement":"binding"}]}})
 }
 
+pub const SIM_ROUTE: &str = "mes.production.read_simulated_route";
+
+pub fn simulated_route_card(site: &str) -> Value {
+    let mut op = operation(
+        site,
+        SIM_ROUTE,
+        "线束仿真工艺（仅演示）",
+        "simulated_route",
+        json!([text_param("route_id"), text_param("revision")]),
+        json!([
+            field("route_id", "string", "仿真路线编号", false),
+            field("revision", "string", "仿真场景版本", false),
+            field("status", "string", "仿真标记", false),
+            field("complete", "boolean", "模型关系完整", false),
+            field("start", "string", "入口", false),
+            field("nodes", "array", "工序", false),
+            field("edges", "array", "有向条件", false)
+        ]),
+    );
+    op["produces"] = json!("simulated_process_route@1");
+    op["maturity"] = json!("prototype");
+    op
+}
+
 pub fn extend_run_card(
     capabilities: &mut Value,
     site: &str,

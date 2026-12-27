@@ -394,3 +394,5 @@ MOM_AGENTNEXUS=../multi-agent-conv-mvp npm run acceptance -- P5 --gate
 SPC 属性图分页（#477、#516）
 
 固定同一运行、窗口、筛选与基准，按 attributes.next_attribute_offset 传入 attribute_offset 续读，直到返回 null。p、np、c、u 四组 points 每页同步返回最多 24 条，attributes.point_count 为总点数。中心线及控制限仍按完整基准计算。复测用 python3 -B scripts/acceptance_chain_quality_516.py 核对跨页中心线和总数。
+
+线束单件模型可通过 [World 只读仿真路线](docs/WORLD_PROTOCOL.md#线束单件仿真路线)向 AgentPod 展示返工、复检和放行条件。仅用于演示。

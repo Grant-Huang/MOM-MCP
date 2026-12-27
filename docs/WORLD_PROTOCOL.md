@@ -715,3 +715,11 @@ mes.planning.read_orders 的 next_offset 只在同一绑定、过滤条件和冻
 SPC 属性图分页（#477、#516）
 
 固定同一运行、窗口、筛选与基准，按 attributes.next_attribute_offset 传入 attribute_offset 续读，直到返回 null。p、np、c、u 四组 points 每页同步返回最多 24 条，attributes.point_count 为总点数。中心线及控制限仍按完整基准计算。复测用 python3 -B scripts/acceptance_chain_quality_516.py 核对跨页中心线和总数。
+
+### 线束单件仿真路线
+
+仅在站点绑定的 `wire-harness` 版本 1 运行上，经只读 world-adapter 查询 `mes.production.read_simulated_route`。参数为 `{"route_id":"wire-harness","revision":"1"}`。对外契约沿用运行卡的时间版本转换，为 `simulated_process_route@2`，成熟度 prototype。场景版本与契约版本分别计数。
+
+返回固定场景的工序图，含 `status=simulated`、入口、节点和带条件的有向边。complete 仅表示图示包含此模型的工序路径。压接后、检测合格后、返工待复检及放行后，抽样失败均可转入隔离。导通不合格进入隔离，更换端子后须重新检测。放行还须无质量冻结。该图不代表某个序列号的实测轨迹或正式批准文件，不提供审批、生效证明。其他场景、批量模型及外部来源不借用这张图。
+
+运行 `python3 -B scripts/check_harness_route.py` 检查隔离运行的发现、参数拒绝及有向边。可追加一个尚不存在的目录路径保留测试绑定 mes.json，供 AgentPod 仿真联调。不要将此绑定部署为生产来源。

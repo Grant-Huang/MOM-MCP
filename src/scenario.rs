@@ -76,6 +76,22 @@ pub struct Definition {
 }
 
 impl Definition {
+    fn has_harness_route(&self) -> bool {
+        self.scenario_id == "wire-harness"
+            && self.version == 1
+            && self.fabrication == Some(crate::fabrication::Setup::WireHarness)
+            && [
+                Action::HarnessCut,
+                Action::HarnessCrimp,
+                Action::HarnessSample,
+                Action::HarnessTest,
+                Action::HarnessRework,
+                Action::HarnessRelease,
+            ]
+            .iter()
+            .all(|a| self.capabilities.contains(a))
+    }
+
     fn runtime_model(
         &self,
     ) -> anyhow::Result<crate::warehouse_calendar::Scheduled<Box<dyn mom_des::Model>>> {
@@ -320,6 +336,7 @@ const fn model_version() -> u32 {
 
 #[derive(Clone)]
 struct DesktopScope {
+    harness_route: bool,
     run: String,
     domains: mom_mcp::mes_world::DesktopDomains,
     trend: bool,
@@ -1722,6 +1739,12 @@ impl Scenarios {
         Ok(None)
     }
 
+    pub(crate) fn harness_route_available(&self) -> bool {
+        self.desktop_scope
+            .as_ref()
+            .is_some_and(|scope| scope.harness_route)
+    }
+
     pub(crate) fn world_query_sources(&self, run: &str) -> anyhow::Result<(bool, bool)> {
         Ok(self.connect()?.query_row(
             "SELECT COALESCE(json_type(d.definition, '$.manufacturing') = 'object', 0),
@@ -1775,6 +1798,7 @@ impl Scenarios {
                 .is_some_and(|setup| setup.automatic_inspection.is_some());
         self.quality_reads = domains.quality;
         self.desktop_scope = Some(DesktopScope {
+            harness_route: definition.has_harness_route(),
             run: run.into(),
             domains,
             trend,
@@ -1957,6 +1981,9 @@ impl Scenarios {
         let plan = definition.analysis_plan.as_ref();
         use crate::world_analysis::Read;
         let mut result = match read {
+            Read::HarnessRoute => definition
+                .has_harness_route()
+                .then(crate::fabrication::simulated_route),
             Read::Equipment => definition
                 .production_flow
                 .as_ref()

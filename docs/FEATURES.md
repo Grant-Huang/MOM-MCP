@@ -67,3 +67,5 @@ MES 设置 MCP 供内服配置 Agent 使用，首批覆盖工作中心和班次�
 - **两线对齐与后期验收。** 两线完成短期验证后，共同审查目标、架构和设计。中期先在线内补齐并验证能力，中期末段开始联调。后期用一个未参与前三源设计的 MES 验证可接入性，并签收通用 Adapter 与 Mock MOM-MCP 的对接。
 
 相关文档见 [架构设计](DESIGN.md) 与 [实施计划](IMPLEMENTATION_PLAN.md)、[验收与替换计划](TEST_AND_MOCK_PLAN.md) 及 [feature map](feature-map.toml)。
+
+线束仿真路线见 [World 协议](WORLD_PROTOCOL.md#线束单件仿真路线)。世界接入按场景提供只读路径，隔离验证使用 scripts/check_harness_route.py。
