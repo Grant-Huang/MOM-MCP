@@ -148,12 +148,17 @@ def definition(start, days):
     d["equipment_facts"] = {"devices": devices}
 
     first_date = start.astimezone(SITE_ZONE).date()
-    machining = {"kind": "machine", "equipment_class": "vertical_mill", "devices": mills}
+    # Staffing is a simulated setting, not a real roster: one anonymous team per shift, two machines each.
+    machining = {
+        "kind": "machine", "equipment_class": "vertical_mill", "devices": mills,
+        "devices_per_person": {"value": 2, "evidence": "SIM-ATTEND-1"},
+    }
+    team = [{"id": "TEAM-VMC", "headcount": len(mills) // 2, "available": [{"start": 0, "end": 480}]}]
     d["analysis_plan"] = {
         "arrival_due_lead_minutes": [200, 300, 480, 720],
         "standards": [{
             "equipment_class": "vertical_mill", "operation": "machining", "route_version": "route-1",
-            "standard_cycle_seconds": 7200, "cycle_quantity": 10, "quantity_unit": "件",
+            "standard_cycle_seconds": 7200, "cycle_quantity": 10, "quantity_unit": "each",
             "standard_source_ref": "VMC-STD-1",
         }],
         "planned_stops": {mill: daily(days, 720, 750) for mill in mills[:4]},
@@ -166,6 +171,7 @@ def definition(start, days):
                 "line": "LINE-A", "shift": f"WA-VMC-{name}", "local_date": str(first_date + timedelta(days=k)),
                 "product": "WA-PART", "routing_version": "route-1", "demand_quantity": 95,
                 "plan_version": "PLAN-1", "processes": [{"id": "machining", "mode": machining}],
+                "personnel_pools": team,
             }
             for k in range(days + 1) for name, _, _ in SHIFTS
         ],
@@ -406,7 +412,35 @@ def sample():
     return d, start.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def check_unit_mismatch(binary):
+    """A cycle counted in another unit than the product is refused, or named when only the run can tell."""
+    d, start = sample()
+    d["analysis_plan"]["standards"][0]["quantity_unit"] = "件"
+    with tempfile.TemporaryDirectory(prefix="mom-unit-") as folder:
+        folder = Path(folder)
+        save_json(folder / "scenario.json", d)
+        refused = subprocess.run(
+            [str(binary), "register-scenario", "--db", str(folder / "refused.sqlite"), "--file", str(folder / "scenario.json")],
+            capture_output=True, text=True,
+        )
+        message = refused.stdout + refused.stderr
+        require(refused.returncode != 0 and all(word in message for word in ("件", "each", "WA-PART")), message)
+        # Without a declared unit the product only gets one when the run creates it.
+        del d["warehouse_plan"]["stock_policy"]["items"]["WA-PART"]
+        run, _ = build(binary, folder / "run", d, start, 2, progress=False)
+        write_binding(folder / "run", folder / "run", run)
+        with mcp(binary, "world-adapter", "--binding", str(folder / "run" / "mes.json")) as (call, _):
+            plan = d["analysis_plan"]["shift_capacity"][0]
+            process = query(
+                call, "mes.production.read_shift_capacity_snapshot",
+                {name: plan[name] for name in ("line", "shift", "local_date")},
+            )["data"]["processes"][0]
+        gap = {"reason": "unit_mismatch", "standardUnit": "件", "productUnit": "each"}
+        require("cycleTime" not in process and process["standardTimeGap"] == gap, process)
+
+
 def verify(binary):
+    check_unit_mismatch(binary)
     d, start = sample()
     with tempfile.TemporaryDirectory(prefix="mom-recent-") as folder:
         folder = Path(folder) / "run"
@@ -420,6 +454,37 @@ def verify(binary):
             tools = query(call, "mes.warehouse.read_inventory_operations", {"item_id": "WA-TOOL"})
             stream = query(call, "mes.lean.read_value_stream", {})["data"]
             counts = query(call, "mes.warehouse.read_inventory_cycle_count", {})["data"]["items"]
+            plan = next(
+                row for row in query(call, "mes.production.list_shift_plans", {})["data"]["items"]
+                if row["status"] == "in_progress"
+            )
+            shift = query(
+                call, "mes.production.read_shift_capacity_snapshot",
+                {name: plan[name] for name in ("line", "shift", "local_date")},
+            )["data"]
+            losses = query(call, "mes.equipment.read_losses", {"micro_stop_threshold_minutes": 5})["data"]
+            idle, cursor = {}, None
+            while True:
+                page = query(
+                    call, "mes.equipment.read_state_intervals", {"limit": 100, **({"cursor": cursor} if cursor else {})},
+                )["data"]
+                for row in page["items"]:
+                    if row.get("state") == "idle" and row["end_minute"] is not None:
+                        idle.setdefault(row["equipment_id"], []).append(row["end_minute"] - row["start_minute"])
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+            rework = query(call, "mes.quality.read_overview", {})["data"]
+        # 7,200 seconds for a lot of ten, five people on ten machines.
+        require(shift["processes"][0]["cycleTime"] == {"value": 720.0, "unit": "sec/unit"}, shift["processes"])
+        require(shift["personnel"]["pools"][0]["headcount"] == 5, shift["personnel"])
+        for row in losses["items"]:
+            if row["availability"]["operating_minutes"] is not None:
+                short = [length for length in idle.get(row["equipment_id"], []) if length <= 5]
+                stops = row["losses"]["micro_stop"]
+                require((stops["starts"], stops["minutes"]) == (len(short), sum(short)), (row["equipment_id"], stops, short))
+        # Without a start the read goes back to the first minute.
+        require(rework["from_minute"] == 0 and rework["to_minute"] == 241, rework)
         require(len(counts) == 1 and counts[0]["order_status"] == "frozen", counts)
         book, counted = int(counts[0]["book"]), int(counts[0]["counted"])
         require(book > 3 and counted == book - 3 and counts[0]["physical_variance"] == "-3", counts)

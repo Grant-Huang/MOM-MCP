@@ -174,7 +174,7 @@ W-A 场景可在 `manufacturing.automatic_inspection.quality_facts` 中配置返
 
 ## 返工汇总
 
-`read_quality_overview` 和 `read_quality_cohort` 的 `rework` 在站点总计和工序、设备、日期、班次明细中采用同一口径。
+`read_quality_overview` 和 `read_quality_cohort` 的 `rework` 在站点总计和工序、设备、日期、班次明细中采用同一口径。省略起始时间时读最近七天，运行不足七天则从头读起。
 
 - `occupation_minutes` 按设备从返工开始占用至复检完成的实际分钟累计。占用区间与查询半开窗求交。进行中的返工计算到已提交分钟，跨班或跨日按实际占用分钟归属。
 - `attempts` 按窗口内开始的返工计算。相同首检引用只计一次。`quantity` 按窗口内开始返工的工单全批件数去重。分组分别去重。

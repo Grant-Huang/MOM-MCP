@@ -14,6 +14,7 @@ use crate::{
     simulation::{INSPECTION_COMPLETED_EVENT, OperationCompletion},
 };
 
+const MAX_WINDOW: u64 = 7 * 1440;
 pub(crate) const OVERVIEW: &str = "read_quality_overview";
 pub(crate) const COHORT: &str = "read_quality_cohort";
 pub(crate) const OBSERVATION: &str = "read_quality_observation";
@@ -39,7 +40,7 @@ pub(crate) fn spec(name: &str) -> Spec {
             json!({"from_minute":{"type":"integer","minimum":0,"maximum":i64::MAX},
                 "to_minute":{"type":"integer","minimum":1,"maximum":i64::MAX},
                 "operation":text(),"equipment_id":text()}),
-            vec!["from_minute"],
+            vec![],
         ),
         OBSERVATION => (
             OBSERVATION,
@@ -689,6 +690,16 @@ impl Run<'_> {
         Ok(total)
     }
 
+    /// The requested half-open window. Without a start it covers the longest span a read
+    /// may ask for, so a short run is read from its first minute.
+    fn window(&self, args: &Map<String, Value>) -> (u64, u64) {
+        let minute = |name| args.get(name).and_then(Value::as_u64);
+        let to = minute("to_minute").unwrap_or(self.clock + 1);
+        let from = minute("from_minute")
+            .unwrap_or_else(|| crate::equipment_analysis::recent_from(to, MAX_WINDOW));
+        (from, to)
+    }
+
     fn summary(
         &self,
         rows: &[Observation],
@@ -696,11 +707,7 @@ impl Run<'_> {
         facts: &Facts,
         automatic: &AutomaticQuality,
     ) -> anyhow::Result<Value> {
-        let from = args["from_minute"].as_u64().unwrap();
-        let to = args
-            .get("to_minute")
-            .and_then(Value::as_u64)
-            .unwrap_or(self.clock + 1);
+        let (from, to) = self.window(args);
         let in_window = |minute: u64| (from..to).contains(&minute);
         let mut all = Counts::default();
         let mut groups = BTreeMap::<QualityGroup, (Counts, ReworkCounts)>::new();
@@ -782,12 +789,8 @@ impl Run<'_> {
         args: &Map<String, Value>,
     ) -> anyhow::Result<Result<Value, Rejection>> {
         if matches!(name, OVERVIEW | COHORT) {
-            let from = args["from_minute"].as_u64().unwrap();
-            let to = args
-                .get("to_minute")
-                .and_then(Value::as_u64)
-                .unwrap_or(self.clock + 1);
-            if from >= to || to > self.clock + 1 || to - from > 7 * 1440 {
+            let (from, to) = self.window(args);
+            if from >= to || to > self.clock + 1 || to - from > MAX_WINDOW {
                 return Ok(Err(reject("INVALID_ARGUMENT", "to_minute")));
             }
         }

@@ -453,6 +453,16 @@ fn segments<'a>(
     segments
 }
 
+/// One unbroken idle period. The bounds are the real ones, the minutes are those in the window.
+#[derive(Serialize)]
+struct IdleStretch {
+    start: u64,
+    /// Null while the device is still idle at the snapshot.
+    end: Option<u64>,
+    minutes: u64,
+    in_plan: u64,
+}
+
 #[derive(Default)]
 struct Output {
     completed: u64,
@@ -582,6 +592,8 @@ pub(crate) struct Run<'a> {
     pub events: &'a [Event],
     pub clock: u64,
     pub minute_history: bool,
+    /// Adds each idle stretch to the overview for the loss read. Never published on its own.
+    pub idle_stretches: bool,
     pub fault_sources: BTreeSet<&'a str>,
     pub evidence: Evidence,
 }
@@ -762,6 +774,7 @@ impl Run<'_> {
             let mut unknown = 0;
             let mut operating_in_plan = 0;
             let mut classified_in_plan = 0;
+            let mut stretches = Vec::<IdleStretch>::new();
             for segment in &segments {
                 let start = segment.start.max(from);
                 let end = segment.end.unwrap_or(clock).min(to);
@@ -777,6 +790,22 @@ impl Run<'_> {
                             .filter(|&&yes| yes)
                             .count() as u64
                     };
+                    if self.idle_stretches && status.state == "idle" {
+                        let in_plan = planned_grid.as_ref().map_or(0, in_plan);
+                        match stretches.last_mut() {
+                            Some(last) if last.end == Some(segment.start) => {
+                                last.end = segment.end;
+                                last.minutes += minutes;
+                                last.in_plan += in_plan;
+                            }
+                            _ => stretches.push(IdleStretch {
+                                start: segment.start,
+                                end: segment.end,
+                                minutes,
+                                in_plan,
+                            }),
+                        }
+                    }
                     if let Some(grid) = &planned_grid {
                         match status.state {
                             "running" => operating_in_plan += in_plan(grid),
@@ -907,6 +936,10 @@ impl Run<'_> {
                     "classified_in_plan_minutes":planned.map(|_| classified_in_plan)},
                 "maintenance":{"repair_starts_by_type":repair_types,"in_progress":in_progress,"preventive_backlog":backlog},
                 "output":{"completed_quantity":completed,"quantity_during_peer_fault":during_peer_fault}}));
+            if self.idle_stretches {
+                items.last_mut().expect("device just added")["states"]["idle_stretches"] =
+                    json!(stretches);
+            }
             let pools = [(0, None, None), (2, line, Some(center))];
             for key in pools
                 .into_iter()

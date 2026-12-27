@@ -41,6 +41,13 @@ pub(crate) struct StockPolicy {
     items: BTreeMap<String, Terms>,
 }
 
+impl StockPolicy {
+    /// The unit the scenario declares for an item.
+    pub(crate) fn unit(&self, item: &str) -> Option<&str> {
+        self.items.get(item).map(|terms| terms.unit.as_str())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Terms {

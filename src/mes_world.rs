@@ -132,14 +132,14 @@ pub const DESKTOP_OPERATIONS: &[DesktopOperation] = &{
             tool: "read_quality_overview",
             label: "读取质量总览",
             domain: Quality,
-            produces: None,
+            produces: Some("quality_overview@1"),
         },
         DesktopOperation {
             id: "mes.quality.read_cohort",
             tool: "read_quality_cohort",
             label: "读取质量分组",
             domain: Quality,
-            produces: None,
+            produces: Some("quality_cohort@1"),
         },
         DesktopOperation {
             id: "mes.quality.read_disposition_queue",

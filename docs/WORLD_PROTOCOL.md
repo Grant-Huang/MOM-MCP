@@ -169,7 +169,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 | 精益 | `--world-lean-analysis` | 制造运行启用 `work_order_stages` | `mes.lean.read_overview`、`mes.lean.read_work_order_flow` |
 | 班次达成 | `--world-shift-attainment` | 绑定站点、制造运行，并登记 `analysis_plan.shift_capacity` 与计划产品 | `mes.production.read_shift_attainment` |
 
-部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@2`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
+部署方另开 `--world-equipment-losses` 时，卡片增加 `mes.equipment.read_losses`，契约为 `equipment_losses@2`。该读取复用设备总览的可用率、性能和质量因子及分子分母。混合产品按各路线完成数量乘该路线标准秒数加权，回包列出 `standard_time_parts`。理想秒数为各部分之和。速度损失等于运行分钟减去理想分钟，不足零时记零。未分配残差等于可用率损失分钟减去已分类停机分钟和计划时间内的微停分钟。给出 `micro_stop_threshold_minutes` 时，微停按每一段连续待机判断：整段时长不超过阈值才计入，`minutes` 只取落在窗口内的部分，`starts` 只计起点落在窗口内的段。仍在待机的段长度未知，不计入。没有符合的段时为 0，设备没有状态记录时为 null。跨窗口停机按交集计时长，故障起数只计起点落在窗口内的事件。无微停阈值、维修工时或预测模型时对应结论保持不可用。默认 28 项卡片保持不变。
 
 `measured` 汇总证据完整的设备：有计划日历、状态记录和标准工时，在监控但没有产出的设备按零产出计入。它给出合并后的三因子和 `oee`，并带 `equipment_count`、`total_equipment_count`、`planned_minutes_share`（计入设备占全部计划生产时间的比例）和 `excluded`（按 `no_state_history`、`no_standard_time`、`no_planned_calendar` 列出未计入台数）。三因子先分别合计分子和分母再相除，不对单台 OEE 取平均。展示时须同时写出覆盖台数，不得标为全站 OEE；设备总览的全站 `efficiency` 仍在任一设备缺依据时为 null。设备超过 100 台时 `measured` 为 null。
 
@@ -624,7 +624,7 @@ bash scripts/test_databases.sh stop
 
 在按站点和唯一运行绑定的 `mes-world` 连接上，有已登记班次产能计划时，`world.describe` 会启用 `mes.production.read_shift_capacity_snapshot` 并声明 `produces: "shift_capacity_snapshot@2"`。调用 `world.query`，在 `arguments` 中传入 `line`、`shift`（代表该产线班次的锚点工位班次 ID）及 `local_date`（锚点班次的本站开始日期）。跨午夜仍使用开始日期。协议回包的 `data` 包含快照，`as_of` 为运行的最新已提交时刻。绑定运行有产能计划但找不到请求的产线、班次和日期组合时，返回 `NOT_VISIBLE`。运行未登记任何班次计划时，卡片显示 `not_connected`。
 
-部署方通过已有 `register-scenario` 入口登记或发布新的场景版本，在 `analysis_plan.shift_capacity` 写入每条产线和日期的班次计划。场景拓扑须把工位归入产线。用受信生产连接通过已有 `create_item` 登记计划引用的产品及 `base_unit`，如 `each`。设备节拍记录使用同一单位。旧运行继续使用各自的冻结设置与场景版本。
+部署方通过已有 `register-scenario` 入口登记或发布新的场景版本，在 `analysis_plan.shift_capacity` 写入每条产线和日期的班次计划。场景拓扑须把工位归入产线。用受信生产连接通过已有 `create_item` 登记计划引用的产品及 `base_unit`，如 `each`。设备节拍记录使用同一单位。场景在库存策略中登记了该产品的单位时，节拍单位不一致会拒绝登记并列出两边的单位；产品单位到运行中才登记的，快照不给 `cycleTime`，改在该工序的 `standardTimeGap` 写明 `unit_mismatch` 和两边的单位。旧运行继续使用各自的冻结设置与场景版本。
 
 以下是 `analysis_plan.shift_capacity` 中一条登记记录的结构。数值及编号仅用于示例。
 
@@ -702,7 +702,7 @@ target/debug/mom-mcp stdio --db /path/to/approved-archive.sqlite \
 
 ## 质量返工汇总
 
-站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
+站点执行连接启用 `--world-quality-analysis` 后，可通过 `read_quality_overview` 和 `read_quality_cohort` 读取自动终检返工汇总。对外契约为 `quality_overview@2` 和 `quality_cohort@2`。起始时间可省略，此时读到截止时刻为止的最近七天，运行不足七天则从头读起；回包写明实际起点。两者返回 `rework` 总计，并在工序、设备和班次明细中采用相同字段。占机分钟按查询窗裁切，件数和次数按返工开始归属，结局按复检完成归属。未启用返工证据的运行返回空值与覆盖缺口。工单观察通过 `read_quality_observation` 查询。 [字段与时间口径](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/QUALITY_MANAGER_DESKTOP_DESIGN.md#返工汇总)
 
 ## 受信计划运行查询
 

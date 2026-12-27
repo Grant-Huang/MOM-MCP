@@ -447,6 +447,11 @@ fn parse_definition(source: &str) -> anyhow::Result<Definition> {
             &plan.shift_capacity,
             definition.production_flow.as_ref(),
         )?;
+        let policy = definition
+            .warehouse_plan
+            .as_ref()
+            .and_then(|warehouse| warehouse.stock_policy.as_ref());
+        plan.validate_capacity_units(|product| policy?.unit(product))?;
     }
     if let Some(config) = &definition.process_sampling {
         config.validate()?;
@@ -2547,6 +2552,7 @@ impl Scenarios {
                         plan: definition.analysis_plan.as_ref(),
                         events,
                         clock,
+                        idle_stretches: true,
                         minute_history: simulation
                             .as_ref()
                             .is_some_and(Simulation::has_host_minute_history),
@@ -3841,6 +3847,7 @@ impl Scenarios {
                     .as_ref()
                     .map_or(&[], |s| s.timeline.events.as_slice()),
                 clock,
+                idle_stretches: false,
                 minute_history: stored
                     .as_ref()
                     .is_some_and(Simulation::has_host_minute_history),
@@ -3940,6 +3947,7 @@ impl Scenarios {
                     plan: definition.analysis_plan.as_ref(),
                     events,
                     clock,
+                    idle_stretches: false,
                     minute_history: stored
                         .as_ref()
                         .is_some_and(Simulation::has_host_minute_history),

@@ -153,23 +153,52 @@ impl Plan {
         self.shift_capacity.iter()
     }
 
+    /// The registered cycle, or the unit it is counted in when that is not the product's own.
     pub(crate) fn capacity_cycle_seconds(
         &self,
         class: &str,
         operation: &str,
         route_version: &str,
         unit: &str,
-    ) -> Option<(f64, &str)> {
+    ) -> Option<Result<(f64, &str), &str>> {
         let row = self.standards.iter().find(|row| {
             row.equipment_class == class
                 && row.operation == operation
                 && row.route_version == route_version
-                && row.quantity_unit == unit
         })?;
-        Some((
-            row.standard_cycle_seconds as f64 / row.cycle_quantity as f64,
-            &row.standard_source_ref,
-        ))
+        Some(if row.quantity_unit == unit {
+            Ok((
+                row.standard_cycle_seconds as f64 / row.cycle_quantity as f64,
+                &row.standard_source_ref,
+            ))
+        } else {
+            Err(&row.quantity_unit)
+        })
+    }
+
+    /// Refuses a shift plan whose standard cycle is counted in another unit than the one the
+    /// scenario declares for the product. Its cycle time could never reach a snapshot.
+    pub(crate) fn validate_capacity_units<'a>(
+        &self,
+        declared: impl Fn(&str) -> Option<&'a str>,
+    ) -> anyhow::Result<()> {
+        for entry in &self.shift_capacity {
+            let Some(unit) = declared(entry.product()) else {
+                continue;
+            };
+            for (class, operation) in entry.machine_processes() {
+                if let Some(Err(standard)) =
+                    self.capacity_cycle_seconds(class, operation, entry.routing_version(), unit)
+                {
+                    anyhow::bail!(
+                        "standard cycle {class}/{operation}/{} is counted in {standard:?} but product {} uses {unit:?}",
+                        entry.routing_version(),
+                        entry.product()
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn has_registered_due(&self) -> bool {

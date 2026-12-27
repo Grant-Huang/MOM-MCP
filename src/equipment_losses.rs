@@ -44,6 +44,42 @@ pub(crate) fn weighted_ideal_seconds(parts: &Value) -> Option<f64> {
     Some(total)
 }
 
+/// Idle stretches no longer than the threshold. All null without state history.
+#[derive(Default)]
+struct MicroStops {
+    minutes: Option<u64>,
+    starts: Option<u64>,
+    in_plan: Option<u64>,
+}
+
+impl MicroStops {
+    /// The whole stretch decides whether it was short, so a long stop cut by the window edge
+    /// never counts. A device that is still idle has no known length yet.
+    fn of(stretches: Option<&Vec<Value>>, from: u64, to: u64, threshold: u64) -> Self {
+        let Some(stretches) = stretches else {
+            return Self::default();
+        };
+        let (mut minutes, mut starts, mut in_plan) = (0, 0, 0);
+        for stretch in stretches {
+            let (Some(start), Some(end)) = (stretch["start"].as_u64(), stretch["end"].as_u64())
+            else {
+                continue;
+            };
+            if end - start > threshold {
+                continue;
+            }
+            minutes += stretch["minutes"].as_u64().unwrap_or(0);
+            in_plan += stretch["in_plan"].as_u64().unwrap_or(0);
+            starts += u64::from(start_in_window(start, from, to));
+        }
+        Self {
+            minutes: Some(minutes),
+            starts: Some(starts),
+            in_plan: Some(in_plan),
+        }
+    }
+}
+
 pub(crate) fn compose_device(
     item: &Value,
     from: u64,
@@ -71,7 +107,6 @@ pub(crate) fn compose_device(
     let repair = states["repair"].as_u64();
     let changeover = states["changeover"].as_u64();
     let planned_stop = states["planned_stop"].as_u64();
-    let idle = states["idle"].as_u64();
     let speed_loss_minutes = match (operating, ideal_seconds) {
         (Some(operating), Some(ideal)) => {
             let ideal_minutes = ideal / 60.0;
@@ -92,7 +127,18 @@ pub(crate) fn compose_device(
     let classified = item["states"]["classified_in_plan_minutes"]
         .as_u64()
         .unwrap_or_else(|| [fault, repair, changeover].into_iter().flatten().sum());
-    let residual = availability_loss.map(|loss| loss.saturating_sub(classified.min(loss)));
+    let micro_stops = micro_stop_threshold.map(|threshold| {
+        let known = item["states"]["idle_stretches"]
+            .as_array()
+            .filter(|_| operating.is_some());
+        MicroStops::of(known, from, to, threshold)
+    });
+    let micro_in_plan = micro_stops
+        .as_ref()
+        .and_then(|stops| stops.in_plan)
+        .unwrap_or(0);
+    let explained = classified + micro_in_plan;
+    let residual = availability_loss.map(|loss| loss.saturating_sub(explained));
     let faults = item["reliability"]["faults"]
         .as_array()
         .cloned()
@@ -125,11 +171,12 @@ pub(crate) fn compose_device(
             }));
         }
     }
-    let micro_stop = micro_stop_threshold.map(|threshold| {
+    let micro_stop = micro_stops.map(|stops| {
         json!({
-            "threshold_minutes": threshold,
+            "threshold_minutes": micro_stop_threshold,
             "threshold_version": threshold_version,
-            "minutes": idle.filter(|minutes| *minutes > 0 && *minutes <= threshold),
+            "minutes": stops.minutes,
+            "starts": stops.starts,
         })
     });
     let mut gaps = vec!["predictive_maintenance", "repair_labor_minutes"];
@@ -418,7 +465,7 @@ mod tests {
                 "changeover": 0,
                 "planned_stop": 5,
                 "idle": 2
-            }},
+            }, "idle_stretches": [{"start": 30, "end": 32, "minutes": 2, "in_plan": 2}]},
             "reliability": {
                 "faults": [{"start_minute": 12, "end_minute": 17}],
                 "planned_fault_overlap_minutes": 2,
@@ -437,8 +484,40 @@ mod tests {
         assert_eq!(split["classified_stop_minutes"], 3);
         assert_eq!(split["losses"]["unallocated_minutes"], 7);
         let above = compose_device(&item, 0, 100, Some(1), Some("v1"));
-        assert!(above["losses"]["micro_stop"]["minutes"].is_null());
+        assert_eq!(above["losses"]["micro_stop"]["minutes"], 0);
+        // Short stops leave the residual, longer ones stay in it.
+        assert_eq!(below["losses"]["unallocated_minutes"], 3);
+        assert_eq!(above["losses"]["unallocated_minutes"], 5);
         assert_eq!(below["recovered"][0]["repair_labor_minutes"], Value::Null);
+    }
+
+    #[test]
+    fn micro_stops_are_judged_one_stretch_at_a_time() {
+        // Window [100, 200). Together the stretches far exceed the threshold.
+        let item = json!({
+            "efficiency": {"planned_minutes": 100, "operating_minutes": 60},
+            "states": {"minutes": {"idle": 38}, "idle_stretches": [
+                {"start": 98, "end": 102, "minutes": 2, "in_plan": 2},
+                {"start": 110, "end": 115, "minutes": 5, "in_plan": 5},
+                {"start": 120, "end": 126, "minutes": 6, "in_plan": 6},
+                {"start": 140, "end": 143, "minutes": 3, "in_plan": 0},
+                {"start": 180, "end": 240, "minutes": 20, "in_plan": 20},
+                {"start": 198, "end": null, "minutes": 2, "in_plan": 2}
+            ]}
+        });
+        let stops = |value: &Value| value["losses"]["micro_stop"].clone();
+        let result = compose_device(&item, 100, 200, Some(5), Some("v1"));
+        // 2 + 5 + 3; the first started before the window and the last has not ended.
+        assert_eq!(stops(&result)["minutes"], 10);
+        assert_eq!(stops(&result)["starts"], 2);
+        // 40 lost minutes, 7 of them short stops inside planned time.
+        assert_eq!(result["losses"]["unallocated_minutes"], 33);
+        assert!(stops(&compose_device(&item, 100, 200, None, None)).is_null());
+
+        let mut unobserved = item.clone();
+        unobserved["efficiency"]["operating_minutes"] = Value::Null;
+        let result = compose_device(&unobserved, 100, 200, Some(5), None);
+        assert!(stops(&result)["minutes"].is_null() && stops(&result)["starts"].is_null());
     }
 
     #[test]
