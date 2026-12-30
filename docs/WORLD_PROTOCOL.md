@@ -578,6 +578,7 @@ mom-mcp world-adapter --binding binding.json
 | `mes.equipment.read_overview` | `equipment_overview@2` | `equipment`，可选 `equipment_state`、`output` |
 | `mes.equipment.read_state_intervals` | `equipment_state_intervals@2` | `equipment`、`equipment_state` |
 | `mes.production.read_output` | `production_output@1` | `output` |
+| `mes.production.read_approved_route` | `approved_process_route@1` | `process_route`（可选，未映射时不列出） |
 
 - **状态**：没有映射的查询为 `not_connected`。表结构与确认时不同的为 `source_unavailable`，直接调用返回 `INVALID_SOURCE_RESPONSE`。
 - **时间**：绑定为 `per_request`，时间上下文为 `live_source`。窗口 `[from, to)` 默认取截面前 1 天，最长 7 天，终点不能晚于截面。
@@ -725,3 +726,30 @@ SPC 属性图分页（#477、#516）
 返回固定场景的工序图，含 `status=simulated`、入口、节点和带条件的有向边。complete 仅表示图示包含此模型的工序路径。压接后、检测合格后、返工待复检及放行后，抽样失败均可转入隔离。导通不合格进入隔离，更换端子后须重新检测。放行还须无质量冻结。该图不代表某个序列号的实测轨迹或正式批准文件，不提供审批、生效证明。其他场景、批量模型及外部来源不借用这张图。
 
 运行 `python3 -B scripts/check_harness_route.py` 检查隔离运行的发现、参数拒绝及有向边。可追加一个尚不存在的目录路径保留测试绑定 mes.json，供 AgentPod 仿真联调。不要将此绑定部署为生产来源。
+
+## 已批准工艺路线
+
+#584 选定 MES 为唯一权威来源。以下为建议的只读视图接口，现场字段尚待工艺部门和管理员核对。在 `database` 绑定的映射 `entities` 下配置，沿用站点过滤和只读账号检查。示意名称如下。
+
+```json
+{"process_route":{"from":"mes.route_view","key":"row_id","fields":{
+  "route_id":{"column":"route_id"},"revision":{"column":"revision"},
+  "document":{"column":"route_json"}
+}}}
+```
+
+同一站点的编号和版本必须唯一，均为文本。视图须在同一读截面给出一份完整 JSON 文本。工艺部门须逐项核对以下出处并在受控渠道留档。
+
+| 数据 | MES 视图须提供的依据 |
+| --- | --- |
+| route_id、revision、start、nodes（id、title） | 发布版本的编号、版本、入口及全量工序 |
+| edges（from、to、kind、label） | 同版有向关系、类型 main / feedback / optional 和条件原文，含返修复检回路 |
+| status | 正式审批结果，只有 approved 可返回 |
+| effective | 查询时按 MES 当前时间、有效期和绑定站点适用范围判定 |
+| complete、truncated | 来源对同一版本全部工序、关系及条件的完整性与截断声明 |
+
+不得以常量填补缺失证据。缺少出处或站点范围无法表达时不配置映射。按数据库接入流程核对并登记 confirmed_schema。database-check 对该实体仅检查结构与权限。ODBC 文本列上限为 4000 个 UTF-16 单元，超限须拒绝，禁止裁剪。
+
+`world.query` 示例参数为 `{"operation":"mes.production.read_approved_route","arguments":{"route_id":"R","revision":"01"}}`。仅接受完全匹配、已批准、当前生效、完整且未截断的单条记录。成功时 document 中的 truncated=false 移至外层，其余字段原样进入 data。入口必须可达全部工序。拒绝重复节点、重复边、悬空关系和空条件。来源离线或拒绝时不返回部分路线，也不切到仿真。
+
+运行 `python3 -B scripts/check_approved_route.py` 只验证 SQLite 仿真。部署前需取得受限只读授权，在授权窗口用工艺部门独立批准样本核对每条关系、复检和放行条件，复验拒绝用例、发现与直调权限及离线行为。通过前保持 prototype，AgentPod 正式入口只接受 verified。撤销映射并重启绑定即可停用。

@@ -123,6 +123,8 @@ target/debug/examples/analysis_snapshot fixtures/work-order-delay-demo.json \
 
 只能提供数据库访问的客户系统可编写映射后只读接入，支持 PostgreSQL 和 SQL Server，未接过真实客户库。接入客户的 SQL Server 时使用 [接入清单](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/SQL_SERVER_ONBOARDING.md)。用法见 [数据库来源](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/WORLD_PROTOCOL.md#数据库来源)，设计见 [通用数据库只读连接器设计](https://github.com/Grant-Huang/MOM-MCP/blob/master/docs/DATABASE_CONNECTOR_DESIGN.md)。
 
+MES 数据库绑定可选择接入[已批准工艺路线](docs/WORLD_PROTOCOL.md#已批准工艺路线)。查询 `mes.production.read_approved_route` 默认不发布，映射确认后为 prototype。运行 `python3 -B scripts/check_approved_route.py` 验证隔离仿真。真实 MES 的字段出处、只读授权和独立样本仍待验收。
+
 以下是运行来源的独立运维命令，仅用于核对冻结运行及桌面授权。
 
 ```sh

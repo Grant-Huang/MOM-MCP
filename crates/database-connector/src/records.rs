@@ -343,6 +343,37 @@ impl<'a> Read<'a> {
         }
     }
 
+    /// Read one scoped MES revision. Recheck exact keys even under a loose SQL collation.
+    pub fn process_route(
+        &self,
+        route_id: &str,
+        revision: &str,
+    ) -> Result<Option<String>, ReadError> {
+        let entity = self.entity(EntityKind::ProcessRoute)?;
+        let keys = [("route_id", route_id), ("revision", revision)];
+        let filters = keys.map(|(name, value)| {
+            Filter::Equals(
+                entity.fields[name].column.clone(),
+                Cell::Text(value.to_owned()),
+            )
+        });
+        let (mut rows, more) = self.first(entity, &filters, 1)?;
+        let Some(mut row) = rows.pop() else {
+            return Ok(None);
+        };
+        if more
+            || keys.iter().any(
+                |(name, value)| !matches!(row.cell(name), Cell::Text(actual) if actual == value),
+            )
+        {
+            return Err(ReadError::InvalidData);
+        }
+        match row.cells.remove("document") {
+            Some(Cell::Text(document)) => Ok(Some(document)),
+            _ => Err(ReadError::InvalidData),
+        }
+    }
+
     pub fn work_orders(
         &self,
         number: Option<&str>,

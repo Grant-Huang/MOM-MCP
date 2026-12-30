@@ -83,6 +83,7 @@ struct Condition {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityKind {
+    ProcessRoute,
     WorkOrder,
     Equipment,
     EquipmentState,
@@ -94,6 +95,7 @@ pub enum EntityKind {
 impl EntityKind {
     pub fn name(self) -> &'static str {
         match self {
+            Self::ProcessRoute => "process_route",
             Self::WorkOrder => "work_order",
             Self::Equipment => "equipment",
             Self::EquipmentState => "equipment_state",
@@ -106,6 +108,11 @@ impl EntityKind {
     fn fields(self) -> &'static [(&'static str, Holds, bool)] {
         use Holds::{Code, Quantity, Text, Time};
         match self {
+            Self::ProcessRoute => &[
+                ("route_id", Text, true),
+                ("revision", Text, true),
+                ("document", Text, true),
+            ],
             Self::WorkOrder => &[
                 ("number", Text, true),
                 ("status", Code(&ORDER_STATUSES), true),
