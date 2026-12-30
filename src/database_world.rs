@@ -32,6 +32,8 @@ use tokio::sync::Semaphore;
 
 use crate::world::{self, DESCRIBE, OBSERVE, SUBSCRIBE, fail};
 
+mod route;
+
 const QUERY: &str = "world.query";
 const LIST: &str = "mes.equipment.list";
 const OVERVIEW: &str = "mes.equipment.read_overview";
@@ -166,6 +168,7 @@ fn check_rows(source: &Source, kind: EntityKind) -> Result<Value, ReadError> {
             json!({"read": totals.records, "gaps": totals.gaps,
                 "good": totals.total.good.to_string(), "scrap": totals.total.scrap.to_string()})
         }
+        EntityKind::ProcessRoute => json!({"schema_only": true}),
         EntityKind::Cutoff => json!({"as_of": snapshot.to_rfc3339()}),
     })
 }
@@ -232,6 +235,7 @@ impl ServerHandler for DatabaseWorld {
 enum Refusal {
     Read(ReadError),
     Invalid(&'static str),
+    RouteUnavailable,
     CursorChanged,
 }
 
@@ -254,6 +258,7 @@ impl DatabaseWorld {
         let needs = match operation.as_str() {
             LIST | OVERVIEW => EntityKind::Equipment,
             INTERVALS => EntityKind::EquipmentState,
+            route::ID => EntityKind::ProcessRoute,
             OUTPUT => EntityKind::Output,
             _ => return refuse(&Refusal::Invalid("Invalid operation or arguments")),
         };
@@ -262,6 +267,7 @@ impl DatabaseWorld {
                 LIST => inner.list(&arguments)?,
                 OVERVIEW => inner.overview(&arguments)?,
                 INTERVALS => inner.intervals(&arguments)?,
+                route::ID => (route::query(&inner.source, &arguments)?, Extra::default()),
                 _ => inner.output(&arguments)?,
             };
             Ok(inner.envelope(&operation, data, extra))
@@ -317,6 +323,10 @@ fn protocol(mut reply: Value) -> Value {
 fn refuse(refusal: &Refusal) -> Value {
     protocol(match refusal {
         Refusal::Invalid(message) => fail("INVALID_ARGUMENT", message),
+        Refusal::RouteUnavailable => fail(
+            "ROUTE_UNAVAILABLE",
+            "No complete, currently effective approved route for this revision",
+        ),
         Refusal::CursorChanged => fail(
             "INVALID_CURSOR",
             "The source changed between pages; read again from the first page",
@@ -1005,6 +1015,11 @@ impl Inner {
                 "capability": capability, "produces": produces, "freshness": {"mode": "live"},
                 "parameters": parameters, "fields": fields});
             status(&mut operation, kind);
+            operations.push(operation);
+        }
+        if self.source.has(EntityKind::ProcessRoute) {
+            let mut operation = route::card();
+            status(&mut operation, EntityKind::ProcessRoute);
             operations.push(operation);
         }
         operations
