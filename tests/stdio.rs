@@ -23937,6 +23937,13 @@ async fn assert_mes_world_http(
         call_http(&client, "world.describe", json!({})).await,
         *expected_card
     );
+    let invalid = call_http(
+        &client,
+        "world.query",
+        json!({"arguments": {}, "cursor": "diag-542"}),
+    )
+    .await;
+    assert_eq!(invalid["code"], "INVALID_ARGUMENT", "{invalid}");
     let shift_args =
         json!({"operation":"mes.production.read_shift_capacity_snapshot","arguments":selection});
     assert_eq!(
@@ -24163,6 +24170,15 @@ async fn p25_56_mes_world_scopes_all_five_manager_desktops() {
         bind(&sparse, &flags),
         bind(&disabled, &["--world-lean-analysis"]),
     );
+    for invalid in [
+        json!({"arguments": {}, "cursor": "diag-542"}),
+        json!({"arguments": {}, "operation": null}),
+        json!({"arguments": [], "operation": mom_mcp::mes_world::SHIFT_CAPACITY}),
+        json!({"arguments": {}, "operation": mom_mcp::mes_world::SHIFT_CAPACITY, "cursor": "extra"}),
+    ] {
+        let result = call(&full, "world.query", invalid).await;
+        assert_eq!(result["code"], "INVALID_ARGUMENT", "{result}");
+    }
     for (client, enabled) in [(&lean_only, 2), (&full, 18), (&sparse, 7), (&disabled, 0)] {
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), 4);

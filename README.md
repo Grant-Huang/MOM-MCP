@@ -138,7 +138,7 @@ target/debug/mom-mcp mes-world --db /srv/mom-mcp/runs.sqlite3 \
 
 站点须与运行创建时冻结的设置一致，`MOM_BOUND_RUN_ID` 使用该运行库中的实际编号。本地可用 [P25-36](docs/acceptance/P25.md#班次产能事实快照) 在临时运行库验收班次产能。Odoo 接入见 [Odoo 工单与 ERP 只读入口](docs/WORLD_PROTOCOL.md#odoo-工单只读入口)。
 
-AgentPod 使用 `world.describe` 查看已开放的读取操作，再用 `world.query` 查询工单迟交、计划、标准节拍、设备日历和已登记的班次产能。五个受信启动开关可在同一连接开放设备、质量、仓库、计划和精益的 18 项桌面读取。未开启或缺少场景登记的能力标为 `not_connected`。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照) · [五桌面接入表](docs/WORLD_PROTOCOL.md#统一入口的制造运营桌面)
+AgentPod 使用 `world.describe` 查看已开放的读取操作，再用 `world.query` 查询工单迟交、计划、标准节拍、设备日历和已登记的班次产能。查询须同时提供字符串 `operation` 和对象 `arguments`，缺项或多传顶层字段时返回 `INVALID_ARGUMENT`。五个受信启动开关可在同一连接开放设备、质量、仓库、计划和精益的 18 项桌面读取。未开启或缺少场景登记的能力标为 `not_connected`。 [统一入口协议](docs/WORLD_PROTOCOL.md#单一制造执行世界) · [班次产能快照](docs/WORLD_PROTOCOL.md#班次产能快照) · [五桌面接入表](docs/WORLD_PROTOCOL.md#统一入口的制造运营桌面)
 
 绑定运行的 v1.2 能力卡片用点号路径声明查询返回的嵌套字段。桌面可从卡片确认数组元素的业务字段、比率、单位和空值含义，例如 `groups.efficiency.oee`、`backlog.overdue_open`、`trend.series.points`。 [查询结果字段约定](docs/WORLD_PROTOCOL.md#查询结果字段)
 
