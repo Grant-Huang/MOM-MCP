@@ -2616,3 +2616,11 @@ spec = "acceptance/P25.md"
 features = ["F02", "F05", "F08", "F12"]
 layers = ["rust-integration"]
 tests = { rust-integration = "p25_93_bound_world_publishes_instants_instead_of_run_minutes" }
+
+[[case]]
+id = "P25-94"
+phase = "P25"
+spec = "acceptance/P25.md"
+features = ["F02", "F05", "F08", "F12"]
+layers = ["rust-integration"]
+tests = { rust-integration = "p25_94_world_query_without_operation_key_rejects_without_panicking" }

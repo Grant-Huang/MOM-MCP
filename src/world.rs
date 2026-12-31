@@ -568,9 +568,10 @@ impl World {
                 if self.reference_scope.is_some()
                     && args.len() == 2
                     && let Some(arguments) = args.get("arguments").and_then(Value::as_object)
+                    && let Some(requested) = args.get("operation").and_then(Value::as_str)
                     && let Some(operation) = mom_mcp::mes_world::DESKTOP_OPERATIONS
                         .iter()
-                        .find(|entry| args["operation"] == entry.id)
+                        .find(|entry| entry.id == requested)
                 {
                     return self.desktop_query(operation, arguments.clone());
                 }

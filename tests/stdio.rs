@@ -31000,6 +31000,74 @@ async fn p25_93_bound_world_publishes_instants_instead_of_run_minutes() {
 }
 
 #[tokio::test]
+async fn p25_94_world_query_without_operation_key_rejects_without_panicking() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("world-query-guard.sqlite");
+    let settings = directory.path().join("settings.sqlite");
+    let settings = settings.to_str().unwrap();
+    configure_wa_site_a(settings).await;
+    let site = [
+        "--production-site",
+        "SITE-A",
+        "--production-settings-db",
+        settings,
+    ];
+    let (host, _child) = connect_with_flags(
+        &db,
+        "0",
+        &[
+            &[
+                "--world-execute",
+                "--production-start",
+                "2026-03-08T08:00:00Z",
+            ][..],
+            &site,
+        ]
+        .concat(),
+    )
+    .await;
+    let run = open(&host, "wa-cnc").await;
+    let flags = [
+        "--world-equipment-analysis",
+        "--world-quality-analysis",
+        "--world-warehouse-analysis",
+        "--world-planning-analysis",
+        "--world-lean-analysis",
+    ];
+    let bound = connect_mes_world(&db, &run, &[site.as_slice(), &flags].concat()).await;
+    // A world.query with exactly two top-level arguments, an object `arguments` and
+    // no `operation`, used to index a missing map key and panic the world worker
+    // (RPC -32603 "World worker failed", MOM-MCP #597). It must reject in band.
+    let crafted = call(
+        &bound,
+        "world.query",
+        json!({"arguments": {}, "cursor": "regression-597"}),
+    )
+    .await;
+    assert_eq!(crafted["ok"], false, "{crafted}");
+    assert_eq!(crafted["code"], "INVALID_ARGUMENT", "{crafted}");
+    // The worker survives the rejection and the normal desktop route stays intact.
+    let card = call(&bound, "world.describe", json!({})).await;
+    assert_eq!(card["ok"], true, "{card}");
+    let enabled = card["capabilities"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["status"] == "enabled")
+        .expect("expected an enabled desktop operation");
+    let read = call(
+        &bound,
+        "world.query",
+        json!({"operation": enabled["id"], "arguments": {}}),
+    )
+    .await;
+    assert_eq!(read["ok"], true, "{read}");
+    // A missing `operation` must reject the same way without the desktop prefix path.
+    let unnamed = call(&bound, "world.query", json!({"arguments": {"limit": 1}})).await;
+    assert_eq!(unnamed["code"], "INVALID_ARGUMENT", "{unnamed}");
+}
+
+#[tokio::test]
 async fn p25_91_process_series_card_requires_a_point_only_when_ambiguous() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("process-points.sqlite");
