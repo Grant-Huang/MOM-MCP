@@ -210,7 +210,7 @@ HTTP 请求体上限为 8192 字节，超限返回 413。班次产能的产线�
 
 部署方按[单一制造执行世界](#单一制造执行世界)启动 `mes-world`。设备清单和工单分析可在同一连接发现，班次产能需要场景登记。
 
-通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
+通过 `world.describe` 的 v1.2 卡片发现下列操作，再通过 `world.query` 传 `operation` 和 `arguments`。顶层只接受这两个键，前者为字符串，后者为对象。缺键、类型错误或额外顶层键在 stdio 与 HTTP 上均返回 `INVALID_ARGUMENT`，同一客户端可继续查询。参数中的站点、运行或任意额外键均被拒绝，未知业务记录返回 `NOT_VISIBLE`。
 
 | 操作 | 参数 |
 | --- | --- |
